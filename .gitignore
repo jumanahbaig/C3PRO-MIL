@@ -79,4 +79,4 @@ trident_output/
 # Feature extraction outputs
 *embeddings*.csv
 features.csv
-umap_results.csv 
+umap_results.csv *.env*

@@ -1,0 +1,27 @@
+# Development Environment Configuration Template
+# Copy this content to .env.dev and fill in your actual values
+# These are the actual working paths for the remote server environment
+
+# Authentication
+HUGGING_FACE_TOKEN=your_actual_hugging_face_token_here
+
+# Model paths (remote server)
+MODEL_PATH=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/models/he_heavy_augment.pb
+
+# QuPath installation paths (remote server)
+QUPATH_06_PATH=/u/trinhvq/Applications/QuPath-0.6.0-Linux/bin/QuPath-0.6.0
+QUPATH_051_PATH=/u/trinhvq/Applications/QuPath-0.5.1-Linux/bin/QuPath-0.5.1
+
+# Base directories (remote server)
+HE_BASE_DIR=/u/trinhvq/Documents/maxencepelloux/HE
+TILES_OUTPUT=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/tiles_output
+OUTPUT_DIR=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/output
+
+# Project paths (remote server)
+PROJECT_BASE=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK
+DATASET_PATH=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/dataset
+RESULTS_DIR=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/results
+
+# Working directories (remote server)
+WORK_DIR=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK
+INPUT_DIR=/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK/input
