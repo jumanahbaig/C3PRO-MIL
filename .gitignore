@@ -80,3 +80,5 @@ trident_output/
 *embeddings*.csv
 features.csv
 umap_results.csv *.env*
+models/
+*.pb
