@@ -172,7 +172,8 @@ elif [ "$PROCESS_ALL" = true ]; then
     # Process all projects
     log "Processing all QuPath projects"
     
-    project_files=(QuPath_MP_PDAC*/project.qpproj)
+    # Look for projects in parent directory (HE)
+    project_files=(../QuPath_MP_PDAC*/project.qpproj)
     
     if [ ${#project_files[@]} -eq 0 ] || [ ! -f "${project_files[0]}" ]; then
         error_log "No QuPath project files found"
