@@ -121,7 +121,7 @@ process_project() {
     
     # Tile extraction
     log "Running tile extraction for $project_name"
-    if java -cp "$QUPATH_CLASSPATH" qupath.QuPath script \
+    if "$QUPATH_PATH" script \
                 --project="$project_file" \
                 "$TILING_SCRIPT" \
                 >> "$QUPATH_LOG" 2>&1; then
