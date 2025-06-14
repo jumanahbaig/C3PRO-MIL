@@ -31,8 +31,9 @@ show_help() {
     echo
     echo "Common Options:"
     echo "  -t, --token TOKEN     HuggingFace API token"
-    echo "  -b, --batch SIZE      Batch size for processing (default: 32)"
-    echo "  -w, --workers NUM     Number of worker processes (default: 4)"
+    echo "  -b, --batch SIZE      Batch size for processing (default: 128, optimized for RTX 6000)"
+    echo "  -w, --workers NUM     Number of worker processes (default: 8, optimized for server)"
+    echo "  --optimized          Use RTX 6000 Ada optimized script (recommended for high-end GPUs)"
     echo "  -h, --help           Show this help message"
     echo
     echo "Examples:"
@@ -41,9 +42,12 @@ show_help() {
     echo
     echo "  # QuPath project mode (per-slide files)"
     echo "  $0 -p QuPath_MP_PDAC100 -o features_output -t your_hf_token"
+    echo "  # Creates: features_output/QuPath_MP_PDAC100/slide1_features.csv"
+    echo "  #          features_output/QuPath_MP_PDAC100/slide2_features.csv"
     echo
     echo "  # QuPath project mode (single project file)"
     echo "  $0 -p QuPath_MP_PDAC100 -o features_output -t your_hf_token --per-project"
+    echo "  # Creates: features_output/QuPath_MP_PDAC100/features.csv"
     echo
     echo "Note: Either image directory (-i) OR project path (-p) is required, along with HuggingFace token."
     exit 1
@@ -210,9 +214,10 @@ IMAGE_DIR=""
 PROJECT_PATH=""
 OUTPUT_PATH="output_embeddings.csv"
 HF_TOKEN=""
-BATCH_SIZE=32
-NUM_WORKERS=4
+BATCH_SIZE=128  # Optimized for RTX 6000 Ada (49GB VRAM)
+NUM_WORKERS=8   # Optimized for high-end server CPU
 PER_SLIDE=true  # Default to per-slide for project mode
+OPTIMIZED=false # Use optimized script for RTX 6000
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -247,6 +252,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --per-project)
             PER_SLIDE=false
+            shift
+            ;;
+        --optimized)
+            OPTIMIZED=true
             shift
             ;;
         -h|--help)
@@ -355,7 +364,17 @@ if [ "$PROCESSING_MODE" = "directory" ]; then
 
     # Main Pipeline Execution
     log "Starting feature extraction..."
-    if python 03_uni2_feature_extraction_NEW2.py \
+    
+    # Select the appropriate Python script
+    if [ "$OPTIMIZED" = true ]; then
+        PYTHON_SCRIPT="03_uni2_feature_extraction_OPTIMIZED.py"
+        log "Using RTX 6000 Ada optimized script"
+    else
+        PYTHON_SCRIPT="03_uni2_feature_extraction_NEW2.py"
+        log "Using standard script"
+    fi
+    
+    if python "$PYTHON_SCRIPT" \
         --image_dir "$IMAGE_DIR" \
         --output_csv "$OUTPUT_PATH" \
         --batch_size "$BATCH_SIZE" \
@@ -418,6 +437,11 @@ else
     fi
 
     project_name=$(basename "$PROJECT_PATH")
+    
+    # Create project-specific output directory
+    PROJECT_OUTPUT_DIR="$OUTPUT_PATH/$project_name"
+    mkdir -p "$PROJECT_OUTPUT_DIR"
+    log "Created project output directory: $PROJECT_OUTPUT_DIR"
 
     if [ "$PER_SLIDE" = false ]; then
         # Process all slides together into one file
@@ -435,10 +459,20 @@ else
             fi
         done
         
-        output_file="$OUTPUT_PATH/${project_name}_features.csv"
+        output_file="$PROJECT_OUTPUT_DIR/features.csv"
         
         log "Running feature extraction for entire project..."
-        if python 03_uni2_feature_extraction_NEW2.py \
+        
+        # Select the appropriate Python script
+        if [ "$OPTIMIZED" = true ]; then
+            PYTHON_SCRIPT="03_uni2_feature_extraction_OPTIMIZED.py"
+            log "Using RTX 6000 Ada optimized script"
+        else
+            PYTHON_SCRIPT="03_uni2_feature_extraction_NEW2.py"
+            log "Using standard script"
+        fi
+        
+        if python "$PYTHON_SCRIPT" \
             --image_dir "$all_tiles_dir" \
             --output_csv "$output_file" \
             --batch_size "$BATCH_SIZE" \
@@ -496,9 +530,16 @@ else
                 log "  Processing $tile_count tiles from $matched_dirs directories"
                 
                 # Run feature extraction
-                output_file="$OUTPUT_PATH/${project_name}_${slide}_features.csv"
+                output_file="$PROJECT_OUTPUT_DIR/${slide}_features.csv"
                 
-                if python 03_uni2_feature_extraction_NEW2.py \
+                # Select the appropriate Python script
+                if [ "$OPTIMIZED" = true ]; then
+                    PYTHON_SCRIPT="03_uni2_feature_extraction_OPTIMIZED.py"
+                else
+                    PYTHON_SCRIPT="03_uni2_feature_extraction_NEW2.py"
+                fi
+                
+                if python "$PYTHON_SCRIPT" \
                     --image_dir "$slide_tiles_dir" \
                     --output_csv "$output_file" \
                     --batch_size "$BATCH_SIZE" \

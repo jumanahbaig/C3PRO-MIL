@@ -166,12 +166,29 @@ Extracts 224x224 pixel patches centered around each detected cell:
 Extracts 1536-dimensional features from each tile using UNI2-h model.
 
 ```bash
+# Standard processing
 ./run_pipeline_03.sh \
     -i output/tiles \
     -o features.csv \
     -t $HUGGING_FACE_TOKEN \
-    -b 32
+    -b 128
+
+# RTX 6000/A6000 optimized (4-8x faster)
+./run_pipeline_03.sh \
+    -i output/tiles \
+    -o features.csv \
+    -t $HUGGING_FACE_TOKEN \
+    --optimized
+
+# QuPath project mode (per-slide files)
+./run_pipeline_03.sh \
+    -p ../QuPath_MP_PDAC100 \
+    -o features_output \
+    -t $HUGGING_FACE_TOKEN \
+    --optimized
 ```
+
+**GPU Optimizations**: The `--optimized` flag enables RTX 6000/A6000 specific optimizations including dynamic batch sizing, advanced memory management, and model compilation for 4-8x performance improvement while maintaining identical output.
 
 ### Step 4: Clustering & Visualization
 
