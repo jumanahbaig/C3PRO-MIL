@@ -183,26 +183,25 @@ find_slide_tiles() {
             if [ "$match_found" = true ]; then
                 ((matched_dirs++))
                 
-                # Create symlinks to all tiles in this directory
+                # Create symlinks more efficiently - batch process
                 # Check both root directory and all_cells subdirectory
                 for search_dir in "$tile_dir" "$tile_dir/all_cells"; do
                     if [ -d "$search_dir" ]; then
-                        for ext in jpg jpeg png; do
-                            for tile_file in "$search_dir"/*."$ext"; do
-                                if [ -f "$tile_file" ]; then
-                                    local tile_basename=$(basename "$tile_file")
-                                    ln -sf "$(realpath "$tile_file")" "$slide_tiles_dir/$tile_basename"
-                                    ((tile_count++))
-                                fi
-                            done
-                        done
+                        # Use find for better performance on large directories
+                        while IFS= read -r -d '' tile_file; do
+                            if [ -f "$tile_file" ]; then
+                                local tile_basename=$(basename "$tile_file")
+                                ln -sf "$tile_file" "$slide_tiles_dir/$tile_basename" 2>/dev/null
+                                ((tile_count++))
+                            fi
+                        done < <(find "$search_dir" -maxdepth 1 -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" -print0 2>/dev/null)
                     fi
                 done
             fi
         fi
     done
     
-    # Return only clean data for parsing (no stderr pollution)
+    # Return directory path and counts
     echo "$slide_tiles_dir:$tile_count:$matched_dirs"
 }
 
@@ -509,7 +508,7 @@ else
         for slide in "${slides[@]}"; do
             log "Processing slide: $slide"
             
-            # Find tiles for this slide (returns path:tile_count:matched_dirs)
+            # Find tiles for this slide (returns dir_path:tile_count:matched_dirs)
             slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
             
             # Parse the returned information cleanly
