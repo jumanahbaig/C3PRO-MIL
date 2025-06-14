@@ -564,15 +564,18 @@ else
                     log "  ✅ Slide features saved to: $output_file"
                     successful_list+=("$slide")
                     ((successful_slides++))
+                    
+                    # Clean up slide temp directory after successful processing
+                    rm -rf "$slide_tiles_dir"
                 else
                     error_log "  ❌ Feature extraction failed for slide: $slide"
                     failed_list+=("$slide")
                     ((failed_slides++))
+                    
+                    # Clean up slide temp directory after failed processing
+                    rm -rf "$slide_tiles_dir"
                 fi
             fi
-            
-            # Clean up slide temp directory
-            rm -rf "$slide_tiles_dir"
         done
         
         # Detailed processing summary
