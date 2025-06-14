@@ -145,9 +145,9 @@ find_slide_tiles() {
     local slide_name="$2"
     local temp_dir="$3"
     
-    # Create temporary directory for this slide's tiles
-    local slide_tiles_dir="$temp_dir/$slide_name"
-    mkdir -p "$slide_tiles_dir"
+    # Create temporary file list for this slide's tiles
+    local slide_tiles_list="$temp_dir/${slide_name}_tiles.txt"
+    > "$slide_tiles_list"  # Clear the file
     
     local tile_count=0
     local matched_dirs=0
@@ -183,15 +183,14 @@ find_slide_tiles() {
             if [ "$match_found" = true ]; then
                 ((matched_dirs++))
                 
-                # Create symlinks more efficiently - batch process
+                # Add file paths directly to list instead of creating symlinks
                 # Check both root directory and all_cells subdirectory
                 for search_dir in "$tile_dir" "$tile_dir/all_cells"; do
                     if [ -d "$search_dir" ]; then
                         # Use find for better performance on large directories
                         while IFS= read -r -d '' tile_file; do
                             if [ -f "$tile_file" ]; then
-                                local tile_basename=$(basename "$tile_file")
-                                ln -sf "$tile_file" "$slide_tiles_dir/$tile_basename" 2>/dev/null
+                                echo "$tile_file" >> "$slide_tiles_list"
                                 ((tile_count++))
                             fi
                         done < <(find "$search_dir" -maxdepth 1 \( -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" \) -print0 2>/dev/null)
@@ -201,8 +200,8 @@ find_slide_tiles() {
         fi
     done
     
-    # Return directory path and counts
-    echo "$slide_tiles_dir:$tile_count:$matched_dirs"
+    # Return file list path and counts
+    echo "$slide_tiles_list:$tile_count:$matched_dirs"
 }
 
 # Redirect all output to log files while maintaining terminal output
@@ -508,11 +507,11 @@ else
         for slide in "${slides[@]}"; do
             log "Processing slide: $slide"
             
-            # Find tiles for this slide (returns dir_path:tile_count:matched_dirs)
+            # Find tiles for this slide (returns file_list_path:tile_count:matched_dirs)
             slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
             
             # Parse the returned information cleanly
-            IFS=':' read -r slide_tiles_dir tile_count matched_dirs <<< "$slide_info"
+            IFS=':' read -r slide_tiles_list tile_count matched_dirs <<< "$slide_info"
             
             # Validate numeric values
             if [[ ! "$tile_count" =~ ^[0-9]+$ ]]; then
@@ -544,7 +543,7 @@ else
                 # Found tiles - proceed with processing
                 log "  Processing $tile_count tiles from $matched_dirs directories"
                 
-                # Run feature extraction
+                # Run feature extraction using file list
                 output_file="$PROJECT_OUTPUT_DIR/${slide}_features.csv"
                 
                 # Select the appropriate Python script
@@ -555,7 +554,7 @@ else
                 fi
                 
                 if python "$PYTHON_SCRIPT" \
-                    --image_dir "$slide_tiles_dir" \
+                    --image_list "$slide_tiles_list" \
                     --output_csv "$output_file" \
                     --batch_size "$BATCH_SIZE" \
                     --num_workers "$NUM_WORKERS" \
@@ -565,15 +564,15 @@ else
                     successful_list+=("$slide")
                     ((successful_slides++))
                     
-                    # Clean up slide temp directory after successful processing
-                    rm -rf "$slide_tiles_dir"
+                    # Clean up slide temp files after successful processing
+                    rm -f "$slide_tiles_list"
                 else
                     error_log "  ❌ Feature extraction failed for slide: $slide"
                     failed_list+=("$slide")
                     ((failed_slides++))
                     
-                    # Clean up slide temp directory after failed processing
-                    rm -rf "$slide_tiles_dir"
+                    # Clean up slide temp files after failed processing
+                    rm -f "$slide_tiles_list"
                 fi
             fi
         done

@@ -84,28 +84,50 @@ class GPUMonitor:
         return optimal_batch_size
 
 class OptimizedImageDataset(Dataset):
-    """Optimized dataset class with advanced caching and prefetching."""
+    """Optimized dataset with caching and memory management."""
     
-    def __init__(self, image_dir, transform=None, cache_size=1000):
-        self.image_dir = image_dir
+    def __init__(self, image_dir=None, image_list=None, transform=None, cache_size=1000):
         self.transform = transform
         self.cache_size = cache_size
         self.image_files = []
         self._cache = {}
         
-        if not os.path.exists(image_dir):
-            raise FileNotFoundError(f"Image directory not found: {image_dir}")
+        if image_list:
+            # Use provided file list
+            if isinstance(image_list, str):
+                # Read from file
+                with open(image_list, 'r') as f:
+                    self.image_files = [line.strip() for line in f if line.strip()]
+            else:
+                # Use list directly
+                self.image_files = image_list
+                
+            # Validate files exist
+            valid_files = []
+            for file_path in self.image_files:
+                if os.path.exists(file_path) and file_path.lower().endswith(('.jpg', '.jpeg', '.png', '.tif', '.tiff')):
+                    valid_files.append(file_path)
+            self.image_files = valid_files
+            
+        elif image_dir:
+            # Use directory scanning (original behavior)
+            self.image_dir = image_dir
+            
+            if not os.path.exists(image_dir):
+                raise FileNotFoundError(f"Image directory not found: {image_dir}")
 
-        # Collect all image files
-        for root, _, files in os.walk(self.image_dir):
-            for file in files:
-                if file.lower().endswith(('.jpg', '.jpeg', '.png', '.tif', '.tiff')):
-                    self.image_files.append(os.path.join(root, file))
+            # Collect all image files
+            for root, _, files in os.walk(self.image_dir):
+                for file in files:
+                    if file.lower().endswith(('.jpg', '.jpeg', '.png', '.tif', '.tiff')):
+                        self.image_files.append(os.path.join(root, file))
+        else:
+            raise ValueError("Either image_dir or image_list must be provided")
         
         if not self.image_files:
-            raise ValueError(f"No valid images found in {image_dir}")
+            raise ValueError(f"No valid images found")
 
-        logger.info(f"Found {len(self.image_files)} images in {image_dir}")
+        logger.info(f"Found {len(self.image_files)} images")
 
     def __len__(self):
         return len(self.image_files)
@@ -304,7 +326,11 @@ def main(args):
         
         # Create optimized dataset and dataloader
         logger.info("Creating optimized dataset...")
-        dataset = OptimizedImageDataset(args.image_dir, transform=transform)
+        dataset = OptimizedImageDataset(
+            image_dir=getattr(args, 'image_dir', None),
+            image_list=getattr(args, 'image_list', None),
+            transform=transform
+        )
         dataloader = create_optimized_dataloader(dataset, optimized_batch_size, args.num_workers)
         
         logger.info(f"Processing {len(dataset)} images with batch size {optimized_batch_size}")
@@ -330,8 +356,14 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Extract features using UNI2-h (RTX 6000 Optimized)")
-    parser.add_argument("--image_dir", type=str, required=True,
-                      help="Directory containing the images")
+    
+    # Input options - either directory or file list
+    input_group = parser.add_mutually_exclusive_group(required=True)
+    input_group.add_argument("--image_dir", type=str,
+                           help="Directory containing the images")
+    input_group.add_argument("--image_list", type=str,
+                           help="Text file containing list of image paths")
+    
     parser.add_argument("--output_csv", type=str, required=True,
                       help="Path to save the output CSV file")
     parser.add_argument("--batch_size", type=int, default=128,
