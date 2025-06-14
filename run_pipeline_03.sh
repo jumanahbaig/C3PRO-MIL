@@ -194,7 +194,7 @@ find_slide_tiles() {
                                 ln -sf "$tile_file" "$slide_tiles_dir/$tile_basename" 2>/dev/null
                                 ((tile_count++))
                             fi
-                        done < <(find "$search_dir" -maxdepth 1 -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" -print0 2>/dev/null)
+                        done < <(find "$search_dir" -maxdepth 1 \( -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" \) -print0 2>/dev/null)
                     fi
                 done
             fi
