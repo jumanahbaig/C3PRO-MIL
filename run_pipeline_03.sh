@@ -143,7 +143,8 @@ find_slide_tiles() {
     local slide_name="$2"
     local temp_dir="$3"
     
-    log "Looking for tiles matching slide: $slide_name"
+    # Use stderr for logging to avoid polluting the return value
+    echo "Looking for tiles matching slide: $slide_name" >&2
     
     # Create temporary directory for this slide's tiles
     local slide_tiles_dir="$temp_dir/$slide_name"
@@ -181,7 +182,7 @@ find_slide_tiles() {
             fi
             
             if [ "$match_found" = true ]; then
-                log "  Found matching tile directory: $dir_name"
+                echo "  Found matching tile directory: $dir_name" >&2
                 ((matched_dirs++))
                 
                 # Create symlinks to all tiles in this directory
@@ -198,9 +199,9 @@ find_slide_tiles() {
         fi
     done
     
-    log "  Found $matched_dirs tile directories with $tile_count total tiles for slide $slide_name"
+    echo "  Found $matched_dirs tile directories with $tile_count total tiles for slide $slide_name" >&2
     
-    # Return both the directory path and tile count (encoded in a way we can parse)
+    # Return only the data we need to parse (no color codes)
     echo "$slide_tiles_dir:$tile_count:$matched_dirs"
 }
 
@@ -508,8 +509,20 @@ else
             # Find tiles for this slide (returns path:tile_count:matched_dirs)
             slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
             
-            # Parse the returned information
+            # Parse the returned information with validation
             IFS=':' read -r slide_tiles_dir tile_count matched_dirs <<< "$slide_info"
+            
+            # Validate that we got numeric values (strip any color codes)
+            tile_count=$(echo "$tile_count" | sed 's/[^0-9]//g')
+            matched_dirs=$(echo "$matched_dirs" | sed 's/[^0-9]//g')
+            
+            # Set defaults if parsing failed
+            if [[ ! "$tile_count" =~ ^[0-9]+$ ]]; then
+                tile_count=0
+            fi
+            if [[ ! "$matched_dirs" =~ ^[0-9]+$ ]]; then
+                matched_dirs=0
+            fi
             
             # Categorize the slide based on what we found
             if [ "$matched_dirs" -eq 0 ]; then
