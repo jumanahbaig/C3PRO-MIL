@@ -190,6 +190,8 @@ Extracts 1536-dimensional features from each tile using UNI2-h model.
 
 **GPU Optimizations**: The `--optimized` flag enables RTX 6000/A6000 specific optimizations including dynamic batch sizing, advanced memory management, and model compilation for 4-8x performance improvement while maintaining identical output.
 
+**Output Structure**: Features are saved to `output/features/QuPath_MP_PDAC100/` for consistent organization alongside tiles in `output/tiles/`.
+
 ### Step 4: Clustering & Visualization
 
 Performs dimensionality reduction and clustering analysis.

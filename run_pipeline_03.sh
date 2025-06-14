@@ -42,12 +42,12 @@ show_help() {
     echo
     echo "  # QuPath project mode (per-slide files)"
     echo "  $0 -p QuPath_MP_PDAC100 -o features_output -t your_hf_token"
-    echo "  # Creates: features_output/QuPath_MP_PDAC100/slide1_features.csv"
-    echo "  #          features_output/QuPath_MP_PDAC100/slide2_features.csv"
+    echo "  # Creates: output/features/QuPath_MP_PDAC100/slide1_features.csv"
+    echo "  #          output/features/QuPath_MP_PDAC100/slide2_features.csv"
     echo
     echo "  # QuPath project mode (single project file)"
     echo "  $0 -p QuPath_MP_PDAC100 -o features_output -t your_hf_token --per-project"
-    echo "  # Creates: features_output/QuPath_MP_PDAC100/features.csv"
+    echo "  # Creates: output/features/QuPath_MP_PDAC100/features.csv"
     echo
     echo "Note: Either image directory (-i) OR project path (-p) is required, along with HuggingFace token."
     exit 1
@@ -438,8 +438,8 @@ else
 
     project_name=$(basename "$PROJECT_PATH")
     
-    # Create project-specific output directory
-    PROJECT_OUTPUT_DIR="$OUTPUT_PATH/$project_name"
+    # Create project-specific output directory inside main output directory
+    PROJECT_OUTPUT_DIR="output/features/$project_name"
     mkdir -p "$PROJECT_OUTPUT_DIR"
     log "Created project output directory: $PROJECT_OUTPUT_DIR"
 
