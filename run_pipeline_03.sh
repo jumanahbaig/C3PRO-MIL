@@ -184,14 +184,19 @@ find_slide_tiles() {
                 ((matched_dirs++))
                 
                 # Create symlinks to all tiles in this directory
-                for ext in jpg jpeg png; do
-                    for tile_file in "$tile_dir"/*."$ext"; do
-                        if [ -f "$tile_file" ]; then
-                            local tile_basename=$(basename "$tile_file")
-                            ln -sf "$(realpath "$tile_file")" "$slide_tiles_dir/$tile_basename"
-                            ((tile_count++))
-                        fi
-                    done
+                # Check both root directory and all_cells subdirectory
+                for search_dir in "$tile_dir" "$tile_dir/all_cells"; do
+                    if [ -d "$search_dir" ]; then
+                        for ext in jpg jpeg png; do
+                            for tile_file in "$search_dir"/*."$ext"; do
+                                if [ -f "$tile_file" ]; then
+                                    local tile_basename=$(basename "$tile_file")
+                                    ln -sf "$(realpath "$tile_file")" "$slide_tiles_dir/$tile_basename"
+                                    ((tile_count++))
+                                fi
+                            done
+                        done
+                    fi
                 done
             fi
         fi
