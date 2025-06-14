@@ -146,6 +146,7 @@ find_slide_tiles() {
     mkdir -p "$slide_tiles_dir"
     
     local tile_count=0
+    local matched_dirs=0
     
     # Find all tile directories that might belong to this slide
     for tile_dir in "$tiles_dir"/*; do
@@ -153,8 +154,31 @@ find_slide_tiles() {
             local dir_name=$(basename "$tile_dir")
             
             # Check if directory name contains slide identifier
-            if [[ "$dir_name" == *"$slide_name"* ]] || [[ "$slide_name" == *"${dir_name#*-}"* ]]; then
+            # Try multiple matching strategies for robustness
+            local match_found=false
+            
+            # Strategy 1: Direct substring match
+            if [[ "$dir_name" == *"$slide_name"* ]]; then
+                match_found=true
+            fi
+            
+            # Strategy 2: Reverse substring match
+            if [[ "$slide_name" == *"${dir_name#*-}"* ]]; then
+                match_found=true
+            fi
+            
+            # Strategy 3: Extract potential slide ID from directory name
+            # Handle formats like: 02000664-00766492-22HI052319-2-B01-3
+            if [[ "$dir_name" =~ -([^-]+)-[0-9]+-[AB][0-9]+-[0-9]+$ ]]; then
+                local extracted_id="${BASH_REMATCH[1]}"
+                if [[ "$slide_name" == *"$extracted_id"* ]]; then
+                    match_found=true
+                fi
+            fi
+            
+            if [ "$match_found" = true ]; then
                 log "  Found matching tile directory: $dir_name"
+                ((matched_dirs++))
                 
                 # Create symlinks to all tiles in this directory
                 for tile_file in "$tile_dir"/*.{jpg,jpeg,png} 2>/dev/null; do
@@ -168,8 +192,10 @@ find_slide_tiles() {
         fi
     done
     
-    log "  Found $tile_count tiles for slide $slide_name"
-    echo "$slide_tiles_dir"
+    log "  Found $matched_dirs tile directories with $tile_count total tiles for slide $slide_name"
+    
+    # Return both the directory path and tile count (encoded in a way we can parse)
+    echo "$slide_tiles_dir:$tile_count:$matched_dirs"
 }
 
 # Redirect all output to log files while maintaining terminal output
@@ -431,48 +457,121 @@ else
         
         successful_slides=0
         failed_slides=0
+        missing_slides=0
+        empty_slides=0
+        
+        # Arrays to track different categories
+        declare -a successful_list=()
+        declare -a failed_list=()
+        declare -a missing_list=()
+        declare -a empty_list=()
         
         for slide in "${slides[@]}"; do
             log "Processing slide: $slide"
             
-            # Find tiles for this slide
-            slide_tiles_dir=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
+            # Find tiles for this slide (returns path:tile_count:matched_dirs)
+            slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
             
-            # Check if we found any tiles
-            if [ ! -d "$slide_tiles_dir" ] || [ -z "$(ls -A "$slide_tiles_dir" 2>/dev/null)" ]; then
-                error_log "No tiles found for slide: $slide"
-                ((failed_slides++))
+            # Parse the returned information
+            IFS=':' read -r slide_tiles_dir tile_count matched_dirs <<< "$slide_info"
+            
+            # Categorize the slide based on what we found
+            if [ "$matched_dirs" -eq 0 ]; then
+                # No tile directories found - slide missing from tiling process
+                warn_log "MISSING: No tile directories found for slide: $slide"
+                warn_log "  This slide was likely skipped during tiling due to corruption/compatibility issues"
+                missing_list+=("$slide")
+                ((missing_slides++))
                 continue
-            fi
-            
-            # Count tiles
-            tile_count=$(find "$slide_tiles_dir" -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" | wc -l)
-            log "  Processing $tile_count tiles"
-            
-            # Run feature extraction
-            output_file="$OUTPUT_PATH/${project_name}_${slide}_features.csv"
-            
-            if python 03_uni2_feature_extraction_NEW2.py \
-                --image_dir "$slide_tiles_dir" \
-                --output_csv "$output_file" \
-                --batch_size "$BATCH_SIZE" \
-                --num_workers "$NUM_WORKERS" \
-                --hf_token "$HF_TOKEN"; then
                 
-                log "  Slide features saved to: $output_file"
-                ((successful_slides++))
+            elif [ "$tile_count" -eq 0 ]; then
+                # Tile directories found but no actual image files
+                warn_log "EMPTY: Found $matched_dirs tile directories but no image files for slide: $slide"
+                empty_list+=("$slide")
+                ((empty_slides++))
+                continue
+                
             else
-                error_log "  Feature extraction failed for slide: $slide"
-                ((failed_slides++))
+                # Found tiles - proceed with processing
+                log "  Processing $tile_count tiles from $matched_dirs directories"
+                
+                # Run feature extraction
+                output_file="$OUTPUT_PATH/${project_name}_${slide}_features.csv"
+                
+                if python 03_uni2_feature_extraction_NEW2.py \
+                    --image_dir "$slide_tiles_dir" \
+                    --output_csv "$output_file" \
+                    --batch_size "$BATCH_SIZE" \
+                    --num_workers "$NUM_WORKERS" \
+                    --hf_token "$HF_TOKEN"; then
+                    
+                    log "  ✅ Slide features saved to: $output_file"
+                    successful_list+=("$slide")
+                    ((successful_slides++))
+                else
+                    error_log "  ❌ Feature extraction failed for slide: $slide"
+                    failed_list+=("$slide")
+                    ((failed_slides++))
+                fi
             fi
             
             # Clean up slide temp directory
             rm -rf "$slide_tiles_dir"
         done
         
-        log "=== PROCESSING SUMMARY ==="
-        log "Successful slides: $successful_slides"
-        log "Failed slides: $failed_slides"
+        # Detailed processing summary
+        echo
+        log "=== DETAILED PROCESSING SUMMARY ==="
+        log "Total slides in QuPath project: ${#slides[@]}"
+        log "Successfully processed: $successful_slides"
+        log "Processing failures: $failed_slides"
+        log "Missing from tiling: $missing_slides"
+        log "Empty tile directories: $empty_slides"
+        echo
+        
+        # Show lists if there are issues
+        if [ "$missing_slides" -gt 0 ]; then
+            warn_log "MISSING SLIDES (not tiled, likely due to corruption/compatibility):"
+            for slide in "${missing_list[@]}"; do
+                warn_log "  - $slide"
+            done
+            echo
+        fi
+        
+        if [ "$empty_slides" -gt 0 ]; then
+            warn_log "EMPTY SLIDES (tile directories exist but no images):"
+            for slide in "${empty_list[@]}"; do
+                warn_log "  - $slide"
+            done
+            echo
+        fi
+        
+        if [ "$failed_slides" -gt 0 ]; then
+            error_log "FAILED SLIDES (processing errors):"
+            for slide in "${failed_list[@]}"; do
+                error_log "  - $slide"
+            done
+            echo
+        fi
+        
+        if [ "$successful_slides" -gt 0 ]; then
+            log "SUCCESSFUL SLIDES:"
+            for slide in "${successful_list[@]}"; do
+                log "  - $slide"
+            done
+            echo
+        fi
+        
+        # Calculate success rate based on available slides
+        available_slides=$((successful_slides + failed_slides))
+        if [ "$available_slides" -gt 0 ]; then
+            success_rate=$(( (successful_slides * 100) / available_slides ))
+            log "Success rate for available slides: $success_rate% ($successful_slides/$available_slides)"
+        fi
+        
+        # Overall completion rate
+        total_completion_rate=$(( (successful_slides * 100) / ${#slides[@]} ))
+        log "Overall completion rate: $total_completion_rate% ($successful_slides/${#slides[@]})"
     fi
 fi
 
