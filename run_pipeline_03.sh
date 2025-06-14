@@ -92,7 +92,7 @@ extract_slides_from_qupath_project() {
     local data_dir="${project_path}/data"
     
     if [ ! -d "$data_dir" ]; then
-        error_log "QuPath project data directory not found: $data_dir"
+        echo "ERROR: QuPath project data directory not found: $data_dir" >&2
         return 1
     fi
     
@@ -104,7 +104,7 @@ extract_slides_from_qupath_project() {
             local server_json="$subdir/server.json"
             
             if [ -f "$server_json" ]; then
-                # Extract image name from server.json
+                # Extract image name from server.json - output only the slide name
                 local image_name=$(python3 -c "
 import json, sys
 from pathlib import Path
@@ -126,14 +126,16 @@ except Exception as e:
     print('', file=sys.stderr)
 " 2>/dev/null)
                 
-                if [ -n "$image_name" ]; then
+                # Only add valid slide names (no empty strings, no log fragments)
+                if [ -n "$image_name" ] && [[ "$image_name" =~ ^[0-9A-Za-z_-]+$ ]]; then
                     slides+=("$image_name")
-                    log "Found slide: $image_name"
+                    echo "Found slide: $image_name" >&2
                 fi
             fi
         fi
     done
     
+    # Output only the slide names, one per line
     printf '%s\n' "${slides[@]}"
 }
 
@@ -142,9 +144,6 @@ find_slide_tiles() {
     local tiles_dir="$1"
     local slide_name="$2"
     local temp_dir="$3"
-    
-    # Use stderr for logging to avoid polluting the return value
-    echo "Looking for tiles matching slide: $slide_name" >&2
     
     # Create temporary directory for this slide's tiles
     local slide_tiles_dir="$temp_dir/$slide_name"
@@ -182,7 +181,6 @@ find_slide_tiles() {
             fi
             
             if [ "$match_found" = true ]; then
-                echo "  Found matching tile directory: $dir_name" >&2
                 ((matched_dirs++))
                 
                 # Create symlinks to all tiles in this directory
@@ -199,9 +197,7 @@ find_slide_tiles() {
         fi
     done
     
-    echo "  Found $matched_dirs tile directories with $tile_count total tiles for slide $slide_name" >&2
-    
-    # Return only the data we need to parse (no color codes)
+    # Return only clean data for parsing (no stderr pollution)
     echo "$slide_tiles_dir:$tile_count:$matched_dirs"
 }
 
@@ -416,7 +412,9 @@ else
 
     # Extract slides from QuPath project
     log "Extracting slide information from QuPath project..."
-    slides=($(extract_slides_from_qupath_project "$PROJECT_PATH"))
+    
+    # Capture slides cleanly without log pollution
+    mapfile -t slides < <(extract_slides_from_qupath_project "$PROJECT_PATH")
 
     if [ ${#slides[@]} -eq 0 ]; then
         error_log "No slides found in QuPath project"
@@ -509,20 +507,18 @@ else
             # Find tiles for this slide (returns path:tile_count:matched_dirs)
             slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
             
-            # Parse the returned information with validation
+            # Parse the returned information cleanly
             IFS=':' read -r slide_tiles_dir tile_count matched_dirs <<< "$slide_info"
             
-            # Validate that we got numeric values (strip any color codes)
-            tile_count=$(echo "$tile_count" | sed 's/[^0-9]//g')
-            matched_dirs=$(echo "$matched_dirs" | sed 's/[^0-9]//g')
-            
-            # Set defaults if parsing failed
+            # Validate numeric values
             if [[ ! "$tile_count" =~ ^[0-9]+$ ]]; then
                 tile_count=0
             fi
             if [[ ! "$matched_dirs" =~ ^[0-9]+$ ]]; then
                 matched_dirs=0
             fi
+            
+            log "  Found $matched_dirs tile directories with $tile_count total tiles"
             
             # Categorize the slide based on what we found
             if [ "$matched_dirs" -eq 0 ]; then
