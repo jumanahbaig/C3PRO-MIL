@@ -42,11 +42,11 @@ def organize_features():
     
     # Define project paths
     projects = {
-        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100/project.qpproj',
-        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200/project.qpproj',
-        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300/project.qpproj',
-        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400/project.qpproj',
-        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500/project.qpproj',
+        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100',
+        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200',
+        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300',
+        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400',
+        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500',
     }
     
     # Get slides for each project

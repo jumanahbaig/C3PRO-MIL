@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 def get_slides_from_project_manual(project_path):
     """Extract slide names using the same method as manual listing."""
-    project_dir = Path(project_path).parent
+    project_dir = Path(project_path)
     data_dir = project_dir / "data"
     slides = []
     
@@ -58,13 +58,26 @@ def debug_organize_features():
     current_dir = Path.cwd()
     print(f"Current directory: {current_dir}")
     
-    # Define project paths - check if they exist
+    # Check parent directory contents
+    parent_dir = current_dir.parent
+    print(f"Parent directory: {parent_dir}")
+    print("Contents of parent directory:")
+    try:
+        for item in sorted(parent_dir.iterdir()):
+            if item.is_dir() and 'QuPath' in item.name:
+                print(f"  📁 {item.name}")
+            elif item.is_dir():
+                print(f"  📁 {item.name}")
+    except Exception as e:
+        print(f"  Error listing parent directory: {e}")
+    
+    # Define project paths
     projects = {
-        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100/project.qpproj',
-        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200/project.qpproj',
-        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300/project.qpproj',
-        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400/project.qpproj',
-        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500/project.qpproj',
+        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100',
+        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200',
+        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300',
+        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400',
+        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500',
     }
     
     print("\n=== CHECKING PROJECT PATHS ===")
