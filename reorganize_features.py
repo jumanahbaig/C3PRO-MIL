@@ -1,28 +1,43 @@
 #!/usr/bin/env python3
 """
-Reorganize feature extraction output by project based on slide prefixes.
+Reorganize feature extraction output by checking which slides belong to which QuPath project.
 """
 
 import os
+import json
 import shutil
 from pathlib import Path
+from urllib.parse import urlparse
 
-def get_project_from_slide_name(slide_name):
-    """Extract project number from slide name prefix."""
-    if slide_name.startswith('00000664-'):
-        return 'QuPath_MP_PDAC100'
-    elif slide_name.startswith('02000664-'):
-        return 'QuPath_MP_PDAC200'
-    elif slide_name.startswith('03000664-'):
-        return 'QuPath_MP_PDAC300'
-    elif slide_name.startswith('04000664-'):
-        return 'QuPath_MP_PDAC400'
-    elif slide_name.startswith('05000664-'):
-        return 'QuPath_MP_PDAC500'
-    elif slide_name.startswith('06000664-'):
-        return 'QuPath_MP_PDAC600'
-    else:
-        return 'QuPath_MP_UNKNOWN'
+def get_slides_from_project(project_path):
+    """Extract all slide names from a QuPath project."""
+    data_dir = Path(project_path) / "data"
+    slides = []
+    
+    if not data_dir.exists():
+        print(f"Warning: Project data directory not found: {data_dir}")
+        return slides
+    
+    # Iterate through numbered subdirectories
+    for subdir in data_dir.iterdir():
+        if subdir.is_dir() and subdir.name.isdigit():
+            server_json = subdir / "server.json"
+            
+            if server_json.exists():
+                try:
+                    with open(server_json, 'r') as f:
+                        data = json.load(f)
+                    
+                    uri = data.get('builder', {}).get('uri', '')
+                    if uri.startswith('file:'):
+                        parsed_uri = urlparse(uri)
+                        file_path = Path(parsed_uri.path)
+                        slide_name = file_path.stem
+                        slides.append(slide_name)
+                except Exception as e:
+                    print(f"Error reading {server_json}: {e}")
+    
+    return slides
 
 def main():
     features_dir = Path('output/features')
@@ -32,27 +47,58 @@ def main():
         print(f"Directory {current_dir} does not exist!")
         return
     
-    # Create all project directories
-    projects = ['QuPath_MP_PDAC100', 'QuPath_MP_PDAC200', 'QuPath_MP_PDAC300', 
-                'QuPath_MP_PDAC400', 'QuPath_MP_PDAC500', 'QuPath_MP_PDAC600', 'QuPath_MP_UNKNOWN']
+    # Define all projects to check
+    projects = {
+        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100/project.qpproj',
+        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200/project.qpproj',
+        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300/project.qpproj',
+        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400/project.qpproj',
+        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500/project.qpproj',
+    }
     
-    for project in projects:
-        project_dir = features_dir / project
+    # Create all project directories
+    for project_name in projects.keys():
+        project_dir = features_dir / project_name
         project_dir.mkdir(exist_ok=True)
         print(f"Created directory: {project_dir}")
     
+    # Build mapping of slide_name -> project_name
+    slide_to_project = {}
+    
+    for project_name, project_path in projects.items():
+        if Path(project_path).exists():
+            print(f"Scanning {project_name}...")
+            slides = get_slides_from_project(project_path)
+            print(f"  Found {len(slides)} slides")
+            
+            for slide in slides:
+                if slide in slide_to_project:
+                    print(f"  Warning: Slide {slide} found in multiple projects!")
+                slide_to_project[slide] = project_name
+        else:
+            print(f"Warning: Project not found: {project_path}")
+    
+    print(f"\nTotal unique slides across all projects: {len(slide_to_project)}")
+    
     # Process all feature files
-    moved_count = {project: 0 for project in projects}
+    moved_count = {project: 0 for project in projects.keys()}
+    moved_count['UNKNOWN'] = 0
+    unknown_dir = features_dir / 'UNKNOWN'
+    unknown_dir.mkdir(exist_ok=True)
     
     for feature_file in current_dir.glob('*_features.csv'):
         # Extract slide name (remove _features.csv suffix)
         slide_name = feature_file.stem.replace('_features', '')
         
-        # Determine correct project
-        correct_project = get_project_from_slide_name(slide_name)
+        # Find which project this slide belongs to
+        if slide_name in slide_to_project:
+            correct_project = slide_to_project[slide_name]
+            target_dir = features_dir / correct_project
+        else:
+            print(f"⚠️  Slide {slide_name} not found in any project - moving to UNKNOWN")
+            correct_project = 'UNKNOWN'
+            target_dir = unknown_dir
         
-        # Move file to correct directory
-        target_dir = features_dir / correct_project
         target_file = target_dir / feature_file.name
         
         if correct_project == 'QuPath_MP_PDAC100':
