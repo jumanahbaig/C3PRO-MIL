@@ -41,10 +41,9 @@ def get_slides_from_project(project_path):
 
 def main():
     features_dir = Path('output/features')
-    current_dir = features_dir / 'QuPath_MP_PDAC100'
     
-    if not current_dir.exists():
-        print(f"Directory {current_dir} does not exist!")
+    if not features_dir.exists():
+        print(f"Features directory does not exist: {features_dir}")
         return
     
     # Define all projects to check
@@ -80,13 +79,28 @@ def main():
     
     print(f"\nTotal unique slides across all projects: {len(slide_to_project)}")
     
+    # Find all feature files in ALL subdirectories
+    all_feature_files = []
+    print(f"\nScanning for feature files in {features_dir}...")
+    
+    for subdir in features_dir.iterdir():
+        if subdir.is_dir():
+            feature_files = list(subdir.glob('*_features.csv'))
+            if feature_files:
+                print(f"  Found {len(feature_files)} feature files in {subdir.name}")
+                for f in feature_files:
+                    all_feature_files.append((f, subdir.name))
+    
+    print(f"\nTotal feature files found: {len(all_feature_files)}")
+    
     # Process all feature files
     moved_count = {project: 0 for project in projects.keys()}
     moved_count['UNKNOWN'] = 0
+    moved_count['ALREADY_CORRECT'] = 0
     unknown_dir = features_dir / 'UNKNOWN'
     unknown_dir.mkdir(exist_ok=True)
     
-    for feature_file in current_dir.glob('*_features.csv'):
+    for feature_file, current_location in all_feature_files:
         # Extract slide name (remove _features.csv suffix)
         slide_name = feature_file.stem.replace('_features', '')
         
@@ -101,15 +115,15 @@ def main():
         
         target_file = target_dir / feature_file.name
         
-        if correct_project == 'QuPath_MP_PDAC100':
+        if current_location == correct_project:
             # File is already in the right place
-            print(f"✅ {slide_name} -> Already in correct location")
+            print(f"✅ {slide_name} -> Already in correct location ({correct_project})")
+            moved_count['ALREADY_CORRECT'] += 1
         else:
             # Move file to correct project directory
             shutil.move(str(feature_file), str(target_file))
-            print(f"📁 {slide_name} -> Moved to {correct_project}")
-        
-        moved_count[correct_project] += 1
+            print(f"📁 {slide_name} -> Moved from {current_location} to {correct_project}")
+            moved_count[correct_project] += 1
     
     # Summary
     print("\n=== REORGANIZATION SUMMARY ===")
@@ -117,7 +131,7 @@ def main():
         if count > 0:
             print(f"{project}: {count} slides")
     
-    print(f"\nTotal slides processed: {sum(moved_count.values())}")
+    print(f"\nTotal slides processed: {len(all_feature_files)}")
 
 if __name__ == '__main__':
     main() 
