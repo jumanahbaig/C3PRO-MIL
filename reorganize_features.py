@@ -49,11 +49,11 @@ def main():
     
     # Define all projects to check
     projects = {
-        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100/project.qpproj',
-        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200/project.qpproj',
-        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300/project.qpproj',
-        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400/project.qpproj',
-        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500/project.qpproj',
+        'QuPath_MP_PDAC100': '../QuPath_MP_PDAC100',
+        'QuPath_MP_PDAC200': '../QuPath_MP_PDAC200',
+        'QuPath_MP_PDAC300': '../QuPath_MP_PDAC300',
+        'QuPath_MP_PDAC400': '../QuPath_MP_PDAC400',
+        'QuPath_MP_PDAC500': '../QuPath_MP_PDAC500',
     }
     
     # Create all project directories
