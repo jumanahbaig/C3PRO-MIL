@@ -570,10 +570,19 @@ trap "rm -rf $TEMP_DIR" EXIT
 TILES_DIR="output/tiles"
 
 # Run comprehensive validation
-log "Starting comprehensive validation..."
-if ! run_comprehensive_validation "$PROJECT_PATH" "$TILES_DIR" "$MIN_TILES" "$TEMP_DIR"; then
-    fail_log "Comprehensive validation failed. Aborting."
-    exit 1
+if [ "$VALIDATE_ONLY" = true ]; then
+    log "Starting comprehensive validation..."
+    if ! run_comprehensive_validation "$PROJECT_PATH" "$TILES_DIR" "$MIN_TILES" "$TEMP_DIR"; then
+        fail_log "Comprehensive validation failed. Aborting."
+        exit 1
+    fi
+else
+    echo -e "\033[1;36m🔍 Validating project and tiles...\033[0m"
+    if ! run_comprehensive_validation "$PROJECT_PATH" "$TILES_DIR" "$MIN_TILES" "$TEMP_DIR" >/dev/null 2>&1; then
+        fail_log "Validation failed. Aborting."
+        exit 1
+    fi
+    echo -e "\033[1;32m✅ Validation completed successfully!\033[0m"
 fi
 
 # If validation-only mode, exit here
@@ -596,30 +605,45 @@ fi
 mapfile -t valid_slides < "$TEMP_DIR/valid_slides.txt"
 mapfile -t all_slides < "$TEMP_DIR/all_slides.txt"
 
-log "=== PROCESSING PHASE ==="
-log "Total slides in project: ${#all_slides[@]}"
-log "Valid slides to process: ${#valid_slides[@]}"
-
 PROJECT_OUTPUT_DIR="$OUTPUT_PATH/$project_name"
 mkdir -p "$PROJECT_OUTPUT_DIR"
-log "Output directory: $PROJECT_OUTPUT_DIR"
 
-# Process validated slides
-log "Processing validated slides..."
+# Determine which slides actually need processing (not already done)
+slides_to_process=()
+for slide in "${valid_slides[@]}"; do
+    if [ "$FORCE" = true ] || ! check_slide_processed "$slide" "$project_name" "$OUTPUT_PATH"; then
+        slides_to_process+=("$slide")
+    fi
+done
 
+echo
+echo -e "\033[1;36m===============================================\033[0m"
+echo -e "\033[1;36m  FEATURE EXTRACTION - PROJECT SUMMARY  \033[0m"
+echo -e "\033[1;36m===============================================\033[0m"
+echo -e "\033[1;37mProject:\033[0m $project_name"
+echo -e "\033[1;37mTotal slides in project:\033[0m ${#all_slides[@]}"
+echo -e "\033[1;37mSlides with sufficient tiles:\033[0m ${#valid_slides[@]}"
+echo -e "\033[1;37mAlready processed:\033[0m $((${#valid_slides[@]} - ${#slides_to_process[@]}))"
+echo -e "\033[1;32mSlides to process:\033[0m ${#slides_to_process[@]}"
+echo -e "\033[1;37mOutput directory:\033[0m $PROJECT_OUTPUT_DIR"
+echo -e "\033[1;36m===============================================\033[0m"
+echo
+
+if [ ${#slides_to_process[@]} -eq 0 ]; then
+    echo -e "\033[1;32m🎉 All slides already processed! Nothing to do.\033[0m"
+    echo
+    exit 0
+fi
+
+# Process slides that need processing
 successful_slides=0
 failed_slides=0
-skipped_slides=0
+current_slide=0
 
-for slide in "${valid_slides[@]}"; do
-    log "Processing slide: $slide"
+for slide in "${slides_to_process[@]}"; do
+    ((current_slide++))
     
-    # Check if already processed
-    if [ "$FORCE" = false ] && check_slide_processed "$slide" "$project_name" "$OUTPUT_PATH"; then
-        log "  SKIPPED: Already processed with valid output"
-        ((skipped_slides++))
-        continue
-    fi
+    echo -e "\033[1;34m[${current_slide}/${#slides_to_process[@]}]\033[0m Processing: \033[1;37m$slide\033[0m"
     
     # Find tiles using EXACT matching (we know they exist from validation)
     slide_info=$(find_slide_tiles_exact "$TILES_DIR" "$slide" "$TEMP_DIR")
@@ -629,10 +653,8 @@ for slide in "${valid_slides[@]}"; do
     if [[ ! "$tile_count" =~ ^[0-9]+$ ]]; then tile_count=0; fi
     if [[ ! "$matched_dirs" =~ ^[0-9]+$ ]]; then matched_dirs=0; fi
     
-    log "  Confirmed $matched_dirs directories with $tile_count tiles"
-    
     if [ "$tile_count" -lt "$MIN_TILES" ]; then
-        error_log "  ERROR: Tile count ($tile_count) below minimum ($MIN_TILES) - should not happen after validation"
+        echo -e "  \033[1;31m❌ ERROR:\033[0m Tile count ($tile_count) below minimum ($MIN_TILES)"
         ((failed_slides++))
         continue
     fi
@@ -647,7 +669,7 @@ for slide in "${valid_slides[@]}"; do
         PYTHON_SCRIPT="03_uni2_feature_extraction_NEW2.py"
     fi
     
-    log "  Starting feature extraction with $PYTHON_SCRIPT..."
+    echo -e "  \033[1;37m📊 Extracting features from $tile_count tiles...\033[0m"
     
     if python "$PYTHON_SCRIPT" \
         --image_list "$slide_tiles_list" \
@@ -658,50 +680,45 @@ for slide in "${valid_slides[@]}"; do
         
         # Verify output file was created and is valid
         if [ -f "$output_file" ] && [ -s "$output_file" ]; then
-            success_log "  ✅ SUCCESS: Feature extraction completed"
+            echo -e "  \033[1;32m✅ SUCCESS:\033[0m Features saved to $(basename "$output_file")"
             ((successful_slides++))
         else
-            fail_log "  ❌ FAILED: Output file not created or empty"
+            echo -e "  \033[1;31m❌ FAILED:\033[0m Output file not created or empty"
             ((failed_slides++))
         fi
     else
-        fail_log "  ❌ FAILED: Feature extraction process failed"
+        echo -e "  \033[1;31m❌ FAILED:\033[0m Feature extraction process failed"
         ((failed_slides++))
     fi
     
     rm -f "$slide_tiles_list"
+    echo
 done
 
 # Final Summary
-echo
-log "==============================================="
-log "FINAL PROCESSING SUMMARY"
-log "==============================================="
-log "Project: $project_name"
-log "Total slides in project: ${#all_slides[@]}"
-log "Valid slides for processing: ${#valid_slides[@]}"
-log "Successfully processed: $successful_slides"
-log "Already processed (skipped): $skipped_slides"
-log "Processing failures: $failed_slides"
+echo -e "\033[1;36m===============================================\033[0m"
+echo -e "\033[1;36m         PROCESSING COMPLETED!          \033[0m"
+echo -e "\033[1;36m===============================================\033[0m"
+echo -e "\033[1;37mProject:\033[0m $project_name"
+echo -e "\033[1;37mSlides processed:\033[0m $successful_slides/${#slides_to_process[@]}"
+echo -e "\033[1;37mProcessing failures:\033[0m $failed_slides"
 
-if [ ${#valid_slides[@]} -gt 0 ]; then
-    completion_rate=$(( (successful_slides * 100) / ${#valid_slides[@]} ))
-    log "Completion rate: $completion_rate%"
+if [ ${#slides_to_process[@]} -gt 0 ]; then
+    completion_rate=$(( (successful_slides * 100) / ${#slides_to_process[@]} ))
+    echo -e "\033[1;37mSuccess rate:\033[0m $completion_rate%"
 fi
 
+echo -e "\033[1;37mOutput directory:\033[0m $PROJECT_OUTPUT_DIR"
 echo
-if [ "$successful_slides" -eq "${#valid_slides[@]}" ] && [ "$failed_slides" -eq 0 ]; then
-    echo -e "\033[1;32m===============================================\033[0m"
-    echo -e "\033[1;32m     PIPELINE EXECUTION FULLY SUCCESSFUL      \033[0m"
-    echo -e "\033[1;32m===============================================\033[0m"
-    success_log "Pipeline completed with 100% success rate"
+
+if [ "$successful_slides" -eq "${#slides_to_process[@]}" ] && [ "$failed_slides" -eq 0 ]; then
+    echo -e "\033[1;32m🎉 ALL SLIDES PROCESSED SUCCESSFULLY! 🎉\033[0m"
+    log "Pipeline completed with 100% success rate for $project_name"
 else
-    echo -e "\033[1;33m===============================================\033[0m"
-    echo -e "\033[1;33m    PIPELINE EXECUTION COMPLETED WITH ISSUES   \033[0m"
-    echo -e "\033[1;33m===============================================\033[0m"
-    warn_log "Pipeline completed but some slides failed processing"
+    echo -e "\033[1;33m⚠️  PROCESSING COMPLETED WITH SOME ISSUES ⚠️\033[0m"
+    log "Pipeline completed with $successful_slides/$((successful_slides + failed_slides)) success rate for $project_name"
 fi
 
-log "Output directory: $PROJECT_OUTPUT_DIR"
-log "Validation log: $VALIDATION_LOG"
-log "Full log: $LOG_FILE" 
+echo
+echo -e "\033[1;90mValidation log: $VALIDATION_LOG\033[0m"
+echo -e "\033[1;90mFull log: $LOG_FILE\033[0m" 
