@@ -121,20 +121,16 @@ def analyze_current_feature_files():
     return current_organization
 
 def create_backup():
-    """Create backup of current feature organization."""
-    features_dir = Path("output/features")
-    backup_dir = Path("output/features_backup")
+    """Skip backup creation due to storage constraints."""
+    print("Skipping backup creation (feature files are too large for storage)")
+    print("IMPORTANT: This operation will move files without backup!")
     
-    if backup_dir.exists():
-        print(f"Backup already exists at {backup_dir}")
-        response = input("Overwrite existing backup? (y/N): ")
-        if response.lower() != 'y':
-            return False
-        shutil.rmtree(backup_dir)
+    response = input("Continue without backup? (y/N): ")
+    if response.lower() != 'y':
+        print("Operation cancelled by user")
+        return False
     
-    print(f"Creating backup of features directory...")
-    shutil.copytree(features_dir, backup_dir)
-    print(f"Backup created at {backup_dir}")
+    print("Proceeding without backup...")
     return True
 
 def reorganize_feature_files(slide_to_project, current_organization):
@@ -258,7 +254,7 @@ def main():
     print_final_summary()
     
     print(f"\nReorganization complete!")
-    print(f"Backup available at: output/features_backup")
+    print(f"No backup created (skipped due to storage constraints)")
 
 if __name__ == "__main__":
     main() 

@@ -43,7 +43,7 @@ run_step1() {
     echo "• Extract correct slide-to-project mapping from QuPath projects"
     echo "• Identify which feature files are misplaced"
     echo "• Move them to their correct project directories"
-    echo "• Create backup of current organization"
+    echo "• NO BACKUP (feature files too large for storage)"
     echo
     
     if [ ! -f "fix_feature_organization.py" ]; then
@@ -147,8 +147,8 @@ show_final_summary() {
     echo "  • Use run_pipeline_03_FIXED.sh for future feature extractions"
     echo "  • The original run_pipeline_03.sh has flawed matching logic"
     echo
-    echo -e "\033[1;33mBackup location:\033[0m"
-    echo "  • Original feature organization: output/features_backup/"
+    echo -e "\033[1;33mNote:\033[0m"
+    echo "  • No backup created (feature files too large for storage)"
     echo
 }
 
