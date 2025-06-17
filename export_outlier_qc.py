@@ -362,10 +362,10 @@ def main():
     if os.environ.get('QUPATH_051_PATH'):
         qupath_paths.append(os.environ.get('QUPATH_051_PATH'))
     
-    # Add server-specific paths
+    # Add server-specific paths (from dev_environment_template.txt)
     qupath_paths.extend([
-        "/u/trinhvq/Applications/QuPath-0.6.0-Linux/bin/QuPath-0.6.0",
-        "/u/trinhvq/Applications/QuPath-0.5.1-Linux/bin/QuPath-0.5.1",
+        "/u/trinhvq/Documents/maxencepelloux/qupath_cpu_build_0.6.0/qupath/build/dist/QuPath/bin/QuPath",
+        "/u/trinhvq/Documents/maxencepelloux/qupath_gpu_build_0.5.1/qupath/build/dist/QuPath/bin/QuPath",
         "./qupath_cpu_build_0.6.0/QuPath/bin/QuPath",
         "./qupath_gpu_build_0.5.1/QuPath/bin/QuPath"
     ])
@@ -374,7 +374,29 @@ def main():
     print(f"Checking {len(qupath_paths)} QuPath paths...")
     for path in qupath_paths:
         print(f"  Checking: {path}")
-        if os.path.exists(path) and os.access(path, os.X_OK):
+        
+        # If path is a directory, look for QuPath executable inside it
+        if os.path.isdir(path):
+            # Show what files are actually in the directory
+            try:
+                files_in_dir = os.listdir(path)
+                print(f"    Files in directory: {files_in_dir}")
+            except PermissionError:
+                print(f"    Cannot list directory contents (permission denied)")
+                
+            possible_executables = ["QuPath", "QuPath-0.6.0", "QuPath-0.5.1", "qupath"]
+            for exe_name in possible_executables:
+                exe_path = os.path.join(path, exe_name)
+                if os.path.exists(exe_path) and os.access(exe_path, os.X_OK):
+                    qupath_exe = exe_path
+                    print(f"  ✅ Found executable QuPath: {exe_path}")
+                    break
+            if qupath_exe:
+                break
+            else:
+                print(f"  ❌ Directory exists but no executable found inside")
+        # If path is already a file, check if it's executable
+        elif os.path.exists(path) and os.access(path, os.X_OK):
             qupath_exe = path
             print(f"  ✅ Found executable QuPath: {path}")
             break
