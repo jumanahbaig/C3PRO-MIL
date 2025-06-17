@@ -37,7 +37,7 @@ show_help() {
     echo
     echo "KEY ENHANCEMENTS:"
     echo "  ✓ Comprehensive pre-processing validation"
-    echo "  ✓ Detailed tile counts and matching reports"
+    echo "  ✓ Super fast tile validation (early termination)"
     echo "  ✓ Minimum tile threshold enforcement"
     echo "  ✓ Cross-contamination prevention"
     echo "  ✓ Validation-only mode for safety checks"
@@ -175,7 +175,7 @@ except Exception as e:
     printf '%s\n' "${slides[@]}"
 }
 
-# Enhanced tile validation with detailed reporting
+# Super fast tile validation with early termination for performance
 validate_slide_tiles() {
     local tiles_dir="$1"
     local slide_name="$2"
@@ -187,10 +187,9 @@ validate_slide_tiles() {
     
     local tile_count=0
     local matched_dirs=0
-    local search_paths=()
+    local validation_threshold=$((min_tiles + 50))  # Stop counting after min + buffer
     
     validation_log "  Validating tiles for slide: $slide_name"
-    validation_log "  Searching in tiles directory: $tiles_dir"
     
     # CRITICAL: Use EXACT matching only - directory name must exactly equal slide name
     for tile_dir in "$tiles_dir"/*; do
@@ -204,19 +203,27 @@ validate_slide_tiles() {
                 
                 for search_dir in "$tile_dir" "$tile_dir/all_cells"; do
                     if [ -d "$search_dir" ]; then
-                        search_paths+=("$search_dir")
-                        validation_log "    Searching in: $search_dir"
+                        validation_log "    Checking: $search_dir"
                         
-                        local dir_tile_count=0
-                        while IFS= read -r -d '' tile_file; do
-                            if [ -f "$tile_file" ]; then
-                                echo "$tile_file" >> "$slide_tiles_list"
-                                ((tile_count++))
-                                ((dir_tile_count++))
+                        # SUPER FAST CHECK: Use find with head to limit results
+                        local quick_count=$(find "$search_dir" -maxdepth 1 \( -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" \) -type f 2>/dev/null | head -n "$validation_threshold" | wc -l)
+                        
+                        if [ "$quick_count" -gt 0 ]; then
+                            validation_log "    Found $quick_count+ tiles in $search_dir"
+                            
+                            # Only create detailed list if we have enough tiles
+                            if [ "$quick_count" -ge "$min_tiles" ]; then
+                                # Create the actual tile list for processing (limited to validation_threshold)
+                                find "$search_dir" -maxdepth 1 \( -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" \) -type f 2>/dev/null | head -n "$validation_threshold" >> "$slide_tiles_list"
+                                tile_count=$((tile_count + quick_count))
+                                validation_log "    ⚡ SUPER FAST VALIDATION: Found sufficient tiles - stopping count"
+                                break 2  # Break out of both loops
+                            else
+                                tile_count=$((tile_count + quick_count))
                             fi
-                        done < <(find "$search_dir" -maxdepth 1 \( -name "*.jpg" -o -name "*.jpeg" -o -name "*.png" \) -print0 2>/dev/null)
-                        
-                        validation_log "    Found $dir_tile_count tiles in $search_dir"
+                        else
+                            validation_log "    No tiles found in $search_dir"
+                        fi
                     fi
                 done
             fi
@@ -225,7 +232,11 @@ validate_slide_tiles() {
     
     validation_log "  TILE VALIDATION RESULTS:"
     validation_log "    Matched directories: $matched_dirs"
-    validation_log "    Total tiles found: $tile_count"
+    if [ "$tile_count" -ge "$validation_threshold" ]; then
+        validation_log "    Total tiles found: $tile_count+ (fast count stopped)"
+    else
+        validation_log "    Total tiles found: $tile_count"
+    fi
     validation_log "    Minimum required: $min_tiles"
     
     if [ "$tile_count" -lt "$min_tiles" ]; then
@@ -426,6 +437,7 @@ check_slide_processed() {
 }
 
 # Find tiles for specific slide with EXACT matching (for processing)
+# Note: This version counts ALL tiles since we need the complete list for processing
 find_slide_tiles_exact() {
     local tiles_dir="$1"
     local slide_name="$2"
