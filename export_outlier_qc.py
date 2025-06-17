@@ -319,9 +319,14 @@ def main():
         "03000664-00780318-22HI056639-1-A02-3"
     ]
     
-    # Find QuPath projects
-    he_base_dir = "data"
+    # Find QuPath projects in parent HE directory
+    he_base_dir = "../HE"
     project_paths = []
+    
+    if not os.path.exists(he_base_dir):
+        print(f"ERROR: HE directory not found: {he_base_dir}")
+        print("Please make sure you're running this script from THESIS_PANK_DEV directory")
+        return 1
     
     for project_dir in os.listdir(he_base_dir):
         if project_dir.startswith("QuPath_MP_PDAC"):
