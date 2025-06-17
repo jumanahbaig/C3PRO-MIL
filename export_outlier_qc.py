@@ -10,6 +10,7 @@ feature extraction.
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 import json
 from urllib.parse import urlparse
@@ -454,8 +455,12 @@ def main():
                 script_file
             ]
             
-            print(f"    Running QuPath export...")
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            print(f"    Running QuPath export (timeout: 15 minutes)...")
+            start_time = time.time()
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+            end_time = time.time()
+            processing_time = end_time - start_time
+            print(f"    Processing time: {processing_time:.1f} seconds")
             
             if result.returncode == 0:
                 print(f"    ✅ QC export successful")
