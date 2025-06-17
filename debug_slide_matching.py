@@ -105,14 +105,28 @@ def main():
     
     # Find all QuPath projects
     qupath_projects = []
-    for item in base_dir.parent.iterdir():
-        if item.is_dir() and item.name.startswith("QuPath_MP_PDAC"):
-            project_file = item / "project.qpproj"
-            if project_file.exists():
-                qupath_projects.append(item)
+    parent_dir = base_dir.parent
     
+    print(f"Scanning parent directory: {parent_dir}")
+    print("Contents:")
+    for item in parent_dir.iterdir():
+        if item.is_dir():
+            print(f"  DIR: {item.name}")
+            if item.name.startswith("QuPath_MP_PDAC"):
+                # Check for project file
+                project_file = item / "project.qpproj"
+                if project_file.exists():
+                    print(f"    ✓ Found project file: {project_file}")
+                    qupath_projects.append(item)
+                else:
+                    print(f"    ✗ No project file found in {item}")
+        else:
+            print(f"  FILE: {item.name}")
+    
+    print(f"\nFound {len(qupath_projects)} QuPath projects")
     if not qupath_projects:
         print("No QuPath projects found in parent directory")
+        print("Looking for directories starting with 'QuPath_MP_PDAC' containing 'project.qpproj'")
         return
     
     qupath_projects.sort()
