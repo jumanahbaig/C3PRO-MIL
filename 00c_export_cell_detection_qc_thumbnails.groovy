@@ -59,6 +59,7 @@ def NUCLEUS_CLASS_NAME = "Nucleus"
 // Expected arguments:
 // args[0]: Optional output directory path (if not provided, uses QC_OUTPUT_DIR)
 // args[1]: Optional number of images to process (if not provided or "all", processes all images)
+// args[2]: Optional comma-separated list of specific slide names to process
 
 def outputDir = QC_OUTPUT_DIR
 if (args.size() > 0 && !args[0].isEmpty()) {
@@ -79,6 +80,12 @@ if (args.size() > 1 && !args[1].isEmpty() && args[1] != "all") {
     }
 }
 
+def specificSlides = []
+if (args.size() > 2 && !args[2].isEmpty()) {
+    specificSlides = args[2].split(",").collect { it.trim() }
+    println "Specific slides requested: ${specificSlides}"
+}
+
 def outputDirectory = new File(outputDir)
 if (!outputDirectory.exists()) {
     outputDirectory.mkdirs()
@@ -94,10 +101,25 @@ if (project == null) {
 println "Starting Cell Detection QC thumbnail export process..."
 println "Output directory: ${outputDirectory.getAbsolutePath()}"
 def totalProjectImages = project.getImageList().size()
-def imagesToProcess = (maxImages > 0 && maxImages < totalProjectImages) ? maxImages : totalProjectImages
-println "Processing ${imagesToProcess} of ${totalProjectImages} images..."
-if (maxImages > 0 && maxImages < totalProjectImages) {
-    println "Note: Limited to first ${maxImages} images as requested"
+
+// Filter for specific slides if requested
+def imageList = project.getImageList()
+if (!specificSlides.isEmpty()) {
+    imageList = imageList.findAll { entry ->
+        def imageData = entry.readImageData()
+        def imageName = GeneralTools.stripExtension(imageData.getServer().getMetadata().getName())
+        return specificSlides.contains(imageName)
+    }
+    def imagesToProcess = imageList.size()
+    println "Filtered to ${imagesToProcess} specific slides out of ${totalProjectImages} total"
+    println "Processing specific slides: ${specificSlides.join(', ')}"
+} else {
+    def imagesToProcess = (maxImages > 0 && maxImages < totalProjectImages) ? maxImages : totalProjectImages
+    println "Processing ${imagesToProcess} of ${totalProjectImages} images..."
+    if (maxImages > 0 && maxImages < totalProjectImages) {
+        println "Note: Limited to first ${maxImages} images as requested"
+        imageList = imageList.take(maxImages)
+    }
 }
 
 def exportedCount = 0
@@ -111,6 +133,9 @@ def summaryWriter = summaryFile.newWriter()
 summaryWriter.writeLine("QuPath Cell Detection QC Thumbnail Export Summary")
 summaryWriter.writeLine("Generated: ${new Date()}")
 summaryWriter.writeLine("Project: ${project.getPath()}")
+if (!specificSlides.isEmpty()) {
+    summaryWriter.writeLine("Specific slides: ${specificSlides.join(', ')}")
+}
 summaryWriter.writeLine("Legend:")
 summaryWriter.writeLine("  - GREEN outlines: TRIDENT tissue annotations")
 summaryWriter.writeLine("  - RED/CYAN dots: Detected cells/nuclei")
@@ -119,9 +144,9 @@ summaryWriter.writeLine("=" * 60)
 def totalCellsDetected = 0
 def totalTridentAnnotations = 0
 
-project.getImageList().eachWithIndex { entry, index ->
-    // Check if we've reached the maximum number of images to process
-    if (maxImages > 0 && index >= maxImages) {
+imageList.eachWithIndex { entry, index ->
+    // Skip max image check if we're processing specific slides
+    if (specificSlides.isEmpty() && maxImages > 0 && index >= maxImages) {
         println "Reached maximum number of images to process (${maxImages}), stopping..."
         return false  // This will exit the eachWithIndex closure
     }
