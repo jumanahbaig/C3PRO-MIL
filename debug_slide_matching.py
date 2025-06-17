@@ -100,13 +100,15 @@ def analyze_slide_patterns(slide_names):
 
 def main():
     # Configuration
-    base_dir = Path(".")
+    base_dir = Path(".").resolve()  # Get absolute path
     tiles_dir = base_dir / "output" / "tiles"
     
-    # Find all QuPath projects
+    # Find all QuPath projects - they should be in the same directory as THESIS_PANK_DEV
+    # So we go up one level from current directory
     qupath_projects = []
     parent_dir = base_dir.parent
     
+    print(f"Current working directory: {base_dir}")
     print(f"Scanning parent directory: {parent_dir}")
     print("Contents:")
     for item in parent_dir.iterdir():
