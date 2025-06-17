@@ -33,7 +33,6 @@ show_help() {
     echo "  -a, --all            Export QC for all QuPath projects"
     echo "  -o, --output DIR     Output directory for QC thumbnails (default: $QC_OUTPUT_DIR)"
     echo "  -n, --num-images N   Process only first N images (default: all images)"
-    echo "  -l, --list SLIDES    Comma-separated list of specific slide names to process"
     echo "  -m, --mode MODE      Processing mode: 'cpu', 'gpu', or 'auto' (default: auto)"
     echo "  -q, --qupath PATH    Force specific QuPath executable path"
     echo "  -u, --upload         Upload to Google Drive after export"
@@ -50,7 +49,6 @@ show_help() {
     echo "  $0 -s                           # Test project QC with auto-detection"
     echo "  $0 -p QuPath_MP_PDAC100/project.qpproj -n 10 -u -t token.json -m gpu"
     echo "  $0 -a -n 5 -u -t /path/to/token.json -m cpu  # All projects, first 5 images each with CPU mode and upload"
-    echo "  $0 -p project.qpproj -l 'slide1,slide2,slide3' -m cpu  # Specific slides only"
     echo "  $0 -s -o custom_qc_dir -n 10 -v # Custom output dir, first 10 images with verbose logging"
     echo
     echo "Note: For Google Drive upload, you need:"
@@ -183,7 +181,6 @@ UPLOAD_TO_DRIVE=false
 TOKEN_PATH=""
 VERBOSE=false
 NUM_IMAGES="all"  # Default to processing all images
-SLIDE_LIST=""
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -205,10 +202,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         -n|--num-images)
             NUM_IMAGES="$2"
-            shift 2
-            ;;
-        -l|--list)
-            SLIDE_LIST="$2"
             shift 2
             ;;
         -m|--mode)
@@ -348,36 +341,18 @@ export_qc_for_project() {
     
     # Run QC export
     verbose_log "Running QC export for $project_name" >&2
-    if [ -n "$SLIDE_LIST" ]; then
-        verbose_log "Processing specific slides: $SLIDE_LIST" >&2
-        if "$SELECTED_QUPATH_PATH" script \
-                --project="$project_file" \
-                --args "$project_qc_dir" \
-                --args "$NUM_IMAGES" \
-                --args "$SLIDE_LIST" \
-                "$QC_SCRIPT" \
-                >> "$QUPATH_LOG" 2>&1; then
-            log "QC export completed for $project_name" >&2
-            echo "$project_qc_dir"  # Return the output directory (only this goes to stdout)
-            return 0
-        else
-            error_log "QC export failed for $project_name" >&2
-            return 1
-        fi
+    if "$SELECTED_QUPATH_PATH" script \
+            --project="$project_file" \
+            --args "$project_qc_dir" \
+            --args "$NUM_IMAGES" \
+            "$QC_SCRIPT" \
+            >> "$QUPATH_LOG" 2>&1; then
+        log "QC export completed for $project_name" >&2
+        echo "$project_qc_dir"  # Return the output directory (only this goes to stdout)
+        return 0
     else
-        if "$SELECTED_QUPATH_PATH" script \
-                --project="$project_file" \
-                --args "$project_qc_dir" \
-                --args "$NUM_IMAGES" \
-                "$QC_SCRIPT" \
-                >> "$QUPATH_LOG" 2>&1; then
-            log "QC export completed for $project_name" >&2
-            echo "$project_qc_dir"  # Return the output directory (only this goes to stdout)
-            return 0
-        else
-            error_log "QC export failed for $project_name" >&2
-            return 1
-        fi
+        error_log "QC export failed for $project_name" >&2
+        return 1
     fi
 }
 
