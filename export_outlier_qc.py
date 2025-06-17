@@ -353,19 +353,39 @@ def main():
     os.makedirs(output_base_dir, exist_ok=True)
     
     # Find QuPath executable (prefer 0.6 for stability)
-    qupath_paths = [
+    # Check environment variables first, then fall back to common paths
+    qupath_paths = []
+    
+    # Add paths from environment variables if they exist
+    if os.environ.get('QUPATH_06_PATH'):
+        qupath_paths.append(os.environ.get('QUPATH_06_PATH'))
+    if os.environ.get('QUPATH_051_PATH'):
+        qupath_paths.append(os.environ.get('QUPATH_051_PATH'))
+    
+    # Add server-specific paths
+    qupath_paths.extend([
+        "/u/trinhvq/Applications/QuPath-0.6.0-Linux/bin/QuPath-0.6.0",
+        "/u/trinhvq/Applications/QuPath-0.5.1-Linux/bin/QuPath-0.5.1",
         "./qupath_cpu_build_0.6.0/QuPath/bin/QuPath",
         "./qupath_gpu_build_0.5.1/QuPath/bin/QuPath"
-    ]
+    ])
     
     qupath_exe = None
+    print(f"Checking {len(qupath_paths)} QuPath paths...")
     for path in qupath_paths:
+        print(f"  Checking: {path}")
         if os.path.exists(path) and os.access(path, os.X_OK):
             qupath_exe = path
+            print(f"  ✅ Found executable QuPath: {path}")
             break
+        else:
+            print(f"  ❌ Not found or not executable")
     
     if not qupath_exe:
         print("ERROR: No QuPath executable found")
+        print("Available paths checked:")
+        for path in qupath_paths:
+            print(f"  - {path}")
         return 1
     
     print(f"Using QuPath: {qupath_exe}")
