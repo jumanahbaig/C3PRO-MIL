@@ -71,7 +71,9 @@ warn_log() {
 }
 
 validation_log() {
-    echo -e "\033[1;34m[$(date '+%Y-%m-%d %H:%M:%S')]\033[0m \033[1;36mVALIDATION: $1\033[0m" | tee -a "$LOG_FILE" "$VALIDATION_LOG"
+    echo -e "\033[1;34m[$(date '+%Y-%m-%d %H:%M:%S')]\033[0m \033[1;36mVALIDATION: $1\033[0m" >> "$LOG_FILE"
+    echo -e "\033[1;34m[$(date '+%Y-%m-%d %H:%M:%S')]\033[0m \033[1;36mVALIDATION: $1\033[0m" >> "$VALIDATION_LOG"
+    echo -e "\033[1;34m[$(date '+%Y-%m-%d %H:%M:%S')]\033[0m \033[1;36mVALIDATION: $1\033[0m" >&2
 }
 
 success_log() {
@@ -169,6 +171,7 @@ except Exception as e:
         return 1
     fi
     
+    # ONLY output slide names to stdout, everything else goes to stderr
     printf '%s\n' "${slides[@]}"
 }
 
