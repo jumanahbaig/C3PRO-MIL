@@ -70,18 +70,21 @@ def scan_tile_directories(tiles_dir):
     
     return sorted(tile_dirs)
 
-def count_tiles_in_directory(tile_dir_path):
-    """Count the number of image files in a tile directory."""
+def check_tile_directory_exists(tile_dir_path):
+    """Check if tile directory exists and has content (fast check)."""
     tile_dir_path = Path(tile_dir_path)
-    count = 0
     
     # Check both root directory and all_cells subdirectory
     for search_dir in [tile_dir_path, tile_dir_path / "all_cells"]:
         if search_dir.exists():
-            for ext in ['*.jpg', '*.jpeg', '*.png']:
-                count += len(list(search_dir.glob(ext)))
+            # Just check if there are any files, don't count them
+            try:
+                next(search_dir.iterdir())
+                return True
+            except StopIteration:
+                continue
     
-    return count
+    return False
 
 def analyze_slide_patterns(slide_names):
     """Analyze patterns in slide names."""
@@ -202,21 +205,23 @@ def main():
     print(f"Found {len(tile_dirs)} tile directories in {tiles_dir}")
     print()
     
-    # Match tiles to projects
+    # Match tiles to projects (fast version - no counting)
     project_tile_matches = defaultdict(list)
     unmatched_tiles = []
     
+    print("Matching tiles to projects (this is much faster now)...")
+    
     for tile_dir in tile_dirs:
         matched = False
-        tile_count = count_tiles_in_directory(tiles_dir / tile_dir)
+        has_tiles = check_tile_directory_exists(tiles_dir / tile_dir)
         
         for project_name, slides in all_project_slides.items():
             if tile_dir in slides:
-                project_tile_matches[project_name].append((tile_dir, tile_count))
+                project_tile_matches[project_name].append((tile_dir, has_tiles))
                 matched = True
         
         if not matched:
-            unmatched_tiles.append((tile_dir, tile_count))
+            unmatched_tiles.append((tile_dir, has_tiles))
     
     # Show matching results
     for project_name in sorted(all_project_slides.keys()):
@@ -236,16 +241,17 @@ def main():
             if missing:
                 print(f"  Missing tiles for: {missing[:5]}" + ("..." if len(missing) > 5 else ""))
         
-        # Show total tiles
-        total_tiles = sum(count for _, count in matches)
-        print(f"  Total tiles: {total_tiles:,}")
+        # Show which directories have tiles
+        has_tiles_count = sum(1 for _, has_tiles in matches if has_tiles)
+        print(f"  Directories with tiles: {has_tiles_count}/{len(matches)}")
         print()
     
     if unmatched_tiles:
         print(f"🔍 UNMATCHED TILE DIRECTORIES: {len(unmatched_tiles)}")
         print("These tile directories don't match any slide in any project:")
-        for tile_dir, tile_count in unmatched_tiles[:10]:  # Show first 10
-            print(f"  {tile_dir}: {tile_count:,} tiles")
+        for tile_dir, has_tiles in unmatched_tiles[:10]:  # Show first 10
+            status = "✓ has tiles" if has_tiles else "✗ empty"
+            print(f"  {tile_dir}: {status}")
         if len(unmatched_tiles) > 10:
             print(f"  ... and {len(unmatched_tiles) - 10} more")
         print()
