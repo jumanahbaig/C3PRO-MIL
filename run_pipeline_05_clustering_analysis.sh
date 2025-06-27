@@ -186,9 +186,28 @@ run_analysis() {
         exit 1
     fi
     
-    log "Running clustering analysis..."
-    conda run -n ${ENV_NAME} python 05_clustering_analysis_phase1.py
-    log "✅ Analysis completed!"
+    log "Activating environment and running clustering analysis..."
+    log "Real-time output will now be visible..."
+    
+    # Initialize conda for bash (required for conda activate)
+    eval "$(conda shell.bash hook)"
+    
+    # Activate environment and run Python script with real-time output
+    conda activate ${ENV_NAME}
+    
+    # Force Python to use unbuffered output for real-time display
+    PYTHONUNBUFFERED=1 python -u 05_clustering_analysis_phase1.py 2>&1 | tee -a "$LOG_FILE"
+    
+    # Check exit status
+    if [ ${PIPESTATUS[0]} -eq 0 ]; then
+        log "✅ Analysis completed successfully!"
+    else
+        error_log "Analysis failed! Check logs for details."
+        exit 1
+    fi
+    
+    # Deactivate environment
+    conda deactivate
 }
 
 # =============================================================================

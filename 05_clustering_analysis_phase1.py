@@ -124,7 +124,7 @@ class ClusteringAnalysis:
         successful_files = 0
         failed_files = 0
         
-        print(f"\n🔄 Loading {len(feature_files)} feature files...")
+        print(f"\nLOADING {len(feature_files)} feature files...")
         print("Progress: [File#] [Status] [Cells] [Slide_name] [Memory_GB]")
         print("-" * 70)
         
@@ -170,25 +170,25 @@ class ClusteringAnalysis:
                 # Real-time feedback
                 load_time = time.time() - start_time
                 memory_gb = get_memory_usage()
-                print(f"[{i:2d}/{len(feature_files)}] ✅ {len(features):6,} cells | {slide_name[:25]:<25} | {memory_gb:4.1f}GB | {load_time:.1f}s")
+                print(f"[{i:2d}/{len(feature_files)}] [OK] {len(features):6,} cells | {slide_name[:25]:<25} | {memory_gb:4.1f}GB | {load_time:.1f}s")
                 sys.stdout.flush()  # Force immediate display
                 
             except Exception as e:
                 failed_files += 1
-                print(f"[{i:2d}/{len(feature_files)}] ❌ FAILED | {file_path.name[:25]:<25} | ERROR: {str(e)[:30]}")
+                print(f"[{i:2d}/{len(feature_files)}] [FAIL] | {file_path.name[:25]:<25} | ERROR: {str(e)[:30]}")
                 sys.stdout.flush()
                 logger.warning(f"Error loading {file_path.name}: {e}")
                 continue
         
         print("-" * 70)
-        print(f"📊 Loading Summary: {successful_files} ✅ successful, {failed_files} ❌ failed")
-        print(f"💾 Total cells loaded: {total_cells:,}")
-        print(f"🧠 Current memory usage: {get_memory_usage():.1f} GB")
+        print(f"LOADING SUMMARY: {successful_files} successful, {failed_files} failed")
+        print(f"TOTAL CELLS: {total_cells:,}")
+        print(f"MEMORY USAGE: {get_memory_usage():.1f} GB")
         sys.stdout.flush()
         
         # Combine all features
-        print(f"\n🔄 Combining {len(all_features)} feature matrices...")
-        print(f"💾 Total cells to combine: {total_cells:,}")
+        print(f"\nCOMBINING {len(all_features)} feature matrices...")
+        print(f"TOTAL CELLS TO COMBINE: {total_cells:,}")
         sys.stdout.flush()
         
         start_time = time.time()
@@ -199,10 +199,10 @@ class ClusteringAnalysis:
         combine_time = time.time() - start_time
         memory_gb = get_memory_usage()
         
-        print(f"✅ Features combined successfully!")
-        print(f"📊 Final shape: {self.combined_features.shape}")
-        print(f"⏱️  Combination time: {combine_time:.1f}s")
-        print(f"🧠 Memory usage: {memory_gb:.1f}GB")
+        print(f"[OK] Features combined successfully!")
+        print(f"FINAL SHAPE: {self.combined_features.shape}")
+        print(f"COMBINATION TIME: {combine_time:.1f}s")
+        print(f"MEMORY USAGE: {memory_gb:.1f}GB")
         sys.stdout.flush()
         
         # Display results
@@ -279,7 +279,7 @@ class ClusteringAnalysis:
         silhouette_scores = []
         start_time = time.time()
         
-        print(f"\n🔄 Testing {len(k_range)} different k values...")
+        print(f"\nTESTING {len(k_range)} different k values...")
         print("Progress: [k] [Acceleration] [Inertia] [Silhouette] [Time] [Memory]")
         print("-" * 75)
         
@@ -407,15 +407,15 @@ class ClusteringAnalysis:
             verbose=False
         )
         
-        print(f"🔄 Running UMAP transformation... (this may take several minutes)")
-        print(f"💾 Processing {len(features):,} samples with {features.shape[1]} dimensions")
+        print(f"RUNNING UMAP transformation... (this may take several minutes)")
+        print(f"PROCESSING {len(features):,} samples with {features.shape[1]} dimensions")
         sys.stdout.flush()
         
         start_time = time.time()
         self.umap_embedding = reducer.fit_transform(features)
         umap_time = time.time() - start_time
         
-        print(f"✅ UMAP transformation completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
+        print(f"[OK] UMAP transformation completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
         sys.stdout.flush()
         
         print(f"\nUMAP completed!")
@@ -450,7 +450,7 @@ class ClusteringAnalysis:
             features_for_clustering = self.combined_features
             print("Using raw features for clustering")
         
-        print(f"\n🔄 Running final K-means clustering...")
+        print(f"\nRUNNING final K-means clustering...")
         print(f"Parameters: k={k}, samples={len(features_for_clustering):,}, acceleration={acceleration}")
         start_time = time.time()
         
@@ -465,14 +465,14 @@ class ClusteringAnalysis:
             kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
             accel_type = "CPU Standard"
         
-        print(f"💻 Using: {accel_type}")
-        print(f"🔄 Fitting model... (this may take several minutes)")
+        print(f"USING: {accel_type}")
+        print(f"FITTING model... (this may take several minutes)")
         sys.stdout.flush()
         
         self.cluster_labels = kmeans.fit_predict(features_for_clustering)
         
         clustering_time = time.time() - start_time
-        print(f"✅ Final clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
+        print(f"[OK] Final clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
         sys.stdout.flush()
         
         # Calculate metrics
