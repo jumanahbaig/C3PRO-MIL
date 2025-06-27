@@ -17,7 +17,7 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-from sklearn.cluster import KMeans
+from sklearn.cluster import KMeans, MiniBatchKMeans
 from sklearn.metrics import silhouette_score
 import umap
 from pathlib import Path
@@ -31,6 +31,16 @@ import json
 from datetime import datetime
 import psutil
 import os
+
+# GPU acceleration imports
+try:
+    from cuml.cluster import KMeans as cuKMeans
+    from cuml.metrics import silhouette_score as cu_silhouette_score
+    GPU_CUML_AVAILABLE = True
+    print("GPU acceleration (cuML) available")
+except ImportError:
+    GPU_CUML_AVAILABLE = False
+    print("GPU acceleration (cuML) not available - using CPU")
 
 warnings.filterwarnings("ignore")
 
@@ -164,7 +174,7 @@ class ClusteringAnalysis:
         print("Feature loading completed!\n")
         return self.combined_features, self.sample_info
     
-    def elbow_method_analysis(self, k_range=None, n_samples=500000):
+    def elbow_method_analysis(self, k_range=None, n_samples=500000, acceleration='standard'):
         """Determine optimal number of clusters using elbow method"""
         print_step(2, 5, "Elbow Method Analysis - Finding Optimal K")
         
@@ -214,6 +224,7 @@ class ClusteringAnalysis:
         
         print(f"Testing k values: {k_range}")
         print(f"Dataset for elbow method: {len(features_for_elbow):,} cells, {features_for_elbow.shape[1]} dimensions")
+        print(f"Acceleration mode: {acceleration}")
         
         inertias = []
         silhouette_scores = []
@@ -222,7 +233,14 @@ class ClusteringAnalysis:
         for k in tqdm(k_range, desc="Elbow analysis", ncols=80):
             iter_start = time.time()
             
-            kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+            # Choose clustering algorithm based on acceleration mode
+            if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
+                kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
+            elif acceleration == 'minibatch':
+                kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
+            else:
+                kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+            
             labels = kmeans.fit_predict(features_for_elbow)
             inertias.append(kmeans.inertia_)
             
@@ -350,7 +368,7 @@ class ClusteringAnalysis:
         print("UMAP dimensionality reduction completed!\n")
         return self.umap_embedding
     
-    def perform_clustering(self, k=None):
+    def perform_clustering(self, k=None, acceleration='standard'):
         """Perform K-means clustering with optimal k"""
         if k is None:
             k = self.optimal_k
@@ -365,10 +383,17 @@ class ClusteringAnalysis:
             features_for_clustering = self.combined_features
             print("Using raw features for clustering")
         
-        print("Running K-means clustering...")
+        print(f"Running K-means clustering... (acceleration: {acceleration})")
         start_time = time.time()
         
-        kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+        # Choose clustering algorithm based on acceleration mode
+        if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
+            kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
+        elif acceleration == 'minibatch':
+            kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
+        else:
+            kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+        
         self.cluster_labels = kmeans.fit_predict(features_for_clustering)
         
         clustering_time = time.time() - start_time
@@ -561,7 +586,13 @@ def main():
     # - 500K cells = 2.3% sampling (good balance speed/accuracy)
     # - 1M cells = 4.5% sampling (higher accuracy, slower)
     # - None = full dataset (maximum accuracy, much slower)
-    elbow_sample_size = 500000  # Change to None for full dataset analysis
+    elbow_sample_size = None  # Full dataset for maximum robustness
+    
+    # Acceleration strategy
+    # - 'gpu': cuML GPU acceleration (fastest, requires RAPIDS)
+    # - 'minibatch': MiniBatchKMeans CPU (fast approximation)
+    # - 'standard': Standard KMeans CPU (slowest but exact)
+    acceleration_mode = 'gpu' if GPU_CUML_AVAILABLE else 'minibatch'
     
     try:
         # Initialize analysis
@@ -569,9 +600,9 @@ def main():
         
         # Run complete pipeline
         features, sample_info = analysis.load_and_combine_features()
-        optimal_k = analysis.elbow_method_analysis(n_samples=elbow_sample_size)
+        optimal_k = analysis.elbow_method_analysis(n_samples=elbow_sample_size, acceleration=acceleration_mode)
         umap_embedding = analysis.perform_umap()
-        cluster_labels = analysis.perform_clustering(optimal_k)
+        cluster_labels = analysis.perform_clustering(optimal_k, acceleration=acceleration_mode)
         analysis.generate_visualizations()
         
         # Final summary
