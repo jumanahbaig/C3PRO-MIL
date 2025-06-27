@@ -579,7 +579,7 @@ def main():
     """Main execution function"""
     # Configuration
     features_dir = "/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features/QuPath_MP_PDAC100"
-    output_dir = "clustering_results_phase1"
+    output_dir = "output/clustering_results_phase1"
     
     # Sampling strategy configuration
     # For 22M cells dataset:
