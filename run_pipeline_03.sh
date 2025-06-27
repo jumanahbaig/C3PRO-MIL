@@ -86,6 +86,21 @@ warn_log() {
 # =============================================================================
 # QuPath Project Functions
 # =============================================================================
+# Function to check if a slide already has features extracted
+check_slide_processed() {
+    local slide_name="$1"
+    local project_name="$2"
+    
+    # Check if feature file exists for this slide in the correct project directory
+    local feature_file="output/features/${project_name}/${slide_name}_features.csv"
+    
+    if [ -f "$feature_file" ]; then
+        return 0  # Already processed
+    else
+        return 1  # Not processed
+    fi
+}
+
 # Function to extract slide names from QuPath project
 extract_slides_from_qupath_project() {
     local project_path="$1"
@@ -157,30 +172,9 @@ find_slide_tiles() {
         if [ -d "$tile_dir" ]; then
             local dir_name=$(basename "$tile_dir")
             
-            # Check if directory name contains slide identifier
-            # Try multiple matching strategies for robustness
-            local match_found=false
-            
-            # Strategy 1: Direct substring match
-            if [[ "$dir_name" == *"$slide_name"* ]]; then
-                match_found=true
-            fi
-            
-            # Strategy 2: Reverse substring match
-            if [[ "$slide_name" == *"${dir_name#*-}"* ]]; then
-                match_found=true
-            fi
-            
-            # Strategy 3: Extract potential slide ID from directory name
-            # Handle formats like: 02000664-00766492-22HI052319-2-B01-3
-            if [[ "$dir_name" =~ -([^-]+)-[0-9]+-[AB][0-9]+-[0-9]+$ ]]; then
-                local extracted_id="${BASH_REMATCH[1]}"
-                if [[ "$slide_name" == *"$extracted_id"* ]]; then
-                    match_found=true
-                fi
-            fi
-            
-            if [ "$match_found" = true ]; then
+            # Use EXACT matching only - directory name must exactly match slide name
+            # This prevents cross-project contamination
+            if [[ "$dir_name" == "$slide_name" ]]; then
                 ((matched_dirs++))
                 
                 # Add file paths directly to list instead of creating symlinks
@@ -497,15 +491,25 @@ else
         failed_slides=0
         missing_slides=0
         empty_slides=0
+        skipped_slides=0
         
         # Arrays to track different categories
         declare -a successful_list=()
         declare -a failed_list=()
         declare -a missing_list=()
         declare -a empty_list=()
+        declare -a skipped_list=()
         
         for slide in "${slides[@]}"; do
             log "Processing slide: $slide"
+            
+            # Check if slide already has features extracted
+            if check_slide_processed "$slide" "$project_name"; then
+                log "SKIPPED: Slide already processed: $slide"
+                skipped_list+=("$slide")
+                ((skipped_slides++))
+                continue
+            fi
             
             # Find tiles for this slide (returns file_list_path:tile_count:matched_dirs)
             slide_info=$(find_slide_tiles "$TILES_DIR" "$slide" "$TEMP_DIR")
@@ -582,12 +586,21 @@ else
         log "=== DETAILED PROCESSING SUMMARY ==="
         log "Total slides in QuPath project: ${#slides[@]}"
         log "Successfully processed: $successful_slides"
+        log "Already processed (skipped): $skipped_slides"
         log "Processing failures: $failed_slides"
         log "Missing from tiling: $missing_slides"
         log "Empty tile directories: $empty_slides"
         echo
         
         # Show lists if there are issues
+        if [ "$skipped_slides" -gt 0 ]; then
+            log "SKIPPED SLIDES (already processed):"
+            for slide in "${skipped_list[@]}"; do
+                log "  - $slide"
+            done
+            echo
+        fi
+        
         if [ "$missing_slides" -gt 0 ]; then
             warn_log "MISSING SLIDES (not tiled, likely due to corruption/compatibility):"
             for slide in "${missing_list[@]}"; do
