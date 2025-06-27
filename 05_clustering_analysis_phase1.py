@@ -164,23 +164,56 @@ class ClusteringAnalysis:
         print("Feature loading completed!\n")
         return self.combined_features, self.sample_info
     
-    def elbow_method_analysis(self, k_range=None, n_samples=50000):
+    def elbow_method_analysis(self, k_range=None, n_samples=500000):
         """Determine optimal number of clusters using elbow method"""
         print_step(2, 5, "Elbow Method Analysis - Finding Optimal K")
         
         if k_range is None:
             k_range = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
         
-        # Sample data if too large
+        # Smart sampling strategy
         features = self.combined_features
-        if len(features) > n_samples:
-            print(f"Sampling {n_samples:,} cells for elbow analysis (from {len(features):,} total)")
-            indices = np.random.choice(len(features), n_samples, replace=False)
-            features = features[indices]
+        total_cells = len(features)
+        
+        if n_samples is None:
+            print(f"Using FULL DATASET for elbow analysis: {total_cells:,} cells")
+            print("This will take significantly longer but provide maximum accuracy...")
+            features_for_elbow = features
+        elif total_cells > n_samples:
+            sampling_ratio = n_samples / total_cells * 100
+            print(f"Sampling {n_samples:,} cells for elbow analysis (from {total_cells:,} total - {sampling_ratio:.1f}%)")
+            
+            # Stratified sampling by slide to maintain representativity
+            print("Using stratified sampling by slide to maintain diversity...")
+            unique_slides = self.sample_info['slide_name'].unique()
+            cells_per_slide = n_samples // len(unique_slides)
+            remaining_cells = n_samples % len(unique_slides)
+            
+            sampled_indices = []
+            for i, slide in enumerate(unique_slides):
+                slide_mask = self.sample_info['slide_name'] == slide
+                slide_indices = np.where(slide_mask)[0]
+                
+                # Add extra cell to first slides if remainder
+                slide_sample_size = cells_per_slide + (1 if i < remaining_cells else 0)
+                
+                if len(slide_indices) > slide_sample_size:
+                    slide_sample = np.random.choice(slide_indices, slide_sample_size, replace=False)
+                else:
+                    slide_sample = slide_indices  # Use all if slide has fewer cells
+                
+                sampled_indices.extend(slide_sample)
+            
+            sampled_indices = np.array(sampled_indices)
+            features_for_elbow = features[sampled_indices]
+            print(f"Stratified sampling completed: {len(features_for_elbow):,} cells from {len(unique_slides)} slides")
+            
         else:
-            print(f"Using all {len(features):,} cells for analysis")
+            print(f"Using all {total_cells:,} cells for analysis (dataset size manageable)")
+            features_for_elbow = features
         
         print(f"Testing k values: {k_range}")
+        print(f"Dataset for elbow method: {len(features_for_elbow):,} cells, {features_for_elbow.shape[1]} dimensions")
         
         inertias = []
         silhouette_scores = []
@@ -190,15 +223,15 @@ class ClusteringAnalysis:
             iter_start = time.time()
             
             kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
-            labels = kmeans.fit_predict(features)
+            labels = kmeans.fit_predict(features_for_elbow)
             inertias.append(kmeans.inertia_)
             
             # Calculate silhouette score
-            if len(features) > 10000:
-                sample_idx = np.random.choice(len(features), 10000, replace=False)
-                sil_score = silhouette_score(features[sample_idx], labels[sample_idx])
+            if len(features_for_elbow) > 10000:
+                sample_idx = np.random.choice(len(features_for_elbow), 10000, replace=False)
+                sil_score = silhouette_score(features_for_elbow[sample_idx], labels[sample_idx])
             else:
-                sil_score = silhouette_score(features, labels)
+                sil_score = silhouette_score(features_for_elbow, labels)
             silhouette_scores.append(sil_score)
             
             iter_time = time.time() - iter_start
@@ -523,13 +556,20 @@ def main():
     features_dir = "/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features/QuPath_MP_PDAC100"
     output_dir = "clustering_results_phase1"
     
+    # Sampling strategy configuration
+    # For 22M cells dataset:
+    # - 500K cells = 2.3% sampling (good balance speed/accuracy)
+    # - 1M cells = 4.5% sampling (higher accuracy, slower)
+    # - None = full dataset (maximum accuracy, much slower)
+    elbow_sample_size = 500000  # Change to None for full dataset analysis
+    
     try:
         # Initialize analysis
         analysis = ClusteringAnalysis(features_dir, output_dir)
         
         # Run complete pipeline
         features, sample_info = analysis.load_and_combine_features()
-        optimal_k = analysis.elbow_method_analysis()
+        optimal_k = analysis.elbow_method_analysis(n_samples=elbow_sample_size)
         umap_embedding = analysis.perform_umap()
         cluster_labels = analysis.perform_clustering(optimal_k)
         analysis.generate_visualizations()
