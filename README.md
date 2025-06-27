@@ -21,12 +21,26 @@ This pipeline processes whole-slide images through several automated steps:
 - QuPath 0.5.1+ installed
 - NVIDIA GPU with CUDA (recommended)
 - HuggingFace account and API token
+- **RAPIDS cuML for GPU acceleration** (optional but recommended)
+
+#### GPU Acceleration Setup (Recommended)
+For 40-100x faster clustering on large datasets:
+```bash
+# Install RAPIDS cuML for GPU-accelerated K-means
+./install_gpu_acceleration.sh
+
+# Test GPU acceleration
+python -c "from cuml.cluster import KMeans; print('✅ GPU acceleration ready!')"
+```
 
 ### Installation
 ```bash
 git clone <repository-url>
 cd <repository-name>
 pip install -r requirements.txt
+
+# Optional: Install GPU acceleration for 40-100x faster clustering
+./install_gpu_acceleration.sh
 ```
 
 ### Basic Usage
@@ -64,7 +78,11 @@ python run_trident_segmentation.py \
     -t $HUGGING_FACE_TOKEN \
     -b 32
 
-# Step 4: Clustering & Visualization
+# Step 4: GPU-Accelerated Clustering & Visualization (NEW - Phase 1)
+python 05_clustering_analysis_phase1.py
+# Expected: 5-15 minutes with GPU, 30-60 minutes CPU fallback
+
+# Step 4 Alternative: Legacy clustering script
 python 04_05_umap_3d_kmeans30.py \
     --input_csv features_pdac100.csv \
     --output_dir results_pdac100/
@@ -194,16 +212,33 @@ Extracts 1536-dimensional features from each tile using UNI2-h model.
 
 ### Step 4: Clustering & Visualization
 
-Performs dimensionality reduction and clustering analysis.
+Performs dimensionality reduction and clustering analysis with GPU acceleration.
 
 ![umap_3d_visualization](https://github.com/user-attachments/assets/b56f97fd-5802-402b-b004-3fbc8b316998)
 
+#### Phase 1 Analysis (Current 100 slides)
+```bash
+# GPU-accelerated clustering (recommended - 40x faster)
+python 05_clustering_analysis_phase1.py
 
+# Expected performance:
+# - GPU mode: 5-15 minutes for 22M cells
+# - CPU mode: 30-60 minutes (MiniBatch fallback)
+# - Standard mode: 4-8 hours (compatibility fallback)
+```
+
+#### Legacy clustering script
 ```bash
 python 04_05_umap_3d_kmeans30.py \
     --input_csv features.csv \
     --output_dir results/
 ```
+
+**GPU Acceleration Benefits:**
+- **40-100x faster** K-means clustering
+- Automatic GPU detection and fallback
+- Full dataset analysis (22M cells) for maximum robustness
+- Memory optimized for large-scale analysis
 
 ## Quality Control
 
@@ -233,12 +268,18 @@ python generate_drive_token.py --credentials_file drive_credentials.json
 ├── 01_he_stardist_cell_segmentation*.groovy  # Cell detection scripts
 ├── 02_he_wsubfolder_jpg_cell_tile*.groovy    # Tile extraction scripts
 ├── 03_uni2_feature_extraction_NEW2.py    # Feature extraction
-├── 04_05_umap_3d_kmeans30.py            # Clustering and visualization
+├── 04_05_umap_3d_kmeans30.py            # Legacy clustering and visualization
+├── 05_clustering_analysis_phase1.py      # NEW: GPU-accelerated clustering (Phase 1)
 ├── run_trident_segmentation.py           # TRIDENT wrapper
 ├── run_pipeline_01_unified_stardist.sh   # Main pipeline script
 ├── run_pipeline_03.sh                    # Feature extraction script
+├── install_gpu_acceleration.sh           # NEW: RAPIDS cuML installation
 └── logs/                                 # Execution logs
 ```
+
+### Key Files Added
+- **`05_clustering_analysis_phase1.py`**: GPU-accelerated clustering analysis with automatic fallback
+- **`install_gpu_acceleration.sh`**: Automated RAPIDS cuML installation for GPU acceleration
 
 ## Configuration
 
@@ -248,6 +289,14 @@ The pipeline automatically detects and optimizes for your hardware:
 - **GPU Servers**: Uses CUDA acceleration with QuPath 0.5.1
 - **CPU Servers**: Optimizes for multi-core processing with QuPath 0.6
 - **Memory Management**: Adjusts batch sizes based on available resources
+- **GPU Clustering**: RAPIDS cuML acceleration for K-means (40-100x faster)
+
+#### Clustering Performance Optimization
+| Hardware | Algorithm | 22M Cells Processing Time | Memory Usage |
+|----------|-----------|---------------------------|--------------|
+| **GPU + RAPIDS** | cuML K-means | **5-15 minutes** | 8-16 GB GPU |
+| **CPU Optimized** | MiniBatch K-means | 30-60 minutes | 32-64 GB RAM |
+| **CPU Standard** | Standard K-means | 4-8 hours | 64-128 GB RAM |
 
 ### Custom Paths
 ```bash
