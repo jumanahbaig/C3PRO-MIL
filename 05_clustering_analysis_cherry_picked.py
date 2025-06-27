@@ -274,8 +274,8 @@ class CherryPickedClusteringAnalysis:
         print_step(2, 5, "Elbow Method Analysis - Finding Optimal K")
         
         if k_range is None:
-            # For cherry-picked dataset, use smaller k range
-            k_range = [3, 5, 7, 10, 12, 15, 18, 20, 25, 30]
+            # Extended k range from 5 to 100 by steps of 5
+            k_range = list(range(5, 101, 5))  # [5, 10, 15, 20, ..., 100]
         
         features = self.combined_features
         total_cells = len(features)
