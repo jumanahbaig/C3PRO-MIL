@@ -120,17 +120,28 @@ class ClusteringAnalysis:
         all_info = []
         total_cells = 0
         
-        # Progress bar for file loading
-        for file_path in tqdm(feature_files, desc="Loading features", ncols=80):
+        # Progress bar for file loading with detailed feedback
+        successful_files = 0
+        failed_files = 0
+        
+        print(f"\n🔄 Loading {len(feature_files)} feature files...")
+        print("Progress: [File#] [Status] [Cells] [Slide_name] [Memory_GB]")
+        print("-" * 70)
+        
+        for i, file_path in enumerate(feature_files, 1):
+            start_time = time.time()
             try:
                 # Try multiple engines for robust CSV reading
                 try:
                     df = pd.read_csv(file_path)
+                    load_method = "C_engine"
                 except pd.errors.ParserError:
                     try:
                         df = pd.read_csv(file_path, engine='python')
+                        load_method = "Python_engine"
                     except:
                         df = pd.read_csv(file_path, engine='python', on_bad_lines='skip')
+                        load_method = "Python_skip_bad"
                 
                 slide_name = file_path.stem.replace('_features', '')
                 
@@ -154,15 +165,45 @@ class ClusteringAnalysis:
                 all_features.append(features)
                 all_info.append(sample_info)
                 total_cells += len(features)
+                successful_files += 1
+                
+                # Real-time feedback
+                load_time = time.time() - start_time
+                memory_gb = get_memory_usage()
+                print(f"[{i:2d}/{len(feature_files)}] ✅ {len(features):6,} cells | {slide_name[:25]:<25} | {memory_gb:4.1f}GB | {load_time:.1f}s")
+                sys.stdout.flush()  # Force immediate display
                 
             except Exception as e:
+                failed_files += 1
+                print(f"[{i:2d}/{len(feature_files)}] ❌ FAILED | {file_path.name[:25]:<25} | ERROR: {str(e)[:30]}")
+                sys.stdout.flush()
                 logger.warning(f"Error loading {file_path.name}: {e}")
                 continue
         
+        print("-" * 70)
+        print(f"📊 Loading Summary: {successful_files} ✅ successful, {failed_files} ❌ failed")
+        print(f"💾 Total cells loaded: {total_cells:,}")
+        print(f"🧠 Current memory usage: {get_memory_usage():.1f} GB")
+        sys.stdout.flush()
+        
         # Combine all features
-        print("Combining feature matrices...")
+        print(f"\n🔄 Combining {len(all_features)} feature matrices...")
+        print(f"💾 Total cells to combine: {total_cells:,}")
+        sys.stdout.flush()
+        
+        start_time = time.time()
+        
         self.combined_features = np.vstack(all_features)
         self.sample_info = pd.concat(all_info, ignore_index=True)
+        
+        combine_time = time.time() - start_time
+        memory_gb = get_memory_usage()
+        
+        print(f"✅ Features combined successfully!")
+        print(f"📊 Final shape: {self.combined_features.shape}")
+        print(f"⏱️  Combination time: {combine_time:.1f}s")
+        print(f"🧠 Memory usage: {memory_gb:.1f}GB")
+        sys.stdout.flush()
         
         # Display results
         print("\nDataset Summary:")
@@ -238,16 +279,23 @@ class ClusteringAnalysis:
         silhouette_scores = []
         start_time = time.time()
         
-        for k in tqdm(k_range, desc="Elbow analysis", ncols=80):
+        print(f"\n🔄 Testing {len(k_range)} different k values...")
+        print("Progress: [k] [Acceleration] [Inertia] [Silhouette] [Time] [Memory]")
+        print("-" * 75)
+        
+        for i, k in enumerate(k_range, 1):
             iter_start = time.time()
             
             # Choose clustering algorithm based on acceleration mode
             if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
                 kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
+                accel_type = "GPU_cuML"
             elif acceleration == 'minibatch':
                 kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
+                accel_type = "CPU_MiniBatch"
             else:
                 kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+                accel_type = "CPU_Standard"
             
             labels = kmeans.fit_predict(features_for_elbow)
             inertias.append(kmeans.inertia_)
@@ -261,7 +309,12 @@ class ClusteringAnalysis:
             silhouette_scores.append(sil_score)
             
             iter_time = time.time() - iter_start
-            print(f"k={k:2d}: inertia={kmeans.inertia_:.2e}, silhouette={sil_score:.3f}, time={iter_time:.1f}s")
+            memory_gb = get_memory_usage()
+            
+            print(f"[{i:2d}/{len(k_range)}] k={k:2d} | {accel_type:<12} | {kmeans.inertia_:.2e} | {sil_score:.3f} | {iter_time:5.1f}s | {memory_gb:4.1f}GB")
+            sys.stdout.flush()
+        
+        print("-" * 75)
         
         self.elbow_results = {
             'k_values': k_range,
@@ -354,10 +407,16 @@ class ClusteringAnalysis:
             verbose=False
         )
         
-        print("Running UMAP transformation...")
+        print(f"🔄 Running UMAP transformation... (this may take several minutes)")
+        print(f"💾 Processing {len(features):,} samples with {features.shape[1]} dimensions")
+        sys.stdout.flush()
+        
         start_time = time.time()
         self.umap_embedding = reducer.fit_transform(features)
         umap_time = time.time() - start_time
+        
+        print(f"✅ UMAP transformation completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
+        sys.stdout.flush()
         
         print(f"\nUMAP completed!")
         print_summary("Time", format_time(umap_time))
@@ -391,20 +450,30 @@ class ClusteringAnalysis:
             features_for_clustering = self.combined_features
             print("Using raw features for clustering")
         
-        print(f"Running K-means clustering... (acceleration: {acceleration})")
+        print(f"\n🔄 Running final K-means clustering...")
+        print(f"Parameters: k={k}, samples={len(features_for_clustering):,}, acceleration={acceleration}")
         start_time = time.time()
         
         # Choose clustering algorithm based on acceleration mode
         if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
             kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
+            accel_type = "GPU cuML"
         elif acceleration == 'minibatch':
             kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
+            accel_type = "CPU MiniBatch"
         else:
             kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
+            accel_type = "CPU Standard"
+        
+        print(f"💻 Using: {accel_type}")
+        print(f"🔄 Fitting model... (this may take several minutes)")
+        sys.stdout.flush()
         
         self.cluster_labels = kmeans.fit_predict(features_for_clustering)
         
         clustering_time = time.time() - start_time
+        print(f"✅ Final clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
+        sys.stdout.flush()
         
         # Calculate metrics
         silhouette_avg = silhouette_score(features_for_clustering, self.cluster_labels)
