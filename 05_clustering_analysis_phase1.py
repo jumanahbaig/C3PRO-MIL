@@ -29,8 +29,35 @@ import warnings
 import pickle
 import json
 from datetime import datetime
+import psutil
+import os
 
 warnings.filterwarnings("ignore")
+
+def get_memory_usage():
+    """Get current memory usage in GB"""
+    process = psutil.Process(os.getpid())
+    return process.memory_info().rss / 1024 / 1024 / 1024
+
+def format_time(seconds):
+    """Format seconds to readable time"""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    elif seconds < 3600:
+        return f"{seconds/60:.1f}m"
+    else:
+        return f"{seconds/3600:.1f}h"
+
+def print_header(text):
+    print(f"\n{'='*60}")
+    print(f"{text.center(60)}")
+    print(f"{'='*60}\n")
+
+def print_step(step_num, total_steps, title):
+    print(f"[Step {step_num}/{total_steps}] {title}")
+
+def print_summary(key, value):
+    print(f"  • {key}: {value}")
 
 # Configure logging
 logging.basicConfig(
@@ -47,6 +74,8 @@ class ClusteringAnalysis:
     """Comprehensive clustering analysis for cellular features"""
     
     def __init__(self, features_dir, output_dir="clustering_results_phase1"):
+        print_header("CELLULAR CLUSTERING ANALYSIS - PHASE 1")
+        
         self.features_dir = Path(features_dir)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
@@ -59,28 +88,32 @@ class ClusteringAnalysis:
         self.cluster_labels = None
         self.elbow_results = None
         
-        logger.info(f"Initialized clustering analysis")
-        logger.info(f"Features directory: {self.features_dir}")
-        logger.info(f"Output directory: {self.output_dir}")
+        # Timing
+        self.start_time = time.time()
+        
+        print_summary("Features directory", self.features_dir)
+        print_summary("Output directory", self.output_dir)
+        print_summary("Initial memory usage", f"{get_memory_usage():.1f} GB")
     
     def load_and_combine_features(self):
         """Load all feature CSV files and combine into single matrix"""
-        logger.info("Loading and combining feature files...")
+        print_step(1, 5, "Loading and Combining Feature Files")
         
         feature_files = list(self.features_dir.glob("*_features.csv"))
-        logger.info(f"Found {len(feature_files)} feature files")
         
         if not feature_files:
             raise ValueError(f"No feature files found in {self.features_dir}")
         
+        print(f"Found {len(feature_files)} feature files")
+        
         all_features = []
         all_info = []
+        total_cells = 0
         
-        for file_path in tqdm(feature_files, desc="Loading features"):
+        # Progress bar for file loading
+        for file_path in tqdm(feature_files, desc="Loading features", ncols=80):
             try:
                 df = pd.read_csv(file_path)
-                
-                # Extract slide info from filename
                 slide_name = file_path.stem.replace('_features', '')
                 
                 # Separate features from metadata
@@ -89,7 +122,6 @@ class ClusteringAnalysis:
                     features = df[feature_cols].values
                     filenames = df['filename'].values
                 else:
-                    # Assume all columns except first are features
                     features = df.iloc[:, 1:].values
                     filenames = df.iloc[:, 0].values
                 
@@ -103,62 +135,74 @@ class ClusteringAnalysis:
                 
                 all_features.append(features)
                 all_info.append(sample_info)
+                total_cells += len(features)
                 
             except Exception as e:
-                logger.warning(f"Error loading {file_path}: {e}")
+                logger.warning(f"Error loading {file_path.name}: {e}")
                 continue
         
         # Combine all features
+        print("Combining feature matrices...")
         self.combined_features = np.vstack(all_features)
         self.sample_info = pd.concat(all_info, ignore_index=True)
         
-        logger.info(f"Combined features shape: {self.combined_features.shape}")
-        logger.info(f"Total cells: {len(self.sample_info)}")
-        logger.info(f"Feature dimensions: {self.combined_features.shape[1]}")
+        # Display results
+        print("\nDataset Summary:")
+        print_summary("Total slides", self.sample_info['slide_name'].nunique())
+        print_summary("Total cells", f"{len(self.sample_info):,}")
+        print_summary("Feature dimensions", self.combined_features.shape[1])
+        print_summary("Memory usage", f"{get_memory_usage():.1f} GB")
+        print_summary("Dataset size", f"{self.combined_features.nbytes / 1e9:.1f} GB")
         
         # Save combined data
         combined_path = self.output_dir / "combined_features.npz"
+        print(f"Saving combined data to {combined_path}")
         np.savez_compressed(combined_path, 
                            features=self.combined_features,
                            sample_info=self.sample_info.to_dict('records'))
-        logger.info(f"Saved combined features to {combined_path}")
         
+        print("Feature loading completed!\n")
         return self.combined_features, self.sample_info
     
     def elbow_method_analysis(self, k_range=None, n_samples=50000):
         """Determine optimal number of clusters using elbow method"""
-        logger.info("Performing Elbow Method analysis...")
+        print_step(2, 5, "Elbow Method Analysis - Finding Optimal K")
         
         if k_range is None:
             k_range = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
         
-        # Sample data if too large for computational efficiency
+        # Sample data if too large
         features = self.combined_features
         if len(features) > n_samples:
-            logger.info(f"Sampling {n_samples} cells for elbow analysis")
+            print(f"Sampling {n_samples:,} cells for elbow analysis (from {len(features):,} total)")
             indices = np.random.choice(len(features), n_samples, replace=False)
             features = features[indices]
+        else:
+            print(f"Using all {len(features):,} cells for analysis")
+        
+        print(f"Testing k values: {k_range}")
         
         inertias = []
         silhouette_scores = []
+        start_time = time.time()
         
-        for k in tqdm(k_range, desc="Testing k values"):
-            logger.info(f"Testing k={k}")
+        for k in tqdm(k_range, desc="Elbow analysis", ncols=80):
+            iter_start = time.time()
             
             kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
             labels = kmeans.fit_predict(features)
-            
             inertias.append(kmeans.inertia_)
             
-            # Calculate silhouette score (sample if too large)
+            # Calculate silhouette score
             if len(features) > 10000:
                 sample_idx = np.random.choice(len(features), 10000, replace=False)
                 sil_score = silhouette_score(features[sample_idx], labels[sample_idx])
             else:
                 sil_score = silhouette_score(features, labels)
-            
             silhouette_scores.append(sil_score)
-            logger.info(f"k={k}: inertia={kmeans.inertia_:.2e}, silhouette={sil_score:.3f}")
+            
+            iter_time = time.time() - iter_start
+            print(f"k={k:2d}: inertia={kmeans.inertia_:.2e}, silhouette={sil_score:.3f}, time={iter_time:.1f}s")
         
         self.elbow_results = {
             'k_values': k_range,
@@ -166,12 +210,15 @@ class ClusteringAnalysis:
             'silhouette_scores': silhouette_scores
         }
         
-        # Find elbow point
+        # Find optimal k
         self.optimal_k = self._find_elbow_point(k_range, inertias)
-        logger.info(f"Optimal k determined: {self.optimal_k}")
         
-        # Plot elbow curve
+        print(f"\nOptimal k determined: {self.optimal_k}")
+        print(f"Elbow analysis completed in {format_time(time.time() - start_time)}")
+        
+        # Generate plots
         self._plot_elbow_analysis()
+        print("Elbow method analysis completed!\n")
         
         return self.optimal_k
     
@@ -221,37 +268,42 @@ class ClusteringAnalysis:
         # Save results
         with open(self.output_dir / 'elbow_results.json', 'w') as f:
             json.dump(self.elbow_results, f, indent=2)
-        
-        logger.info("Elbow analysis plots saved")
     
     def perform_umap(self, n_neighbors=15, min_dist=0.1, n_components=3, n_samples=100000):
         """Perform UMAP dimensionality reduction"""
-        logger.info("Performing UMAP dimensionality reduction...")
+        print_step(3, 5, "UMAP Dimensionality Reduction")
         
         features = self.combined_features
         sample_info = self.sample_info
         
         # Sample if too large
         if len(features) > n_samples:
-            logger.info(f"Sampling {n_samples} cells for UMAP")
+            print(f"Sampling {n_samples:,} cells for UMAP (from {len(features):,} total)")
             indices = np.random.choice(len(features), n_samples, replace=False)
             features = features[indices]
             sample_info = sample_info.iloc[indices].reset_index(drop=True)
+        else:
+            print(f"Using all {len(features):,} cells for UMAP")
+        
+        print(f"UMAP parameters: n_neighbors={n_neighbors}, min_dist={min_dist}, n_components={n_components}")
         
         reducer = umap.UMAP(
             n_neighbors=n_neighbors,
             min_dist=min_dist,
             n_components=n_components,
             random_state=42,
-            verbose=True
+            verbose=False
         )
         
+        print("Running UMAP transformation...")
         start_time = time.time()
         self.umap_embedding = reducer.fit_transform(features)
         umap_time = time.time() - start_time
         
-        logger.info(f"UMAP completed in {umap_time:.1f} seconds")
-        logger.info(f"UMAP embedding shape: {self.umap_embedding.shape}")
+        print(f"\nUMAP completed!")
+        print_summary("Time", format_time(umap_time))
+        print_summary("Output shape", self.umap_embedding.shape)
+        print_summary("Memory usage", f"{get_memory_usage():.1f} GB")
         
         # Save UMAP results
         umap_df = pd.DataFrame({
@@ -262,62 +314,77 @@ class ClusteringAnalysis:
         umap_df = pd.concat([sample_info, umap_df], axis=1)
         umap_df.to_csv(self.output_dir / 'umap_coordinates.csv', index=False)
         
+        print("UMAP dimensionality reduction completed!\n")
         return self.umap_embedding
     
     def perform_clustering(self, k=None):
         """Perform K-means clustering with optimal k"""
         if k is None:
             k = self.optimal_k
+            
+        print_step(4, 5, f"K-means Clustering (k={k})")
         
-        logger.info(f"Performing K-means clustering with k={k}")
-        
-        # Use UMAP embedding for clustering if available, otherwise raw features
+        # Use UMAP embedding for clustering if available
         if self.umap_embedding is not None:
             features_for_clustering = self.umap_embedding
-            logger.info("Using UMAP embedding for clustering")
+            print("Using UMAP embedding for clustering")
         else:
             features_for_clustering = self.combined_features
-            logger.info("Using raw features for clustering")
+            print("Using raw features for clustering")
+        
+        print("Running K-means clustering...")
+        start_time = time.time()
         
         kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
         self.cluster_labels = kmeans.fit_predict(features_for_clustering)
         
-        # Calculate clustering metrics
-        silhouette_avg = silhouette_score(features_for_clustering, self.cluster_labels)
-        logger.info(f"Silhouette score: {silhouette_avg:.3f}")
+        clustering_time = time.time() - start_time
         
-        # Save clustering results
+        # Calculate metrics
+        silhouette_avg = silhouette_score(features_for_clustering, self.cluster_labels)
+        unique_clusters, counts = np.unique(self.cluster_labels, return_counts=True)
+        
+        print(f"\nClustering completed!")
+        print_summary("Time", format_time(clustering_time))
+        print_summary("Silhouette score", f"{silhouette_avg:.3f}")
+        print_summary("Number of clusters", len(unique_clusters))
+        print_summary("Largest cluster", f"{max(counts):,} cells")
+        print_summary("Smallest cluster", f"{min(counts):,} cells")
+        
+        # Save results
         clustering_results = {
             'optimal_k': k,
             'silhouette_score': silhouette_avg,
             'cluster_labels': self.cluster_labels.tolist(),
-            'cluster_centers': kmeans.cluster_centers_.tolist()
+            'cluster_centers': kmeans.cluster_centers_.tolist(),
+            'cluster_sizes': counts.tolist()
         }
         
         with open(self.output_dir / 'clustering_results.json', 'w') as f:
             json.dump(clustering_results, f, indent=2)
         
+        print("K-means clustering completed!\n")
         return self.cluster_labels
     
     def generate_visualizations(self):
         """Generate comprehensive visualizations"""
-        logger.info("Generating visualizations...")
+        print_step(5, 5, "Generating Visualizations")
         
         if self.umap_embedding is None or self.cluster_labels is None:
-            logger.error("UMAP embedding or cluster labels not available")
+            print("ERROR: UMAP embedding or cluster labels not available")
             return
         
-        # 3D UMAP visualization
-        self._plot_3d_umap()
+        visualizations = [
+            ("3D UMAP visualization", self._plot_3d_umap),
+            ("2D projections", self._plot_2d_projections),
+            ("Cluster distribution", self._plot_cluster_distribution),
+            ("Final results", self._save_final_results)
+        ]
         
-        # 2D projections
-        self._plot_2d_projections()
+        for desc, func in tqdm(visualizations, desc="Generating plots", ncols=80):
+            func()
         
-        # Cluster size distribution
-        self._plot_cluster_distribution()
-        
-        # Save final results
-        self._save_final_results()
+        print("All visualizations generated!\n")
     
     def _plot_3d_umap(self):
         """Create 3D UMAP visualization"""
@@ -392,11 +459,11 @@ class ClusteringAnalysis:
         plt.savefig(self.output_dir / 'cluster_distribution.png', dpi=300, bbox_inches='tight')
         plt.close()
         
-        # Log cluster statistics
-        logger.info(f"Cluster statistics:")
+        # Print cluster statistics
+        print("\nCluster statistics:")
         for cluster_id, count in zip(unique_clusters, counts):
             percentage = (count / len(self.cluster_labels)) * 100
-            logger.info(f"  Cluster {cluster_id}: {count} cells ({percentage:.1f}%)")
+            print(f"  Cluster {cluster_id}: {count:,} cells ({percentage:.1f}%)")
     
     def _save_final_results(self):
         """Save final comprehensive results"""
@@ -430,7 +497,25 @@ class ClusteringAnalysis:
         with open(self.output_dir / 'analysis_summary.json', 'w') as f:
             json.dump(summary, f, indent=2)
         
-        logger.info(f"Final results saved to {self.output_dir}")
+        # Summary
+        total_time = time.time() - self.start_time
+        summary = {
+            'analysis_date': datetime.now().isoformat(),
+            'total_processing_time': format_time(total_time),
+            'total_cells': len(self.sample_info),
+            'total_slides': self.sample_info['slide_name'].nunique(),
+            'feature_dimensions': self.combined_features.shape[1],
+            'optimal_k': self.optimal_k,
+            'final_memory_usage_gb': get_memory_usage(),
+            'umap_parameters': {
+                'n_components': 3,
+                'n_neighbors': 15,
+                'min_dist': 0.1
+            }
+        }
+        
+        with open(self.output_dir / 'analysis_summary.json', 'w') as f:
+            json.dump(summary, f, indent=2)
 
 def main():
     """Main execution function"""
@@ -438,36 +523,35 @@ def main():
     features_dir = "/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features/QuPath_MP_PDAC100"
     output_dir = "clustering_results_phase1"
     
-    logger.info("Starting Phase 1 Clustering Analysis")
-    logger.info("=" * 50)
-    
-    # Initialize analysis
-    analysis = ClusteringAnalysis(features_dir, output_dir)
-    
     try:
-        # Step 1: Load and combine features
+        # Initialize analysis
+        analysis = ClusteringAnalysis(features_dir, output_dir)
+        
+        # Run complete pipeline
         features, sample_info = analysis.load_and_combine_features()
-        
-        # Step 2: Elbow method analysis
         optimal_k = analysis.elbow_method_analysis()
-        
-        # Step 3: UMAP dimensionality reduction
         umap_embedding = analysis.perform_umap()
-        
-        # Step 4: K-means clustering
         cluster_labels = analysis.perform_clustering(optimal_k)
-        
-        # Step 5: Generate visualizations
         analysis.generate_visualizations()
         
-        logger.info("=" * 50)
-        logger.info("Phase 1 Clustering Analysis COMPLETED")
-        logger.info(f"Results saved in: {output_dir}")
-        logger.info(f"Optimal number of clusters: {optimal_k}")
-        logger.info(f"Total cells analyzed: {len(features)}")
+        # Final summary
+        total_time = time.time() - analysis.start_time
+        print_header("ANALYSIS COMPLETED SUCCESSFULLY")
+        
+        print("Final Results:")
+        print_summary("Total processing time", format_time(total_time))
+        print_summary("Optimal clusters (k)", optimal_k)
+        print_summary("Total cells analyzed", f"{len(features):,}")
+        print_summary("Results directory", output_dir)
+        print_summary("Final memory usage", f"{get_memory_usage():.1f} GB")
+        
+        print("\nNext steps:")
+        print("  1. Review elbow_analysis.png for k selection validation")
+        print("  2. Examine umap_3d_clusters.png for cluster visualization") 
+        print("  3. Check final_results.csv for detailed cell assignments")
         
     except Exception as e:
-        logger.error(f"Error in analysis: {e}")
+        print(f"ERROR: Analysis failed: {e}")
         raise
 
 if __name__ == "__main__":
