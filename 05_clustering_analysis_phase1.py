@@ -123,7 +123,15 @@ class ClusteringAnalysis:
         # Progress bar for file loading
         for file_path in tqdm(feature_files, desc="Loading features", ncols=80):
             try:
-                df = pd.read_csv(file_path)
+                # Try multiple engines for robust CSV reading
+                try:
+                    df = pd.read_csv(file_path)
+                except pd.errors.ParserError:
+                    try:
+                        df = pd.read_csv(file_path, engine='python')
+                    except:
+                        df = pd.read_csv(file_path, engine='python', on_bad_lines='skip')
+                
                 slide_name = file_path.stem.replace('_features', '')
                 
                 # Separate features from metadata

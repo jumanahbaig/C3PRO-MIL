@@ -24,15 +24,16 @@ show_help() {
     echo "  -s, --setup-only     Only setup environment, don't run analysis"
     echo "  -r, --run-only       Only run analysis (assume environment exists)"
     echo "  -f, --force-reinstall Force reinstall environment even if exists"
-    echo "  --screen             Run analysis in screen session (default)"
-    echo "  --foreground         Run analysis in foreground"
     echo "  -h, --help           Show this help message"
     echo
     echo "Examples:"
-    echo "  $0                   # Full setup + run in screen"
+    echo "  $0                   # Full setup + run"
     echo "  $0 --setup-only      # Only setup environment"
     echo "  $0 --run-only        # Only run analysis"
-    echo "  $0 --foreground      # Run in foreground instead of screen"
+    echo
+    echo "To run in screen session:"
+    echo "  screen -S clustering"
+    echo "  ./run_pipeline_05_clustering_analysis.sh"
     echo
     exit 1
 }
@@ -63,7 +64,6 @@ PYTHON_VERSION="3.10"
 SETUP_ONLY=false
 RUN_ONLY=false
 FORCE_REINSTALL=false
-USE_SCREEN=true
 
 # =============================================================================
 # Command Line Argument Parsing
@@ -80,14 +80,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         -f|--force-reinstall)
             FORCE_REINSTALL=true
-            shift
-            ;;
-        --screen)
-            USE_SCREEN=true
-            shift
-            ;;
-        --foreground)
-            USE_SCREEN=false
             shift
             ;;
         -h|--help)
@@ -114,7 +106,6 @@ log "Environment: $ENV_NAME"
 log "Python version: $PYTHON_VERSION"
 log "Setup only: $SETUP_ONLY"
 log "Run only: $RUN_ONLY"
-log "Use screen: $USE_SCREEN"
 
 # =============================================================================
 # Environment Setup Function
@@ -195,36 +186,9 @@ run_analysis() {
         exit 1
     fi
     
-    if [ "$USE_SCREEN" = true ]; then
-        log "Starting analysis in screen session: clustering_analysis"
-        
-        # Create screen session
-        screen -S clustering_analysis -d -m bash -c "
-            source ~/.bashrc
-            conda activate $ENV_NAME
-            echo '✅ Environment activated in screen'
-            echo '🚀 Starting Phase 1 clustering analysis...'
-            echo 'Dataset: ~22M cells from 64 feature files'
-            echo 'Expected time: 5-30 minutes depending on GPU acceleration'
-            echo '=================================================='
-            python 05_clustering_analysis_phase1.py
-            echo '=================================================='
-            echo '✅ Clustering analysis completed!'
-            echo 'Results saved to: output/clustering_results_phase1/'
-            echo 'Press any key to exit screen session...'
-            read
-        "
-        
-        log "✅ Screen session 'clustering_analysis' started!"
-        log "Monitor progress: screen -r clustering_analysis"
-        log "Detach from screen: Ctrl+A then D"
-        log "List all screens: screen -ls"
-        
-    else
-        log "Running analysis in foreground..."
-        conda run -n ${ENV_NAME} python 05_clustering_analysis_phase1.py
-        log "✅ Analysis completed!"
-    fi
+    log "Running clustering analysis..."
+    conda run -n ${ENV_NAME} python 05_clustering_analysis_phase1.py
+    log "✅ Analysis completed!"
 }
 
 # =============================================================================
@@ -256,16 +220,10 @@ if [ "$SETUP_ONLY" = true ]; then
     log "  3. Or run full pipeline: $0 --run-only"
 elif [ "$RUN_ONLY" = true ]; then
     log "Analysis execution completed!"
-    if [ "$USE_SCREEN" = true ]; then
-        log "Check results: screen -r clustering_analysis"
-    fi
     log "Results directory: output/clustering_results_phase1/"
 else
     log "Complete pipeline executed successfully!"
-    if [ "$USE_SCREEN" = true ]; then
-        log "Monitor analysis: screen -r clustering_analysis"
-    fi
-    log "Results will be in: output/clustering_results_phase1/"
+    log "Results directory: output/clustering_results_phase1/"
 fi
 
 log "Check $LOG_FILE for detailed logs"
