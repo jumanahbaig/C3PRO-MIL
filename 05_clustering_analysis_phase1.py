@@ -26,11 +26,11 @@ try:
     from cuml.manifold import UMAP as cuUMAP
     import cupy as cp
     GPU_UMAP_AVAILABLE = True
-    print("cuML UMAP GPU available")
+    print("✅ cuML UMAP GPU available")
 except ImportError:
-    import umap
+    from umap import UMAP
     GPU_UMAP_AVAILABLE = False
-    print("Using CPU UMAP (cuML not available)")
+    print("⚠️  Using CPU UMAP (cuML not available)")
 from pathlib import Path
 import sys
 import logging
@@ -391,7 +391,7 @@ class GPUClusteringAnalysis:
         
         # Use GPU-accelerated UMAP if available
         if GPU_UMAP_AVAILABLE:
-            print("Using GPU-accelerated cuML UMAP")
+            print("🚀 Using GPU-accelerated cuML UMAP")
             reducer = cuUMAP(
                 n_neighbors=n_neighbors,
                 min_dist=min_dist,
@@ -399,8 +399,8 @@ class GPUClusteringAnalysis:
                 random_state=42
             )
         else:
-            print("Using CPU UMAP (fallback)")
-            reducer = umap.UMAP(
+            print("⚠️  Using CPU UMAP (fallback)")
+            reducer = UMAP(
                 n_neighbors=n_neighbors,
                 min_dist=min_dist,
                 n_components=n_components,
