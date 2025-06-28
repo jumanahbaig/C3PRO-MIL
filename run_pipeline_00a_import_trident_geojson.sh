@@ -212,9 +212,9 @@ fi
 
 # Check that only one processing mode is selected
 mode_count=0
-[ "$PROCESS_ALL" = true ] && ((mode_count++))
-[ "$TEST_ONLY" = true ] && ((mode_count++))
-[ -n "$PROJECT_PATH" ] && ((mode_count++))
+[ "$PROCESS_ALL" = true ] && mode_count=$((mode_count + 1))
+[ "$TEST_ONLY" = true ] && mode_count=$((mode_count + 1))
+[ -n "$PROJECT_PATH" ] && mode_count=$((mode_count + 1))
 
 echo "DEBUG: mode_count = $mode_count"
 
