@@ -216,29 +216,41 @@ mode_count=0
 [ "$TEST_ONLY" = true ] && ((mode_count++))
 [ -n "$PROJECT_PATH" ] && ((mode_count++))
 
+echo "DEBUG: mode_count = $mode_count"
+
 if [ "$mode_count" -ne 1 ]; then
     error_log "Please specify exactly one processing mode: --all, --test, or --project"
     show_help
 fi
 
+echo "DEBUG: Mode validation passed"
+
 # =============================================================================
 # Project Path Normalization
 # =============================================================================
 # If PROJECT_PATH is provided, check if it's a directory or file
+echo "DEBUG: Starting project path normalization. PROJECT_PATH = $PROJECT_PATH"
+
 if [ -n "$PROJECT_PATH" ]; then
+    echo "DEBUG: PROJECT_PATH is not empty"
     if [ -d "$PROJECT_PATH" ]; then
+        echo "DEBUG: PROJECT_PATH is a directory"
         # If it's a directory, append /project.qpproj
         PROJECT_PATH="${PROJECT_PATH%/}/project.qpproj"
-        log "Project directory provided, using: $PROJECT_PATH"
+        echo "Project directory provided, using: $PROJECT_PATH"
     elif [[ "$PROJECT_PATH" == *.qpproj ]]; then
+        echo "DEBUG: PROJECT_PATH already ends with .qpproj"
         # If it already ends with .qpproj, use as is
-        log "Project file provided: $PROJECT_PATH"
+        echo "Project file provided: $PROJECT_PATH"
     else
+        echo "DEBUG: PROJECT_PATH neither directory nor .qpproj, assuming directory"
         # If it's neither a directory nor ends with .qpproj, assume it's a directory without trailing slash
         PROJECT_PATH="${PROJECT_PATH}/project.qpproj"
-        log "Assuming project directory, using: $PROJECT_PATH"
+        echo "Assuming project directory, using: $PROJECT_PATH"
     fi
 fi
+
+echo "DEBUG: Project path normalization completed. Final PROJECT_PATH = $PROJECT_PATH"
 
 # =============================================================================
 # Pipeline Initialization
@@ -251,54 +263,62 @@ echo -e "\033[1;35m===============================================\033[0m"
 echo
 
 # Log start of pipeline with configuration details
-log "Starting TRIDENT GeoJSON import pipeline"
-log "TRIDENT output directory: $TRIDENT_DIR"
+echo "DEBUG: About to start pipeline initialization"
+echo "Starting TRIDENT GeoJSON import pipeline"
+echo "TRIDENT output directory: $TRIDENT_DIR"
 echo
 
 # =============================================================================
 # Input Validation
 # =============================================================================
-log "Validating input directories..."
+echo "DEBUG: Starting input validation"
+echo "Validating input directories..."
 
 # Check TRIDENT output directory
+echo "DEBUG: Checking TRIDENT directory: $TRIDENT_DIR"
 if [ ! -d "$TRIDENT_DIR" ]; then
-    error_log "TRIDENT output directory not found: $TRIDENT_DIR"
+    echo "ERROR: TRIDENT output directory not found: $TRIDENT_DIR"
     exit 1
 fi
 
 # Convert to absolute path for QuPath
+echo "DEBUG: Converting to absolute path"
 TRIDENT_DIR=$(realpath "$TRIDENT_DIR")
-log "Using absolute TRIDENT path: $TRIDENT_DIR"
+echo "Using absolute TRIDENT path: $TRIDENT_DIR"
 
 # =============================================================================
 # QuPath Path Configuration
 # =============================================================================
 # Use custom QuPath path if provided, otherwise use auto-detection
+echo "DEBUG: Starting QuPath configuration. CUSTOM_QUPATH_PATH = $CUSTOM_QUPATH_PATH"
 if [ -n "$CUSTOM_QUPATH_PATH" ]; then
     QUPATH_PATH="$CUSTOM_QUPATH_PATH"
-    log "Using custom QuPath path: $QUPATH_PATH"
+    echo "Using custom QuPath path: $QUPATH_PATH"
 else
+    echo "DEBUG: Using auto-detection"
     # Use auto-detection to prefer QuPath 0.5.1 when available
     QUPATH_PATH=$(determine_optimal_qupath)
     if [ $? -ne 0 ] || [ -z "$QUPATH_PATH" ]; then
-        error_log "Failed to determine optimal QuPath installation"
+        echo "ERROR: Failed to determine optimal QuPath installation"
         exit 1
     fi
-    log "Using auto-detected QuPath path: $QUPATH_PATH"
+    echo "Using auto-detected QuPath path: $QUPATH_PATH"
 fi
 
 # Validate QuPath installation
+echo "DEBUG: Validating QuPath at: $QUPATH_PATH"
 if [ ! -f "$QUPATH_PATH" ]; then
-    error_log "QuPath not found at $QUPATH_PATH"
+    echo "ERROR: QuPath not found at $QUPATH_PATH"
     if [ -n "$CUSTOM_QUPATH_PATH" ]; then
-        error_log "Custom QuPath path is invalid"
+        echo "ERROR: Custom QuPath path is invalid"
     else
-        error_log "Auto-detection failed to find a valid QuPath installation"
+        echo "ERROR: Auto-detection failed to find a valid QuPath installation"
     fi
     exit 1
 fi
 
-log "QuPath executable validated: $QUPATH_PATH"
+echo "QuPath executable validated: $QUPATH_PATH"
+echo "DEBUG: QuPath validation completed successfully"
 
 # =============================================================================
 # Function to Process a Single Project
