@@ -205,7 +205,7 @@ def estimate_240_slides_performance(cherry_cells, umap_time, clustering_time):
     # Time estimations
     loading_time = estimated_240_cells / cherry_cells * 2  # Loading scales linearly
     umap_time_240 = umap_time  # Same since we sample 2M
-    clustering_time_240 = clustering_time * (umap_sample_size / len(embedding))  # Scales with sample size
+    clustering_time_240 = clustering_time * (umap_sample_size / 2000000)  # Scales with sample size
     visualization_time = 3 * 60  # 3 minutes
     
     total_time = loading_time + umap_time_240 + clustering_time_240 + visualization_time
