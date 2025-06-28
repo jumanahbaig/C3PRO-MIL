@@ -128,22 +128,35 @@ def run_trident_batch_segmentation(trident_script_path, image_dir, output_dir, g
     ]
 
     logger.info(f"Executing TRIDENT batch segmentation with conda environment: {' '.join(command)}")
+    logger.info("🚀 Starting TRIDENT segmentation - Real-time output below:")
+    logger.info("=" * 80)
+    
     try:
-        # Using shell=False for security and better control.
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        stdout, stderr = process.communicate()
-
-        if process.returncode == 0:
-            logger.info(f"TRIDENT batch segmentation executed successfully.")
-            if stdout:
-                logger.debug(f"TRIDENT stdout:\n{stdout}")
+        # Using real-time output streaming
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, 
+                                 text=True, bufsize=1, universal_newlines=True)
+        
+        # Stream output in real-time
+        while True:
+            output = process.stdout.readline()
+            if output == '' and process.poll() is not None:
+                break
+            if output:
+                # Print to both console and log
+                print(f"TRIDENT: {output.strip()}")
+                logger.info(f"TRIDENT: {output.strip()}")
+        
+        # Wait for process to complete
+        return_code = process.poll()
+        
+        logger.info("=" * 80)
+        if return_code == 0:
+            logger.info("✅ TRIDENT batch segmentation completed successfully!")
         else:
-            logger.error(f"TRIDENT batch segmentation failed with exit code {process.returncode}.")
-            if stdout:
-                logger.error(f"TRIDENT stdout:\n{stdout}")
-            if stderr:
-                logger.error(f"TRIDENT stderr:\n{stderr}")
-        return process.returncode
+            logger.error(f"❌ TRIDENT batch segmentation failed with exit code {return_code}")
+        
+        return return_code
+        
     except FileNotFoundError:
         logger.error(f"Error: conda or Python interpreter not found. Ensure conda is in PATH.")
         logger.error(f"Attempted command: {' '.join(command)}")
