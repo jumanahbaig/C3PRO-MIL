@@ -5,7 +5,7 @@
 # Copyright (c) 2024 Maxence PELLOUX
 # All rights reserved.
 #
-# ⚠️  GPU ACCELERATION REQUIRED - SCRIPT WILL EXIT IF NO GPU AVAILABLE ⚠️
+# GPU ACCELERATION REQUIRED - SCRIPT WILL EXIT IF NO GPU AVAILABLE
 #
 # This script validates GPU setup and runs clustering analysis ONLY if
 # all GPU requirements are satisfied. For 240+ slides, CPU is impractical.
@@ -19,8 +19,8 @@ set -e  # Exit on any error
 show_help() {
     echo -e "\033[1;35mUsage: $0 [OPTIONS]\033[0m"
     echo
-    echo "🚨 GPU MANDATORY Clustering Analysis Pipeline (k=40 Fixed)"
-    echo "⚠️  Requires NVIDIA GPU + CUDA + cuML for execution"
+    echo "GPU MANDATORY Clustering Analysis Pipeline (k=40 Fixed)"
+    echo "Requires NVIDIA GPU + CUDA + cuML for execution"
     echo
     echo "Options:"
     echo "  -s, --setup-only     Only setup GPU environment, don't run analysis"
@@ -36,11 +36,11 @@ show_help() {
     echo "  $0 --setup-only      # Install GPU environment"
     echo "  $0 --run-only        # Run analysis (GPU must be ready)"
     echo
-    echo "⚡ Expected Performance (GPU):"
+    echo "Expected Performance (GPU):"
     echo "  • 240 slides: 30-45 minutes total"
     echo "  • Memory usage: 50-150 GB"
     echo
-    echo "🐌 CPU Performance (NOT SUPPORTED):"
+    echo "CPU Performance (NOT SUPPORTED):"
     echo "  • 240 slides: 6+ hours (BLOCKED by this script)"
     echo
     exit 1
@@ -121,7 +121,7 @@ done
 # =============================================================================
 
 validate_nvidia_gpu() {
-    log "🔍 Validating NVIDIA GPU..."
+    log "Validating NVIDIA GPU..."
     
     if ! command -v nvidia-smi &> /dev/null; then
         critical_error "nvidia-smi command not found. Install NVIDIA drivers first."
@@ -133,7 +133,7 @@ validate_nvidia_gpu() {
         critical_error "No NVIDIA GPU detected or drivers not working."
     fi
     
-    log "✅ NVIDIA GPU detected: $GPU_INFO"
+    log "NVIDIA GPU detected: $GPU_INFO"
     
     # Check GPU memory (minimum 8GB for large datasets)
     GPU_MEMORY=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
@@ -141,12 +141,12 @@ validate_nvidia_gpu() {
         critical_error "GPU memory too low: ${GPU_MEMORY}MB < 8GB required for 240 slides"
     fi
     
-    log "✅ GPU memory sufficient: ${GPU_MEMORY}MB"
+    log "GPU memory sufficient: ${GPU_MEMORY}MB"
     return 0
 }
 
 validate_cuda_toolkit() {
-    log "🔍 Validating CUDA toolkit..."
+    log "Validating CUDA toolkit..."
     
     # Check CUDA version
     if command -v nvcc &> /dev/null; then
@@ -232,7 +232,7 @@ print(f'{gpu_time:.3f}')
 }
 
 run_full_gpu_validation() {
-    log "🚨 RUNNING MANDATORY GPU VALIDATION FOR 240 SLIDES"
+    log "RUNNING MANDATORY GPU VALIDATION FOR 240 SLIDES"
     echo "="*70
     
     # Step 1: NVIDIA GPU
@@ -264,7 +264,7 @@ run_full_gpu_validation() {
 # =============================================================================
 clear
 echo -e "\033[1;35m===============================================\033[0m"
-echo -e "\033[1;35m🚨 GPU MANDATORY CLUSTERING ANALYSIS (k=40)  \033[0m"
+echo -e "\033[1;35mGPU MANDATORY CLUSTERING ANALYSIS (k=40)  \033[0m"
 echo -e "\033[1;35m===============================================\033[0m"
 echo
 
@@ -365,7 +365,7 @@ setup_gpu_environment() {
 # Analysis Execution Function
 # =============================================================================
 run_gpu_analysis() {
-    log "🚀 Starting GPU-accelerated clustering analysis (k=40)..."
+    log "Starting GPU-accelerated clustering analysis (k=40)..."
     
     # Final GPU validation before execution
     log "🔍 Final GPU validation before analysis..."
@@ -377,7 +377,7 @@ run_gpu_analysis() {
     fi
     
     log "Activating GPU environment and running analysis..."
-    log "🚀 Expected performance with GPU:"
+    log "Expected performance with GPU:"
     log "  • Loading features: 5-10 minutes"
     log "  • UMAP (2M samples): 10-15 minutes"
     log "  • GPU K-means (k=40): 2-5 minutes"
@@ -388,7 +388,7 @@ run_gpu_analysis() {
     conda activate ${ENV_NAME}
     
     # Force Python to use unbuffered output for real-time display
-    log "🚀 Launching GPU-accelerated clustering analysis..."
+    log "Launching GPU-accelerated clustering analysis..."
     PYTHONUNBUFFERED=1 python -u 05_clustering_analysis_phase1.py 2>&1 | tee -a "$LOG_FILE"
     
     # Check exit status
@@ -478,7 +478,7 @@ fi
 # =============================================================================
 echo
 echo -e "\033[1;32m===============================================\033[0m"
-echo -e "\033[1;32m🚀        GPU PIPELINE EXECUTION COMPLETE    \033[0m"
+echo -e "\033[1;32m        GPU PIPELINE EXECUTION COMPLETE    \033[0m"
 echo -e "\033[1;32m===============================================\033[0m"
 
 if [ "$SETUP_ONLY" = true ]; then
@@ -499,14 +499,14 @@ log "Check $LOG_FILE for detailed logs"
 
 # Performance summary
 echo
-log "🚀 GPU Performance Summary:"
+log "GPU Performance Summary:"
 log "  • Hardware: NVIDIA GPU with cuML acceleration"
 log "  • Fixed k=40: No elbow method computation needed"
 log "  • Smart sampling: 2M cells for UMAP optimization"
 log "  • Expected total time: 20-30 minutes for 240 slides"
 log "  • Memory usage: 50-150 GB during peak processing"
 log ""
-log "🎯 Generated Results:"
+log "Generated Results:"
 log "  • final_results.csv - Complete cell cluster assignments"
 log "  • umap_3d_clusters.png - 3D visualization"
 log "  • cluster_distribution.png - Cluster analysis" 
