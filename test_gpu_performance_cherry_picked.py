@@ -24,11 +24,18 @@ except ImportError:
     sys.exit(1)
 
 try:
-    import umap
-    print("UMAP available")
+    from cuml.manifold import UMAP as cuUMAP
+    import cupy as cp
+    print("cuML UMAP GPU available")
+    GPU_UMAP_AVAILABLE = True
 except ImportError:
-    print("ERROR: UMAP not available - exiting")
-    sys.exit(1)
+    try:
+        import umap
+        print("Standard UMAP available (CPU fallback)")
+        GPU_UMAP_AVAILABLE = False
+    except ImportError:
+        print("ERROR: No UMAP implementation available - exiting")
+        sys.exit(1)
 
 def get_memory_usage():
     """Get current memory usage in GB"""
@@ -97,20 +104,38 @@ def test_umap_performance(features, max_samples=2000000):
     
     print(f"UMAP input: {len(features_umap):,} samples, {features_umap.shape[1]} features")
     
-    # UMAP parameters
-    reducer = umap.UMAP(
-        n_neighbors=15,
-        min_dist=0.1,
-        n_components=3,
-        random_state=42,
-        verbose=False
-    )
+    # UMAP parameters - use GPU acceleration if available
+    if GPU_UMAP_AVAILABLE:
+        print("Using GPU-accelerated cuML UMAP")
+        reducer = cuUMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42
+        )
+    else:
+        print("Using CPU UMAP (fallback)")
+        reducer = umap.UMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42,
+            verbose=False
+        )
     
     print("Starting UMAP transformation...")
     start_time = time.time()
     start_memory = get_memory_usage()
     
-    embedding = reducer.fit_transform(features_umap)
+    # Ensure data is in correct format for cuML
+    if GPU_UMAP_AVAILABLE:
+        # Convert to cupy array for GPU processing
+        features_gpu = cp.asarray(features_umap.astype('float32'))
+        embedding = reducer.fit_transform(features_gpu)
+        # Convert back to CPU for compatibility
+        embedding = cp.asnumpy(embedding)
+    else:
+        embedding = reducer.fit_transform(features_umap)
     
     umap_time = time.time() - start_time
     end_memory = get_memory_usage()
