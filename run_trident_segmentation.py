@@ -115,10 +115,13 @@ def run_trident_batch_segmentation(trident_script_path, image_dir, output_dir, g
     """
     Executes TRIDENT's run_batch_of_slides.py for tissue segmentation on all slides in a directory.
     """
+    import os
+    import sys
+    
     # Use conda run to execute in the trident environment
     command = [
         "conda", "run", "-n", "trident",
-        "python",
+        "python", "-u",  # Force unbuffered Python output
         trident_script_path,
         "--task", "seg",
         "--wsi_dir", str(image_dir),
@@ -128,32 +131,45 @@ def run_trident_batch_segmentation(trident_script_path, image_dir, output_dir, g
     ]
 
     logger.info(f"Executing TRIDENT batch segmentation with conda environment: {' '.join(command)}")
-    logger.info("🚀 Starting TRIDENT segmentation - Real-time output below:")
+    logger.info("Starting TRIDENT segmentation - Real-time output below:")
     logger.info("=" * 80)
     
     try:
-        # Using real-time output streaming
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, 
-                                 text=True, bufsize=1, universal_newlines=True)
+        # Set environment for unbuffered output
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'  # Force Python unbuffered mode
         
-        # Stream output in real-time
+        # Using real-time output streaming with proper unbuffering
+        process = subprocess.Popen(
+            command, 
+            stdout=subprocess.PIPE, 
+            stderr=subprocess.STDOUT, 
+            text=True, 
+            bufsize=0,  # Unbuffered
+            env=env,
+            universal_newlines=True
+        )
+        
+        # Stream output in real-time with immediate flushing
         while True:
             output = process.stdout.readline()
             if output == '' and process.poll() is not None:
                 break
             if output:
-                # Print to both console and log
-                print(f"TRIDENT: {output.strip()}")
-                logger.info(f"TRIDENT: {output.strip()}")
+                # Print to both console and log with immediate flush
+                output_line = f"TRIDENT: {output.strip()}"
+                print(output_line)
+                sys.stdout.flush()  # Force immediate display
+                logger.info(output_line)
         
         # Wait for process to complete
         return_code = process.poll()
         
         logger.info("=" * 80)
         if return_code == 0:
-            logger.info("✅ TRIDENT batch segmentation completed successfully!")
+            logger.info("TRIDENT batch segmentation completed successfully!")
         else:
-            logger.error(f"❌ TRIDENT batch segmentation failed with exit code {return_code}")
+            logger.error(f"TRIDENT batch segmentation failed with exit code {return_code}")
         
         return return_code
         
