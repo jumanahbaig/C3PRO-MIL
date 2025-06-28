@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Phase 1: Clustering Analysis on Current Data (100 slides)
-Following Vincent's directives for thesis project
+Phase 1: Clustering Analysis - GPU REQUIRED (k=40 Fixed)
+Optimized for 240 slides dataset with MANDATORY GPU acceleration
+
+⚠️  GPU ACCELERATION REQUIRED - SCRIPT WILL EXIT IF NO GPU AVAILABLE ⚠️
 
 This script:
-1. Combines all feature CSV files into a single matrix
-2. Applies Elbow Method to determine optimal number of clusters
-3. Performs UMAP dimensionality reduction
-4. Applies K-means clustering with optimal k
+1. VALIDATES GPU setup (cuML + CUDA)
+2. Combines all feature CSV files into a single matrix
+3. Performs UMAP dimensionality reduction (GPU accelerated)
+4. Applies K-means clustering with k=40 (GPU cuML)
 5. Generates comprehensive visualizations
 
 Copyright (c) 2024 Maxence PELLOUX
@@ -32,17 +34,126 @@ from datetime import datetime
 import psutil
 import os
 
-# GPU acceleration imports
-try:
-    from cuml.cluster import KMeans as cuKMeans
-    from cuml.metrics import silhouette_score as cu_silhouette_score
-    GPU_CUML_AVAILABLE = True
-    print("GPU acceleration (cuML) available")
-except ImportError:
-    GPU_CUML_AVAILABLE = False
-    print("GPU acceleration (cuML) not available - using CPU")
-
 warnings.filterwarnings("ignore")
+
+# Fixed configuration for optimized pipeline
+FIXED_K = 40  # Optimal k determined from previous analysis
+UMAP_SAMPLE_SIZE = 2000000  # 2M cells for UMAP (good balance speed/quality)
+
+# =============================================================================
+# GPU VALIDATION - MANDATORY FOR EXECUTION
+# =============================================================================
+
+def validate_gpu_setup():
+    """
+    Strict GPU validation - EXIT if requirements not met
+    Returns True only if ALL GPU requirements are satisfied
+    """
+    print("="*70)
+    print("🔍 MANDATORY GPU VALIDATION - PANK THESIS CLUSTERING")
+    print("="*70)
+    
+    validation_failed = False
+    
+    # Test 1: NVIDIA GPU Detection
+    print("\n1. NVIDIA GPU Detection...")
+    try:
+        import subprocess
+        result = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], 
+                              capture_output=True, text=True, timeout=10)
+        if result.returncode == 0 and result.stdout.strip():
+            gpu_info = result.stdout.strip()
+            print(f"   ✅ GPU DETECTED: {gpu_info}")
+        else:
+            print("   ❌ NVIDIA GPU NOT DETECTED")
+            validation_failed = True
+    except Exception as e:
+        print(f"   ❌ GPU DETECTION FAILED: {e}")
+        validation_failed = True
+    
+    # Test 2: CUDA Availability
+    print("\n2. CUDA Availability...")
+    try:
+        import torch
+        if torch.cuda.is_available():
+            device_count = torch.cuda.device_count()
+            device_name = torch.cuda.get_device_name(0)
+            print(f"   ✅ CUDA AVAILABLE: {device_count} device(s)")
+            print(f"   ✅ Primary GPU: {device_name}")
+        else:
+            print("   ❌ CUDA NOT AVAILABLE in PyTorch")
+            validation_failed = True
+    except ImportError:
+        print("   ❌ PyTorch NOT INSTALLED")
+        validation_failed = True
+    except Exception as e:
+        print(f"   ❌ CUDA TEST FAILED: {e}")
+        validation_failed = True
+    
+    # Test 3: cuML GPU Clustering (CRITICAL)
+    print("\n3. cuML GPU Clustering (CRITICAL)...")
+    try:
+        from cuml.cluster import KMeans as cuKMeans
+        print("   ✅ cuML IMPORTED successfully")
+        
+        # Test actual GPU clustering
+        print("   🧪 Testing GPU clustering with sample data...")
+        np.random.seed(42)
+        test_data = np.random.randn(1000, 100).astype(np.float32)
+        
+        start_time = time.time()
+        gpu_kmeans = cuKMeans(n_clusters=5, random_state=42)
+        labels = gpu_kmeans.fit_predict(test_data)
+        gpu_time = time.time() - start_time
+        
+        print(f"   ✅ GPU CLUSTERING WORKING: {gpu_time:.3f}s for 1000 samples")
+        print(f"   ✅ Clusters generated: {len(np.unique(labels))}")
+        
+    except ImportError:
+        print("   ❌ cuML NOT INSTALLED - RAPIDS package missing")
+        validation_failed = True
+    except Exception as e:
+        print(f"   ❌ cuML GPU CLUSTERING FAILED: {e}")
+        validation_failed = True
+    
+    # Test 4: Memory Check
+    print("\n4. Memory Availability...")
+    try:
+        memory = psutil.virtual_memory()
+        available_gb = memory.available / 1e9
+        total_gb = memory.total / 1e9
+        
+        print(f"   📊 Total Memory: {total_gb:.1f} GB")
+        print(f"   📊 Available Memory: {available_gb:.1f} GB")
+        
+        if available_gb < 50:  # Minimum 50GB for 240 slides
+            print(f"   ⚠️  WARNING: Low memory ({available_gb:.1f} GB < 50 GB recommended)")
+        else:
+            print(f"   ✅ SUFFICIENT MEMORY: {available_gb:.1f} GB available")
+            
+    except Exception as e:
+        print(f"   ❌ MEMORY CHECK FAILED: {e}")
+    
+    # Final validation result
+    print("\n" + "="*70)
+    if validation_failed:
+        print("❌ GPU VALIDATION FAILED - REQUIREMENTS NOT MET")
+        print("="*70)
+        print("\n🛠️  REQUIRED ACTIONS:")
+        print("1. Install NVIDIA drivers + CUDA toolkit")
+        print("2. Install RAPIDS cuML: conda install -c rapidsai cuml")
+        print("3. Verify GPU: ./run_pipeline_05_clustering_analysis.sh --test-gpu")
+        print("\n⚠️  SCRIPT EXECUTION STOPPED - GPU REQUIRED FOR 240 SLIDES")
+        print("   CPU clustering would take 6+ hours vs 30 minutes with GPU")
+        sys.exit(1)
+    else:
+        print("✅ ALL GPU REQUIREMENTS SATISFIED")
+        print("="*70)
+        print("🚀 Proceeding with GPU-accelerated clustering...")
+        return True
+
+# Test GPU setup immediately on import
+GPU_CUML_AVAILABLE = validate_gpu_setup()
 
 def get_memory_usage():
     """Get current memory usage in GB"""
@@ -80,34 +191,38 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-class ClusteringAnalysis:
-    """Comprehensive clustering analysis for cellular features"""
+class GPUClusteringAnalysis:
+    """GPU-ONLY clustering analysis for large datasets (240 slides)"""
     
-    def __init__(self, features_dir, output_dir="clustering_results_phase1"):
-        print_header("CELLULAR CLUSTERING ANALYSIS - PHASE 1")
+    def __init__(self, features_dir, output_dir="clustering_results_phase1", fixed_k=FIXED_K):
+        print_header("GPU-ACCELERATED CLUSTERING ANALYSIS - k=40 FIXED")
         
         self.features_dir = Path(features_dir)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(exist_ok=True)
         
+        # Fixed configuration
+        self.fixed_k = fixed_k
+        
         # Results storage
         self.combined_features = None
         self.sample_info = None
         self.umap_embedding = None
-        self.optimal_k = None
         self.cluster_labels = None
-        self.elbow_results = None
         
         # Timing
         self.start_time = time.time()
         
         print_summary("Features directory", self.features_dir)
         print_summary("Output directory", self.output_dir)
+        print_summary("Fixed k clusters", fixed_k)
+        print_summary("GPU acceleration", "✅ VALIDATED & ACTIVE")
+        print_summary("Expected time", "15-30 minutes for 240 slides")
         print_summary("Initial memory usage", f"{get_memory_usage():.1f} GB")
     
     def load_and_combine_features(self):
         """Load all feature CSV files and combine into single matrix"""
-        print_step(1, 5, "Loading and Combining Feature Files")
+        print_step(1, 3, "Loading and Combining Feature Files")
         
         feature_files = list(self.features_dir.glob("*_features.csv"))
         
@@ -213,7 +328,7 @@ class ClusteringAnalysis:
         print_summary("Memory usage", f"{get_memory_usage():.1f} GB")
         print_summary("Dataset size", f"{self.combined_features.nbytes / 1e9:.1f} GB")
         
-        # Save combined data
+        # Save combined data for checkpoint
         combined_path = self.output_dir / "combined_features.npz"
         print(f"Saving combined data to {combined_path}")
         np.savez_compressed(combined_path, 
@@ -223,34 +338,27 @@ class ClusteringAnalysis:
         print("Feature loading completed!\n")
         return self.combined_features, self.sample_info
     
-    def elbow_method_analysis(self, k_range=None, n_samples=500000, acceleration='standard'):
-        """Determine optimal number of clusters using elbow method"""
-        print_step(2, 5, "Elbow Method Analysis - Finding Optimal K")
+    def perform_umap(self, n_neighbors=15, min_dist=0.1, n_components=3, max_samples=UMAP_SAMPLE_SIZE):
+        """Perform UMAP dimensionality reduction with optimized sampling"""
+        print_step(2, 3, "UMAP Dimensionality Reduction")
         
-        if k_range is None:
-            k_range = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]
-        
-        # Smart sampling strategy
         features = self.combined_features
-        total_cells = len(features)
+        sample_info = self.sample_info
         
-        if n_samples is None:
-            print(f"Using FULL DATASET for elbow analysis: {total_cells:,} cells")
-            print("This will take significantly longer but provide maximum accuracy...")
-            features_for_elbow = features
-        elif total_cells > n_samples:
-            sampling_ratio = n_samples / total_cells * 100
-            print(f"Sampling {n_samples:,} cells for elbow analysis (from {total_cells:,} total - {sampling_ratio:.1f}%)")
+        # Intelligent sampling for large datasets
+        if len(features) > max_samples:
+            sampling_ratio = max_samples / len(features) * 100
+            print(f"Sampling {max_samples:,} cells for UMAP (from {len(features):,} total - {sampling_ratio:.1f}%)")
             
             # Stratified sampling by slide to maintain representativity
             print("Using stratified sampling by slide to maintain diversity...")
-            unique_slides = self.sample_info['slide_name'].unique()
-            cells_per_slide = n_samples // len(unique_slides)
-            remaining_cells = n_samples % len(unique_slides)
+            unique_slides = sample_info['slide_name'].unique()
+            cells_per_slide = max_samples // len(unique_slides)
+            remaining_cells = max_samples % len(unique_slides)
             
             sampled_indices = []
             for i, slide in enumerate(unique_slides):
-                slide_mask = self.sample_info['slide_name'] == slide
+                slide_mask = sample_info['slide_name'] == slide
                 slide_indices = np.where(slide_mask)[0]
                 
                 # Add extra cell to first slides if remainder
@@ -264,136 +372,9 @@ class ClusteringAnalysis:
                 sampled_indices.extend(slide_sample)
             
             sampled_indices = np.array(sampled_indices)
-            features_for_elbow = features[sampled_indices]
-            print(f"Stratified sampling completed: {len(features_for_elbow):,} cells from {len(unique_slides)} slides")
-            
-        else:
-            print(f"Using all {total_cells:,} cells for analysis (dataset size manageable)")
-            features_for_elbow = features
-        
-        print(f"Testing k values: {k_range}")
-        print(f"Dataset for elbow method: {len(features_for_elbow):,} cells, {features_for_elbow.shape[1]} dimensions")
-        print(f"Acceleration mode: {acceleration}")
-        
-        inertias = []
-        silhouette_scores = []
-        start_time = time.time()
-        
-        print(f"\nTESTING {len(k_range)} different k values...")
-        print("Progress: [k] [Acceleration] [Inertia] [Silhouette] [Time] [Memory]")
-        print("-" * 75)
-        
-        for i, k in enumerate(k_range, 1):
-            iter_start = time.time()
-            
-            # Choose clustering algorithm based on acceleration mode
-            if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
-                kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
-                accel_type = "GPU_cuML"
-            elif acceleration == 'minibatch':
-                kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
-                accel_type = "CPU_MiniBatch"
-            else:
-                kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
-                accel_type = "CPU_Standard"
-            
-            labels = kmeans.fit_predict(features_for_elbow)
-            inertias.append(kmeans.inertia_)
-            
-            # Calculate silhouette score
-            if len(features_for_elbow) > 10000:
-                sample_idx = np.random.choice(len(features_for_elbow), 10000, replace=False)
-                sil_score = silhouette_score(features_for_elbow[sample_idx], labels[sample_idx])
-            else:
-                sil_score = silhouette_score(features_for_elbow, labels)
-            silhouette_scores.append(sil_score)
-            
-            iter_time = time.time() - iter_start
-            memory_gb = get_memory_usage()
-            
-            print(f"[{i:2d}/{len(k_range)}] k={k:2d} | {accel_type:<12} | {kmeans.inertia_:.2e} | {sil_score:.3f} | {iter_time:5.1f}s | {memory_gb:4.1f}GB")
-            sys.stdout.flush()
-        
-        print("-" * 75)
-        
-        self.elbow_results = {
-            'k_values': k_range,
-            'inertias': inertias,
-            'silhouette_scores': silhouette_scores
-        }
-        
-        # Find optimal k
-        self.optimal_k = self._find_elbow_point(k_range, inertias)
-        
-        print(f"\nOptimal k determined: {self.optimal_k}")
-        print(f"Elbow analysis completed in {format_time(time.time() - start_time)}")
-        
-        # Generate plots
-        self._plot_elbow_analysis()
-        print("Elbow method analysis completed!\n")
-        
-        return self.optimal_k
-    
-    def _find_elbow_point(self, k_values, inertias):
-        """Find the elbow point in the inertia curve"""
-        # Calculate rate of change
-        diffs = np.diff(inertias)
-        second_diffs = np.diff(diffs)
-        
-        # Find the point where the second derivative is maximum
-        elbow_idx = np.argmax(second_diffs) + 1
-        
-        # Validate elbow point makes sense
-        if elbow_idx >= len(k_values) - 1:
-            elbow_idx = len(k_values) // 2  # Fallback to middle value
-        
-        return k_values[elbow_idx]
-    
-    def _plot_elbow_analysis(self):
-        """Plot elbow method results"""
-        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
-        
-        # Elbow curve
-        ax1.plot(self.elbow_results['k_values'], self.elbow_results['inertias'], 'bo-')
-        ax1.axvline(x=self.optimal_k, color='red', linestyle='--', 
-                   label=f'Optimal k={self.optimal_k}')
-        ax1.set_xlabel('Number of Clusters (k)')
-        ax1.set_ylabel('Inertia')
-        ax1.set_title('Elbow Method For Optimal k')
-        ax1.legend()
-        ax1.grid(True, alpha=0.3)
-        
-        # Silhouette scores
-        ax2.plot(self.elbow_results['k_values'], self.elbow_results['silhouette_scores'], 'go-')
-        ax2.axvline(x=self.optimal_k, color='red', linestyle='--', 
-                   label=f'Optimal k={self.optimal_k}')
-        ax2.set_xlabel('Number of Clusters (k)')
-        ax2.set_ylabel('Silhouette Score')
-        ax2.set_title('Silhouette Analysis')
-        ax2.legend()
-        ax2.grid(True, alpha=0.3)
-        
-        plt.tight_layout()
-        plt.savefig(self.output_dir / 'elbow_analysis.png', dpi=300, bbox_inches='tight')
-        plt.close()
-        
-        # Save results
-        with open(self.output_dir / 'elbow_results.json', 'w') as f:
-            json.dump(self.elbow_results, f, indent=2)
-    
-    def perform_umap(self, n_neighbors=15, min_dist=0.1, n_components=3, n_samples=100000):
-        """Perform UMAP dimensionality reduction"""
-        print_step(3, 5, "UMAP Dimensionality Reduction")
-        
-        features = self.combined_features
-        sample_info = self.sample_info
-        
-        # Sample if too large
-        if len(features) > n_samples:
-            print(f"Sampling {n_samples:,} cells for UMAP (from {len(features):,} total)")
-            indices = np.random.choice(len(features), n_samples, replace=False)
-            features = features[indices]
-            sample_info = sample_info.iloc[indices].reset_index(drop=True)
+            features = features[sampled_indices]
+            sample_info = sample_info.iloc[sampled_indices].reset_index(drop=True)
+            print(f"Stratified sampling completed: {len(features):,} cells from {len(unique_slides)} slides")
         else:
             print(f"Using all {len(features):,} cells for UMAP")
         
@@ -407,7 +388,7 @@ class ClusteringAnalysis:
             verbose=False
         )
         
-        print(f"RUNNING UMAP transformation... (this may take several minutes)")
+        print(f"RUNNING UMAP transformation (GPU memory optimized)...")
         print(f"PROCESSING {len(features):,} samples with {features.shape[1]} dimensions")
         sys.stdout.flush()
         
@@ -435,44 +416,30 @@ class ClusteringAnalysis:
         print("UMAP dimensionality reduction completed!\n")
         return self.umap_embedding
     
-    def perform_clustering(self, k=None, acceleration='standard'):
-        """Perform K-means clustering with optimal k"""
-        if k is None:
-            k = self.optimal_k
-            
-        print_step(4, 5, f"K-means Clustering (k={k})")
+    def perform_clustering(self):
+        """Perform GPU K-means clustering with fixed k=40"""
+        print_step(3, 3, f"GPU K-means Clustering (k={self.fixed_k})")
         
-        # Use UMAP embedding for clustering if available
-        if self.umap_embedding is not None:
-            features_for_clustering = self.umap_embedding
-            print("Using UMAP embedding for clustering")
-        else:
-            features_for_clustering = self.combined_features
-            print("Using raw features for clustering")
+        # Use UMAP embedding for clustering
+        features_for_clustering = self.umap_embedding
+        print("Using UMAP embedding for clustering")
         
-        print(f"\nRUNNING final K-means clustering...")
-        print(f"Parameters: k={k}, samples={len(features_for_clustering):,}, acceleration={acceleration}")
+        print(f"\nRUNNING GPU K-means clustering with fixed k={self.fixed_k}...")
+        print(f"Parameters: k={self.fixed_k}, samples={len(features_for_clustering):,}")
+        print(f"Using: cuML GPU acceleration")
         start_time = time.time()
         
-        # Choose clustering algorithm based on acceleration mode
-        if acceleration == 'gpu' and GPU_CUML_AVAILABLE:
-            kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
-            accel_type = "GPU cuML"
-        elif acceleration == 'minibatch':
-            kmeans = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=10000)
-            accel_type = "CPU MiniBatch"
-        else:
-            kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
-            accel_type = "CPU Standard"
+        # GPU clustering with cuML (MANDATORY)
+        from cuml.cluster import KMeans as cuKMeans
         
-        print(f"USING: {accel_type}")
-        print(f"FITTING model... (this may take several minutes)")
+        print(f"FITTING GPU model...")
         sys.stdout.flush()
         
-        self.cluster_labels = kmeans.fit_predict(features_for_clustering)
+        gpu_kmeans = cuKMeans(n_clusters=self.fixed_k, random_state=42, n_init=10)
+        self.cluster_labels = gpu_kmeans.fit_predict(features_for_clustering)
         
         clustering_time = time.time() - start_time
-        print(f"[OK] Final clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
+        print(f"[OK] GPU Clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
         sys.stdout.flush()
         
         # Calculate metrics
@@ -481,29 +448,38 @@ class ClusteringAnalysis:
         
         print(f"\nClustering completed!")
         print_summary("Time", format_time(clustering_time))
+        print_summary("Acceleration", "GPU cuML")
         print_summary("Silhouette score", f"{silhouette_avg:.3f}")
         print_summary("Number of clusters", len(unique_clusters))
         print_summary("Largest cluster", f"{max(counts):,} cells")
         print_summary("Smallest cluster", f"{min(counts):,} cells")
         
+        # Print cluster statistics
+        print("\nCluster statistics:")
+        for cluster_id, count in zip(unique_clusters, counts):
+            percentage = (count / len(self.cluster_labels)) * 100
+            print(f"  Cluster {cluster_id}: {count:,} cells ({percentage:.1f}%)")
+        
         # Save results
         clustering_results = {
-            'optimal_k': k,
+            'fixed_k': self.fixed_k,
             'silhouette_score': silhouette_avg,
             'cluster_labels': self.cluster_labels.tolist(),
-            'cluster_centers': kmeans.cluster_centers_.tolist(),
-            'cluster_sizes': counts.tolist()
+            'cluster_centers': gpu_kmeans.cluster_centers_.tolist(),
+            'cluster_sizes': counts.tolist(),
+            'acceleration_used': 'GPU_cuML',
+            'clustering_time_seconds': clustering_time
         }
         
         with open(self.output_dir / 'clustering_results.json', 'w') as f:
             json.dump(clustering_results, f, indent=2)
         
-        print("K-means clustering completed!\n")
+        print("GPU K-means clustering completed!\n")
         return self.cluster_labels
     
     def generate_visualizations(self):
         """Generate comprehensive visualizations"""
-        print_step(5, 5, "Generating Visualizations")
+        print("Generating Visualizations...")
         
         if self.umap_embedding is None or self.cluster_labels is None:
             print("ERROR: UMAP embedding or cluster labels not available")
@@ -540,7 +516,7 @@ class ClusteringAnalysis:
         ax.set_xlabel('UMAP 1')
         ax.set_ylabel('UMAP 2')
         ax.set_zlabel('UMAP 3')
-        ax.set_title(f'3D UMAP Visualization (k={self.optimal_k} clusters)')
+        ax.set_title(f'3D UMAP Visualization (k={self.fixed_k} clusters)')
         
         plt.savefig(self.output_dir / 'umap_3d_clusters.png', dpi=300, bbox_inches='tight')
         plt.close()
@@ -578,11 +554,11 @@ class ClusteringAnalysis:
         """Plot cluster size distribution"""
         unique_clusters, counts = np.unique(self.cluster_labels, return_counts=True)
         
-        plt.figure(figsize=(12, 6))
+        plt.figure(figsize=(15, 6))
         bars = plt.bar(unique_clusters, counts, alpha=0.7, color='steelblue')
         plt.xlabel('Cluster ID')
         plt.ylabel('Number of Cells')
-        plt.title(f'Cluster Size Distribution (k={self.optimal_k})')
+        plt.title(f'Cluster Size Distribution (k={self.fixed_k})')
         plt.grid(True, alpha=0.3)
         
         # Add value labels on bars
@@ -593,59 +569,54 @@ class ClusteringAnalysis:
         plt.tight_layout()
         plt.savefig(self.output_dir / 'cluster_distribution.png', dpi=300, bbox_inches='tight')
         plt.close()
-        
-        # Print cluster statistics
-        print("\nCluster statistics:")
-        for cluster_id, count in zip(unique_clusters, counts):
-            percentage = (count / len(self.cluster_labels)) * 100
-            print(f"  Cluster {cluster_id}: {count:,} cells ({percentage:.1f}%)")
     
     def _save_final_results(self):
         """Save final comprehensive results"""
-        # Combine all results into single DataFrame
-        results_df = self.sample_info.copy()
-        
-        if self.umap_embedding is not None:
+        # Map back to full dataset if sampling was used
+        if len(self.sample_info) < len(self.combined_features):
+            print("Mapping cluster assignments back to full dataset...")
+            # Create full results with sampling indices
+            full_results = pd.DataFrame({
+                'cell_index': range(len(self.combined_features)),
+                'cluster': -1  # Unassigned
+            })
+            
+            # Map sampled results back
+            for i, (_, row) in enumerate(self.sample_info.iterrows()):
+                original_idx = row['cell_index']
+                full_results.loc[original_idx, 'cluster'] = self.cluster_labels[i]
+                full_results.loc[original_idx, 'umap_x'] = self.umap_embedding[i, 0]
+                full_results.loc[original_idx, 'umap_y'] = self.umap_embedding[i, 1]
+                full_results.loc[original_idx, 'umap_z'] = self.umap_embedding[i, 2]
+            
+            results_df = full_results
+        else:
+            # Direct mapping
+            results_df = self.sample_info.copy()
             results_df['umap_x'] = self.umap_embedding[:, 0]
             results_df['umap_y'] = self.umap_embedding[:, 1]
             results_df['umap_z'] = self.umap_embedding[:, 2]
-        
-        if self.cluster_labels is not None:
             results_df['cluster'] = self.cluster_labels
         
         results_df.to_csv(self.output_dir / 'final_results.csv', index=False)
         
         # Summary statistics
-        summary = {
-            'analysis_date': datetime.now().isoformat(),
-            'total_cells': len(self.sample_info),
-            'total_slides': self.sample_info['slide_name'].nunique(),
-            'feature_dimensions': self.combined_features.shape[1],
-            'optimal_k': self.optimal_k,
-            'umap_parameters': {
-                'n_components': 3,
-                'n_neighbors': 15,
-                'min_dist': 0.1
-            }
-        }
-        
-        with open(self.output_dir / 'analysis_summary.json', 'w') as f:
-            json.dump(summary, f, indent=2)
-        
-        # Summary
         total_time = time.time() - self.start_time
         summary = {
             'analysis_date': datetime.now().isoformat(),
+            'analysis_type': 'gpu_mandatory_clustering',
             'total_processing_time': format_time(total_time),
-            'total_cells': len(self.sample_info),
-            'total_slides': self.sample_info['slide_name'].nunique(),
+            'total_slides': self.sample_info['slide_name'].nunique() if 'slide_name' in self.sample_info.columns else 'unknown',
+            'total_cells': len(self.combined_features),
             'feature_dimensions': self.combined_features.shape[1],
-            'optimal_k': self.optimal_k,
+            'fixed_k': self.fixed_k,
+            'gpu_acceleration': 'MANDATORY_VALIDATED',
             'final_memory_usage_gb': get_memory_usage(),
             'umap_parameters': {
                 'n_components': 3,
                 'n_neighbors': 15,
-                'min_dist': 0.1
+                'min_dist': 0.1,
+                'max_samples': UMAP_SAMPLE_SIZE
             }
         }
         
@@ -658,48 +629,39 @@ def main():
     features_dir = "/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features/QuPath_MP_PDAC100"
     output_dir = "output/clustering_results_phase1"
     
-    # Sampling strategy configuration
-    # For 22M cells dataset:
-    # - 500K cells = 2.3% sampling (good balance speed/accuracy)
-    # - 1M cells = 4.5% sampling (higher accuracy, slower)
-    # - None = full dataset (maximum accuracy, much slower)
-    elbow_sample_size = None  # Full dataset for maximum robustness
-    
-    # Acceleration strategy
-    # - 'gpu': cuML GPU acceleration (fastest, requires RAPIDS)
-    # - 'minibatch': MiniBatchKMeans CPU (fast approximation)
-    # - 'standard': Standard KMeans CPU (slowest but exact)
-    acceleration_mode = 'gpu' if GPU_CUML_AVAILABLE else 'minibatch'
+    # Fixed k value (no elbow method needed)
+    fixed_k = FIXED_K
     
     try:
-        # Initialize analysis
-        analysis = ClusteringAnalysis(features_dir, output_dir)
+        # Initialize analysis (GPU already validated)
+        analysis = GPUClusteringAnalysis(features_dir, output_dir, fixed_k)
         
-        # Run complete pipeline
+        # Run GPU-optimized pipeline (3 steps)
         features, sample_info = analysis.load_and_combine_features()
-        optimal_k = analysis.elbow_method_analysis(n_samples=elbow_sample_size, acceleration=acceleration_mode)
         umap_embedding = analysis.perform_umap()
-        cluster_labels = analysis.perform_clustering(optimal_k, acceleration=acceleration_mode)
+        cluster_labels = analysis.perform_clustering()
         analysis.generate_visualizations()
         
         # Final summary
         total_time = time.time() - analysis.start_time
-        print_header("ANALYSIS COMPLETED SUCCESSFULLY")
+        print_header("GPU CLUSTERING ANALYSIS COMPLETED")
         
         print("Final Results:")
         print_summary("Total processing time", format_time(total_time))
-        print_summary("Optimal clusters (k)", optimal_k)
+        print_summary("Acceleration method", "GPU cuML (VALIDATED)")
+        print_summary("Fixed clusters (k)", fixed_k)
         print_summary("Total cells analyzed", f"{len(features):,}")
         print_summary("Results directory", output_dir)
         print_summary("Final memory usage", f"{get_memory_usage():.1f} GB")
         
-        print("\nNext steps:")
-        print("  1. Review elbow_analysis.png for k selection validation")
-        print("  2. Examine umap_3d_clusters.png for cluster visualization") 
-        print("  3. Check final_results.csv for detailed cell assignments")
+        print("\nGenerated Files:")
+        print("  • umap_3d_clusters.png - 3D cluster visualization")
+        print("  • cluster_distribution.png - Cluster size analysis")
+        print("  • final_results.csv - Complete cell assignments")
+        print("  • analysis_summary.json - Execution summary")
         
     except Exception as e:
-        print(f"ERROR: Analysis failed: {e}")
+        print(f"ERROR: GPU analysis failed: {e}")
         raise
 
 if __name__ == "__main__":
