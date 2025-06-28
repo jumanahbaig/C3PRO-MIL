@@ -21,7 +21,16 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.cluster import KMeans, MiniBatchKMeans
 from sklearn.metrics import silhouette_score
-import umap
+# GPU acceleration imports (with CPU fallbacks)
+try:
+    from cuml.manifold import UMAP as cuUMAP
+    import cupy as cp
+    GPU_UMAP_AVAILABLE = True
+    print("cuML UMAP GPU available")
+except ImportError:
+    import umap
+    GPU_UMAP_AVAILABLE = False
+    print("Using CPU UMAP (cuML not available)")
 from pathlib import Path
 import sys
 import logging
@@ -380,20 +389,42 @@ class GPUClusteringAnalysis:
         
         print(f"UMAP parameters: n_neighbors={n_neighbors}, min_dist={min_dist}, n_components={n_components}")
         
-        reducer = umap.UMAP(
-            n_neighbors=n_neighbors,
-            min_dist=min_dist,
-            n_components=n_components,
-            random_state=42,
-            verbose=False
-        )
+        # Use GPU-accelerated UMAP if available
+        if GPU_UMAP_AVAILABLE:
+            print("Using GPU-accelerated cuML UMAP")
+            reducer = cuUMAP(
+                n_neighbors=n_neighbors,
+                min_dist=min_dist,
+                n_components=n_components,
+                random_state=42
+            )
+        else:
+            print("Using CPU UMAP (fallback)")
+            reducer = umap.UMAP(
+                n_neighbors=n_neighbors,
+                min_dist=min_dist,
+                n_components=n_components,
+                random_state=42,
+                verbose=False
+            )
         
         print(f"RUNNING UMAP transformation (GPU memory optimized)...")
         print(f"PROCESSING {len(features):,} samples with {features.shape[1]} dimensions")
         sys.stdout.flush()
         
         start_time = time.time()
-        self.umap_embedding = reducer.fit_transform(features)
+        
+        # Use GPU acceleration if available
+        if GPU_UMAP_AVAILABLE:
+            # Convert to cupy array for GPU processing
+            features_gpu = cp.asarray(features.astype('float32'))
+            embedding_gpu = reducer.fit_transform(features_gpu)
+            # Convert back to CPU for compatibility
+            self.umap_embedding = cp.asnumpy(embedding_gpu)
+            del features_gpu, embedding_gpu  # Free GPU memory
+        else:
+            self.umap_embedding = reducer.fit_transform(features)
+        
         umap_time = time.time() - start_time
         
         print(f"[OK] UMAP transformation completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
@@ -401,6 +432,7 @@ class GPUClusteringAnalysis:
         
         print(f"\nUMAP completed!")
         print_summary("Time", format_time(umap_time))
+        print_summary("Acceleration", "GPU cuML" if GPU_UMAP_AVAILABLE else "CPU")
         print_summary("Output shape", self.umap_embedding.shape)
         print_summary("Memory usage", f"{get_memory_usage():.1f} GB")
         
