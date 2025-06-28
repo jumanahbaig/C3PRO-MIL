@@ -669,20 +669,21 @@ process_project() {
             verbose_log "  StarDist JAR source: $stardist_051_jar"
             verbose_log "  StarDist JAR target: $main_lib_dir/qupath-extension-stardist-0.5.0.jar"
             
-            # Check if source StarDist JAR exists
-            if [ ! -f "$stardist_051_jar" ]; then
-                error_log "StarDist source JAR not found: $stardist_051_jar"
-                verbose_log "Checking what's actually in the app directory:"
-                ls -la "$SELECTED_QUPATH_DIR/lib/app/" | grep -i stardist || verbose_log "No StarDist files found"
-                return 1
-            fi
-            
-            # Copy StarDist extension to main lib directory for headless loading
-            if [ ! -f "$main_lib_dir/qupath-extension-stardist-0.5.0.jar" ]; then
+            # Check if StarDist extension is already installed in QuPath
+            if [ -f "$main_lib_dir/qupath-extension-stardist-0.5.0.jar" ]; then
+                verbose_log "StarDist extension already installed in QuPath lib directory"
+            else
+                # StarDist extension not installed, try to copy from source
+                if [ ! -f "$stardist_051_jar" ]; then
+                    error_log "StarDist extension not found in QuPath and source JAR not found: $stardist_051_jar"
+                    verbose_log "Checking what's actually in the lib directory:"
+                    ls -la "$main_lib_dir/" | grep -i stardist || verbose_log "No StarDist files found in lib directory"
+                    return 1
+                fi
+                
+                # Copy StarDist extension to main lib directory for headless loading
                 cp "$stardist_051_jar" "$main_lib_dir/"
                 verbose_log "Copied StarDist extension to main lib directory for GPU mode"
-            else
-                verbose_log "StarDist extension already exists in main lib directory"
             fi
             
             # Verify the copy was successful
