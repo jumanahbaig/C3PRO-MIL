@@ -141,10 +141,14 @@ def runPatchExtraction() {
     }
     
     print "Found ${totalCells} cell detections in the image"
+    print "Starting tile extraction (224x224 patches)..."
+    print "=" * 60
     
     // Process each detection
+    def startTime = System.currentTimeMillis()
     def processedCells = 0
     def counter = 0
+    def lastProgressTime = startTime
     
     // Create a default folder for all cells
     def cellsOutputDir = new File(outputDir, "all_cells")
@@ -181,20 +185,42 @@ def runPatchExtraction() {
             counter++
         }
         
-        // Report progress
+        // Report enhanced progress with timing
+        def currentTime = System.currentTimeMillis()
         if (processedCells % Math.max(100, (int)(totalCells/10)) == 0 || processedCells == totalCells) {
             def progress = (processedCells / totalCells * 100).round(1)
-            print "Progress: ${progress}% (${processedCells}/${totalCells} cells processed)"
+            def elapsedSeconds = (currentTime - startTime) / 1000.0
+            def cellsPerSecond = processedCells / Math.max(elapsedSeconds, 0.1)
+            def tilesExtracted = counter
+            def estimatedTotal = elapsedSeconds * totalCells / processedCells
+            def remainingSeconds = Math.max(estimatedTotal - elapsedSeconds, 0)
+            
+            print "Progress: ${progress}% | ${processedCells}/${totalCells} cells | ${tilesExtracted} tiles | ${cellsPerSecond.round(1)} cells/s | ETA: ${(remainingSeconds/60).round(1)}min"
         }
     }
     
     // Save any changes to the project
     saveImageData(imageData)
     
+    // Final summary with timing
+    def totalTime = (System.currentTimeMillis() - startTime) / 1000.0
+    def avgTimePerCell = totalTime / Math.max(processedCells, 1)
+    def successRate = (counter / Math.max(totalCells, 1) * 100).round(1)
+    
+    print "=" * 60
     if (counter > 0) {
-        print "Patch extraction completed. Extracted ${counter} patches from ${totalCells} detected cells."
+        print "✓ Tile extraction completed successfully!"
+        print "Summary:"
+        print "  • Total cells processed: ${processedCells}/${totalCells}"
+        print "  • Tiles extracted: ${counter}"
+        print "  • Success rate: ${successRate}%"
+        print "  • Processing time: ${totalTime.round(1)}s (${(totalTime/60).round(1)}min)"
+        print "  • Average time per cell: ${(avgTimePerCell*1000).round(1)}ms"
+        print "  • Output directory: ${cellsOutputDir.getAbsolutePath()}"
     } else {
-        print "Patch extraction completed but no patches were extracted. Please check that cell detection was successful."
+        print "⚠ Tile extraction completed but no patches were extracted."
+        print "  Please check that cell detection was successful."
+        print "  Processing time: ${totalTime.round(1)}s"
     }
 }
 

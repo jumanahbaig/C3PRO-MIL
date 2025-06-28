@@ -262,14 +262,27 @@ def main(args):
     Args:
         args (argparse.Namespace): Command line arguments
     """
+    start_time = time.time()
     try:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        logger.info(f"Running on device: {device}")
+        logger.info(f"Starting UNI2 Feature Extraction")
+        logger.info(f"Device: {device}")
+        if torch.cuda.is_available():
+            gpu_name = torch.cuda.get_device_name(0)
+            logger.info(f"GPU: {gpu_name}")
+        logger.info("=" * 60)
 
+        logger.info("Loading UNI2-h model...")
         model = init_uni2_model(device, args.hf_token)
+        
+        logger.info("Setting up data pipeline...")
         transform = get_uni2_transform(model)
-
         dataset = ImageDataset(args.image_dir, transform=transform)
+        
+        logger.info(f"Dataset: {len(dataset):,} images found")
+        logger.info(f"Batch size: {args.batch_size}")
+        logger.info(f"Workers: {args.num_workers}")
+        
         dataloader = DataLoader(
             dataset,
             batch_size=args.batch_size,
@@ -278,10 +291,26 @@ def main(args):
             pin_memory=True
         )
 
+        logger.info("Starting feature extraction...")
+        extraction_start = time.time()
         embeddings_tensor, filenames = extract_embeddings(dataloader, model, device)
+        extraction_time = time.time() - extraction_start
+        
+        # Performance metrics
+        images_per_second = len(dataset) / extraction_time
+        logger.info(f"✓ Extraction completed in {extraction_time:.1f}s")
+        logger.info(f"Processing speed: {images_per_second:.1f} images/second")
+        
+        logger.info("Saving results...")
         save_embeddings(embeddings_tensor, filenames, args.output_csv)
         
-        logger.info("Feature extraction completed successfully")
+        total_time = time.time() - start_time
+        logger.info("=" * 60)
+        logger.info("✓ Feature extraction completed successfully!")
+        logger.info(f"Total images processed: {len(dataset):,}")
+        logger.info(f"Feature dimensions: {embeddings_tensor.shape[1]}")
+        logger.info(f"Total time: {total_time:.1f}s")
+        logger.info(f"Output saved to: {args.output_csv}")
         
     except Exception as e:
         logger.error(f"Error in main execution: {str(e)}")
