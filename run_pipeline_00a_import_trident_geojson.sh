@@ -157,8 +157,9 @@ determine_optimal_qupath() {
 }
 
 # Redirect all output to log files while maintaining terminal output
-exec 1> >(tee -a "$LOG_FILE")
-exec 2> >(tee -a "$LOG_FILE" "$ERROR_LOG" >&2)
+# TEMPORARILY DISABLED FOR DEBUGGING
+# exec 1> >(tee -a "$LOG_FILE")
+# exec 2> >(tee -a "$LOG_FILE" "$ERROR_LOG" >&2)
 
 # =============================================================================
 # Command Line Argument Parsing
@@ -243,7 +244,7 @@ fi
 # Pipeline Initialization
 # =============================================================================
 # Clear screen and show welcome message
-clear
+# clear  # DISABLED FOR DEBUGGING
 echo -e "\033[1;35m===============================================\033[0m"
 echo -e "\033[1;35m     PANK Thesis - TRIDENT GeoJSON Import     \033[0m"
 echo -e "\033[1;35m===============================================\033[0m"
