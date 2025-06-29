@@ -92,7 +92,7 @@ for i in "${!PROJECTS[@]}"; do
     # Run StarDist segmentation
     print_status "Starting StarDist segmentation for $PROJECT_NAME..."
     
-    if "$SCRIPT_PATH" -p "$PROJECT_PATH" -q -v -m gpu; then
+    if "$SCRIPT_PATH" -p "$PROJECT_PATH" -v -m gpu; then
         # Calculate processing time
         PROJECT_END_TIME=$(date +%s)
         PROJECT_DURATION=$((PROJECT_END_TIME - PROJECT_START_TIME))
