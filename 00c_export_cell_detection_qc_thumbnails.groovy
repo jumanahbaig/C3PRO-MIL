@@ -59,6 +59,7 @@ def NUCLEUS_CLASS_NAME = "Nucleus"
 // Expected arguments:
 // args[0]: Optional output directory path (if not provided, uses QC_OUTPUT_DIR)
 // args[1]: Optional number of images to process (if not provided or "all", processes all images)
+// args[2]: Optional specific image name to process (if provided, only processes this image)
 
 def outputDir = QC_OUTPUT_DIR
 if (args.size() > 0 && !args[0].isEmpty()) {
@@ -79,6 +80,12 @@ if (args.size() > 1 && !args[1].isEmpty() && args[1] != "all") {
     }
 }
 
+def specificImageName = null
+if (args.size() > 2 && !args[2].isEmpty()) {
+    specificImageName = args[2].trim()
+    println "Processing specific image: ${specificImageName}"
+}
+
 def outputDirectory = new File(outputDir)
 if (!outputDirectory.exists()) {
     outputDirectory.mkdirs()
@@ -94,10 +101,41 @@ if (project == null) {
 println "Starting Cell Detection QC thumbnail export process..."
 println "Output directory: ${outputDirectory.getAbsolutePath()}"
 def totalProjectImages = project.getImageList().size()
-def imagesToProcess = (maxImages > 0 && maxImages < totalProjectImages) ? maxImages : totalProjectImages
-println "Processing ${imagesToProcess} of ${totalProjectImages} images..."
-if (maxImages > 0 && maxImages < totalProjectImages) {
-    println "Note: Limited to first ${maxImages} images as requested"
+
+// Filter images if specific image name is provided
+def imagesToProcessList = project.getImageList()
+if (specificImageName != null) {
+    imagesToProcessList = project.getImageList().findAll { entry ->
+        def imageName = GeneralTools.stripExtension(entry.readImageData().getServer().getMetadata().getName())
+        return imageName.contains(specificImageName) || imageName.equals(specificImageName)
+    }
+    
+    if (imagesToProcessList.isEmpty()) {
+        println "ERROR: No image found matching '${specificImageName}' in the project"
+        println "Available images:"
+        project.getImageList().each { entry ->
+            def imageName = GeneralTools.stripExtension(entry.readImageData().getServer().getMetadata().getName())
+            println "  - ${imageName}"
+        }
+        return
+    }
+    
+    println "Found ${imagesToProcessList.size()} image(s) matching '${specificImageName}'"
+    imagesToProcessList.each { entry ->
+        def imageName = GeneralTools.stripExtension(entry.readImageData().getServer().getMetadata().getName())
+        println "  - ${imageName}"
+    }
+}
+
+def imagesToProcess = imagesToProcessList.size()
+if (specificImageName == null) {
+    imagesToProcess = (maxImages > 0 && maxImages < totalProjectImages) ? maxImages : totalProjectImages
+    println "Processing ${imagesToProcess} of ${totalProjectImages} images..."
+    if (maxImages > 0 && maxImages < totalProjectImages) {
+        println "Note: Limited to first ${maxImages} images as requested"
+    }
+} else {
+    println "Processing specific image(s): ${imagesToProcess} found"
 }
 
 def exportedCount = 0
@@ -119,9 +157,9 @@ summaryWriter.writeLine("=" * 60)
 def totalCellsDetected = 0
 def totalTridentAnnotations = 0
 
-project.getImageList().eachWithIndex { entry, index ->
-    // Check if we've reached the maximum number of images to process
-    if (maxImages > 0 && index >= maxImages) {
+imagesToProcessList.eachWithIndex { entry, index ->
+    // Check if we've reached the maximum number of images to process (only if not processing specific image)
+    if (specificImageName == null && maxImages > 0 && index >= maxImages) {
         println "Reached maximum number of images to process (${maxImages}), stopping..."
         return false  // This will exit the eachWithIndex closure
     }
@@ -174,6 +212,15 @@ project.getImageList().eachWithIndex { entry, index ->
         
         println "  Found ${tridentAnnotations.size()} TRIDENT annotations"
         println "  Found ${totalDetections} cell detections (${nucleusDetections.size()} nucleus, ${otherDetections.size()} other)"
+        
+        // Debug information for troubleshooting
+        if (totalDetections == 0) {
+            println "  WARNING: No cell detections found. This could mean:"
+            println "    - Cell segmentation has not been run on this image"
+            println "    - Cell segmentation failed for this image"
+            println "    - Detection objects were cleared or deleted"
+            println "  The QC thumbnail will still be generated showing only TRIDENT annotations."
+        }
         
         // Calculate downsample to achieve target width
         def downsample = server.getWidth() / THUMBNAIL_WIDTH
