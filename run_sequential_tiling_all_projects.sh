@@ -1,9 +1,7 @@
 #!/bin/bash
 
-# Sequential Tile Extraction for All Projects
-# This script runs tile extraction on multiple QuPath projects sequentially
-# with project-organized output directories
-# Created: $(date)
+# Sequential Tile Extraction for All Projects - Ultra Simple Version
+# Uses symbolic links to redirect output - no temporary scripts needed
 
 set -e  # Exit on any error
 
@@ -41,17 +39,11 @@ print_status "Log file: $LOG_FILE"
 
 # Base directory and script path
 BASE_DIR="/u/trinhvq/Documents/maxencepelloux/STUDY1"
-SCRIPT_PATH="./run_pipeline_02_batch_tiling.sh"
-GROOVY_SCRIPT="./02_he_wsubfolder_jpg_cell_tile_224x224_shell_compatible.groovy"
+BATCH_SCRIPT="./run_pipeline_02_batch_tiling.sh"
 
-# Check if scripts exist
-if [[ ! -f "$SCRIPT_PATH" ]]; then
-    print_error "Tiling script not found: $SCRIPT_PATH"
-    exit 1
-fi
-
-if [[ ! -f "$GROOVY_SCRIPT" ]]; then
-    print_error "Groovy tiling script not found: $GROOVY_SCRIPT"
+# Check if script exists
+if [[ ! -f "$BATCH_SCRIPT" ]]; then
+    print_error "Batch tiling script not found: $BATCH_SCRIPT"
     exit 1
 fi
 
@@ -65,8 +57,7 @@ PROJECT_DISPLAY_NAMES["QuPathNoCancer100"]="NoCancer100"
 PROJECT_DISPLAY_NAMES["QuPathNoCancer200"]="NoCancer200"
 
 print_status "Projects to process (in order): ${PROJECT_DIRS[*]}"
-print_status "Processing mode: Sequential (one after another)"
-print_status "Output organization: Per-project subdirectories"
+print_status "Using symbolic link redirection for project-specific output"
 
 # Initialize counters
 TOTAL_PROJECTS=${#PROJECT_DIRS[@]}
@@ -77,27 +68,56 @@ START_TIME=$(date +%s)
 print_status "Starting processing of $TOTAL_PROJECTS projects..."
 echo "======================================================================="
 
-# Function to create project-specific Groovy script (safe minimal changes)
-create_project_groovy_script() {
+# Function to setup output redirection for project
+setup_output_redirection() {
     local project_display_name="$1"
-    local temp_script="temp_tiling_${project_display_name}.groovy"
     
-    # Use the original working script and modify ONLY the OUTPUT_DIR line
-    cp "$GROOVY_SCRIPT" "$temp_script"
+    # Create project-specific directory
+    mkdir -p "output/tiles_${project_display_name}"
     
-    # Replace ONLY the OUTPUT_DIR line - nothing else
-    sed -i "s|^OUTPUT_DIR = \"output/tiles\"|OUTPUT_DIR = \"output/tiles/${project_display_name}\"|g" "$temp_script"
+    # Remove existing tiles directory if it exists
+    if [[ -e "output/tiles" ]]; then
+        rm -rf "output/tiles"
+    fi
     
-    echo "$temp_script"
+    # Create symbolic link to redirect output
+    ln -s "tiles_${project_display_name}" "output/tiles"
+    
+    print_status "Output redirected to: output/tiles_${project_display_name}"
 }
 
-# Function to cleanup temporary scripts
-cleanup_temp_scripts() {
-    rm -f temp_tiling_*.groovy
+# Function to cleanup redirection
+cleanup_redirection() {
+    if [[ -L "output/tiles" ]]; then
+        rm "output/tiles"
+    fi
 }
 
-# Set trap to cleanup on exit
-trap cleanup_temp_scripts EXIT
+# Function to finalize project output
+finalize_project_output() {
+    local project_display_name="$1"
+    
+    # Remove the symbolic link
+    cleanup_redirection
+    
+    # Rename to final directory name
+    if [[ -d "output/tiles_${project_display_name}" ]]; then
+        mv "output/tiles_${project_display_name}" "output/tiles_final_${project_display_name}"
+    fi
+}
+
+# Function to handle interruption
+handle_interruption() {
+    echo ""
+    print_warning "Process interrupted by user (Ctrl+C)"
+    cleanup_redirection
+    print_warning "Log saved to: $LOG_FILE"
+    print_status "Partial results may be available in output/"
+    exit 130
+}
+
+# Set trap to handle interruption
+trap handle_interruption INT
 
 # Process each project sequentially
 PROJECT_NUMBER=0
@@ -109,7 +129,6 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
     echo ""
     print_status "Processing project $PROJECT_NUMBER/$TOTAL_PROJECTS: $PROJECT_DISPLAY_NAME"
     print_status "Project path: $PROJECT_PATH"
-    print_status "Output directory: output/tiles/$PROJECT_DISPLAY_NAME"
     
     # Check if project exists
     if [[ ! -f "$PROJECT_PATH" ]]; then
@@ -118,27 +137,18 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
         continue
     fi
     
-    # Create project-specific output directory
-    PROJECT_OUTPUT_DIR="output/tiles/$PROJECT_DISPLAY_NAME"
-    mkdir -p "$PROJECT_OUTPUT_DIR"
-    print_status "Created output directory: $PROJECT_OUTPUT_DIR"
-    
-    # Create temporary project-specific Groovy script
-    TEMP_GROOVY_SCRIPT=$(create_project_groovy_script "$PROJECT_DISPLAY_NAME")
-    print_status "Created temporary script: $TEMP_GROOVY_SCRIPT"
+    # Setup output redirection for this project
+    setup_output_redirection "$PROJECT_DISPLAY_NAME"
     
     # Record start time for this project
     PROJECT_START_TIME=$(date +%s)
     
-    # Run tile extraction with custom script and real-time feedback
+    # Run tile extraction using batch script with -p option
     print_status "Starting tile extraction for $PROJECT_DISPLAY_NAME..."
-    print_status "Real-time progress will be displayed below:"
+    print_status "Command: $BATCH_SCRIPT -p $PROJECT_PATH"
     echo ""
     
-    # Use QuPath directly with the temporary script (allow real-time output)
-    QUPATH_PATH="${QUPATH_PATH:-/u/trinhvq/Documents/maxencepelloux/qupath_cpu_build_0.6.0/qupath/build/install/QuPath/bin/QuPath}"
-    
-    if "$QUPATH_PATH" script --project="$PROJECT_PATH" "$TEMP_GROOVY_SCRIPT" 2>&1; then
+    if "$BATCH_SCRIPT" -p "$PROJECT_PATH"; then
         # Calculate processing time
         PROJECT_END_TIME=$(date +%s)
         PROJECT_DURATION=$((PROJECT_END_TIME - PROJECT_START_TIME))
@@ -147,19 +157,20 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
         print_success "Successfully completed $PROJECT_DISPLAY_NAME in ${PROJECT_DURATION}s"
         COMPLETED_PROJECTS=$((COMPLETED_PROJECTS + 1))
         
+        # Finalize project output
+        finalize_project_output "$PROJECT_DISPLAY_NAME"
+        
         # Show some stats about extracted tiles
-        if [[ -d "$PROJECT_OUTPUT_DIR" ]]; then
-            TILE_COUNT=$(find "$PROJECT_OUTPUT_DIR" -name "*.jpg" | wc -l)
+        if [[ -d "output/tiles_final_$PROJECT_DISPLAY_NAME" ]]; then
+            TILE_COUNT=$(find "output/tiles_final_$PROJECT_DISPLAY_NAME" -name "*.jpg" 2>/dev/null | wc -l)
             print_success "Final count: $TILE_COUNT tiles extracted for $PROJECT_DISPLAY_NAME"
         fi
     else
         print_error "Failed to process $PROJECT_DISPLAY_NAME"
         FAILED_PROJECTS=$((FAILED_PROJECTS + 1))
+        cleanup_redirection
         print_warning "Continuing with next project..."
     fi
-    
-    # Cleanup temporary script for this project
-    rm -f "$TEMP_GROOVY_SCRIPT"
     
     # Show progress
     REMAINING_PROJECTS=$((TOTAL_PROJECTS - PROJECT_NUMBER))
@@ -168,6 +179,19 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
     fi
     
     echo "----------------------------------------------------------------------"
+done
+
+# Final cleanup
+cleanup_redirection
+
+# Organize final output directories
+print_status "Organizing final output structure..."
+mkdir -p "output/tiles"
+for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
+    PROJECT_DISPLAY_NAME="${PROJECT_DISPLAY_NAMES[$PROJECT_DIR]}"
+    if [[ -d "output/tiles_final_$PROJECT_DISPLAY_NAME" ]]; then
+        mv "output/tiles_final_$PROJECT_DISPLAY_NAME" "output/tiles/$PROJECT_DISPLAY_NAME"
+    fi
 done
 
 # Calculate total processing time
