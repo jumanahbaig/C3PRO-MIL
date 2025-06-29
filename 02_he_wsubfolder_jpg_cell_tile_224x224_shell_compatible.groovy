@@ -187,13 +187,13 @@ def runPatchExtraction() {
         
         // Report enhanced progress with timing
         def currentTime = System.currentTimeMillis()
-        if (processedCells % Math.max(100, (int)(totalCells/10)) == 0 || processedCells == totalCells) {
+        if (processedCells % Math.max(100, (int)(totalCells.intValue()/10)) == 0 || processedCells == totalCells) {
             def progress = (processedCells / totalCells * 100).round(1)
             def elapsedSeconds = (currentTime - startTime) / 1000.0
-            def cellsPerSecond = processedCells / Math.max(elapsedSeconds, 0.1)
+            def cellsPerSecond = processedCells / Math.max(elapsedSeconds as double, 0.1 as double)
             def tilesExtracted = counter
             def estimatedTotal = elapsedSeconds * totalCells / processedCells
-            def remainingSeconds = Math.max(estimatedTotal - elapsedSeconds, 0)
+            def remainingSeconds = Math.max(estimatedTotal - elapsedSeconds, 0.0 as double)
             
             print "Progress: ${progress}% | ${processedCells}/${totalCells} cells | ${tilesExtracted} tiles | ${cellsPerSecond.round(1)} cells/s | ETA: ${(remainingSeconds/60).round(1)}min"
         }
@@ -204,8 +204,8 @@ def runPatchExtraction() {
     
     // Final summary with timing
     def totalTime = (System.currentTimeMillis() - startTime) / 1000.0
-    def avgTimePerCell = totalTime / Math.max(processedCells, 1)
-    def successRate = (counter / Math.max(totalCells, 1) * 100).round(1)
+    def avgTimePerCell = totalTime / Math.max(processedCells as int, 1 as int)
+    def successRate = (counter / Math.max(totalCells.intValue(), 1 as int) * 100).round(1)
     
     print "=" * 60
     if (counter > 0) {
