@@ -77,23 +77,16 @@ START_TIME=$(date +%s)
 print_status "Starting processing of $TOTAL_PROJECTS projects..."
 echo "======================================================================="
 
-# Function to create project-specific Groovy script (simplified and safe)
+# Function to create project-specific Groovy script (safe minimal changes)
 create_project_groovy_script() {
     local project_display_name="$1"
     local temp_script="temp_tiling_${project_display_name}.groovy"
     
-    # Use the original working script and just modify the OUTPUT_DIR
+    # Use the original working script and modify ONLY the OUTPUT_DIR line
     cp "$GROOVY_SCRIPT" "$temp_script"
     
-    # Replace the OUTPUT_DIR to be project-specific
-    sed -i "s|OUTPUT_DIR = \"output/tiles\"|OUTPUT_DIR = \"output/tiles/${project_display_name}\"|g" "$temp_script"
-    
-    # Add some basic progress feedback to the original script
-    sed -i '/print "Progress:/a\
-            // Add project and image info\
-            if (processedCells == 1) {\
-                println "▶ Processing: " + imageName + " (" + processedCells + "/" + totalCells + " cells)"\
-            }' "$temp_script"
+    # Replace ONLY the OUTPUT_DIR line - nothing else
+    sed -i "s|^OUTPUT_DIR = \"output/tiles\"|OUTPUT_DIR = \"output/tiles/${project_display_name}\"|g" "$temp_script"
     
     echo "$temp_script"
 }
