@@ -131,7 +131,7 @@ for PROJECT_DIR in "${!PROJECTS[@]}"; do
     print_status "Starting tile extraction for $PROJECT_DISPLAY_NAME..."
     
     # Use QuPath directly with the temporary script
-    QUPATH_PATH="${QUPATH_PATH:-/u/trinhvq/Documents/maxencepelloux/qupath_cpu_build_0.6.0/QuPath/bin/QuPath}"
+    QUPATH_PATH="${QUPATH_PATH:-/u/trinhvq/Documents/maxencepelloux/qupath_cpu_build_0.6.0/qupath/build/install/QuPath/bin/QuPath}"
     
     if "$QUPATH_PATH" script --project="$PROJECT_PATH" "$TEMP_GROOVY_SCRIPT"; then
         # Calculate processing time
@@ -160,10 +160,6 @@ for PROJECT_DIR in "${!PROJECTS[@]}"; do
     if [[ $REMAINING_PROJECTS -gt 0 ]]; then
         print_status "Progress: $PROJECT_NUMBER/$TOTAL_PROJECTS completed, $REMAINING_PROJECTS remaining"
     fi
-    
-    # Brief pause between projects
-    print_status "Waiting 5 seconds before next project..."
-    sleep 5
     
     echo "----------------------------------------------------------------------"
 done
