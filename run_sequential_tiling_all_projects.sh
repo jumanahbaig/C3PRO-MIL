@@ -77,214 +77,23 @@ START_TIME=$(date +%s)
 print_status "Starting processing of $TOTAL_PROJECTS projects..."
 echo "======================================================================="
 
-# Function to create project-specific Groovy script with real-time feedback
+# Function to create project-specific Groovy script (simplified and safe)
 create_project_groovy_script() {
     local project_display_name="$1"
     local temp_script="temp_tiling_${project_display_name}.groovy"
     
-    # Create enhanced script with real-time feedback
-    cat > "$temp_script" << 'EOF'
-/*
- * Enhanced Tile Extraction Script with Real-time Feedback
- * Auto-generated for project-specific output organization
- */
-
-import qupath.lib.images.servers.ImageServer
-import qupath.lib.images.writers.ImageWriterTools
-import qupath.lib.regions.RegionRequest
-import qupath.lib.common.GeneralTools
-import qupath.lib.objects.PathAnnotationObject
-import qupath.lib.objects.PathObject
-import qupath.lib.objects.PathDetectionObject
-import qupath.lib.images.ImageData
-import qupath.lib.projects.Project
-import qupath.lib.images.servers.ImageServerProvider
-
-// Configuration parameters for patch extraction
-PATCH_SIZE = 224        // Size of the patches in pixels
-MAGNIFICATION = 20.0    // Target magnification for the patches
-OUTPUT_DIR = "output/tiles/PROJECT_NAME_PLACEHOLDER"  // Will be replaced
-
-/**
- * Main execution function for patch extraction with real-time feedback
- */
-def runPatchExtraction() {
-    def project = getProject()
-    if (project == null) {
-        println "ERROR: No project is open"
-        return
-    }
+    # Use the original working script and just modify the OUTPUT_DIR
+    cp "$GROOVY_SCRIPT" "$temp_script"
     
-    def imageList = project.getImageList()
-    def totalImages = imageList.size()
+    # Replace the OUTPUT_DIR to be project-specific
+    sed -i "s|OUTPUT_DIR = \"output/tiles\"|OUTPUT_DIR = \"output/tiles/${project_display_name}\"|g" "$temp_script"
     
-    println "=" * 80
-    println "STARTING TILE EXTRACTION FOR PROJECT"
-    println "Total images to process: ${totalImages}"
-    println "Output directory: ${OUTPUT_DIR}"
-    println "=" * 80
-    
-    def processedImages = 0
-    def totalTilesExtracted = 0
-    def projectStartTime = System.currentTimeMillis()
-    
-    imageList.eachWithIndex { entry, imageIndex ->
-        def imageNumber = imageIndex + 1
-        
-        println ""
-        println "▶ Processing image ${imageNumber}/${totalImages}"
-        
-        try {
-            def imageData = entry.readImageData()
-            def server = imageData.getServer()
-            def imageName = GeneralTools.stripExtension(server.getMetadata().getName())
-            
-            println "  Image: ${imageName}"
-            
-            // Setup output directory for this image
-            def imageOutputDir = new File(OUTPUT_DIR, imageName)
-            if (!imageOutputDir.exists()) {
-                imageOutputDir.mkdirs()
-            }
-            
-            // Get image dimensions
-            def imageWidth = server.getWidth()
-            def imageHeight = server.getHeight()
-            
-            // Calculate downsample factor
-            def baseMagnification = server.getMetadata().getMagnification()
-            if (baseMagnification == null || Double.isNaN(baseMagnification) || baseMagnification <= 0) {
-                baseMagnification = MAGNIFICATION
-            }
-            def downsample = baseMagnification / MAGNIFICATION
-            if (Double.isNaN(downsample) || downsample <= 0) {
-                downsample = 1.0
-            }
-            
-            // Define patch size
-            def patchSize = (int)(PATCH_SIZE * downsample)
-            def halfPatchSize = (int)(PATCH_SIZE / 2 * downsample)
-            
-            // Get all detections
-            def hierarchy = imageData.getHierarchy()
-            def detections = hierarchy.getDetectionObjects()
-            def totalCells = detections.size()
-            
-            if (totalCells == 0) {
-                println "  ⚠ No cell detections found - skipping"
-                return
-            }
-            
-            println "  Found ${totalCells} cell detections"
-            
-            // Create cells output directory
-            def cellsOutputDir = new File(imageOutputDir, "all_cells")
-            if (!cellsOutputDir.exists()) {
-                cellsOutputDir.mkdirs()
-            }
-            
-            // Process each detection with progress feedback
-            def imageStartTime = System.currentTimeMillis()
-            def processedCells = 0
-            def tilesExtracted = 0
-            def lastProgressUpdate = 0
-            
-            detections.eachWithIndex { detection, cellIndex ->
-                processedCells++
-                def centroidX = (int)detection.getROI().getCentroidX()
-                def centroidY = (int)detection.getROI().getCentroidY()
-                
-                // Calculate patch coordinates
-                def x = centroidX - halfPatchSize
-                def y = centroidY - halfPatchSize
-                
-                // Check boundaries and save patch
-                if (x >= 0 && y >= 0 && x + patchSize <= imageWidth && y + patchSize <= imageHeight) {
-                    def region = RegionRequest.createInstance(
-                        server.getPath(),
-                        downsample,
-                        x,
-                        y,
-                        patchSize,
-                        patchSize
-                    )
-                    
-                    def outputFile = new File(
-                        cellsOutputDir,
-                        String.format("cell_%d_%d_%06d.jpg", centroidX, centroidY, tilesExtracted)
-                    )
-                    
-                    ImageWriterTools.writeImageRegion(server, region, outputFile.getAbsolutePath())
-                    tilesExtracted++
-                }
-                
-                // Progress feedback every 10% or every 1000 cells
-                def progressInterval = Math.max(100, (int)(totalCells/10))
-                if (processedCells % progressInterval == 0 || processedCells == totalCells) {
-                    def progress = (processedCells / totalCells * 100).round(1)
-                    def currentTime = System.currentTimeMillis()
-                    def elapsedSeconds = (currentTime - imageStartTime) / 1000.0
-                    def cellsPerSecond = processedCells / Math.max(elapsedSeconds, 0.1)
-                    
-                    print "    Progress: ${progress}% (${processedCells}/${totalCells} cells) | "
-                    print "${tilesExtracted} tiles | ${cellsPerSecond.round(1)} cells/s"
-                    
-                    if (processedCells < totalCells) {
-                        def estimatedTotal = elapsedSeconds * totalCells / processedCells
-                        def remainingSeconds = Math.max(estimatedTotal - elapsedSeconds, 0)
-                        print " | ETA: ${(remainingSeconds/60).round(1)}min"
-                    }
-                    println ""
-                }
-            }
-            
-            def imageTime = (System.currentTimeMillis() - imageStartTime) / 1000.0
-            println "  ✓ Completed ${imageName}: ${tilesExtracted} tiles in ${imageTime.round(1)}s"
-            
-            totalTilesExtracted += tilesExtracted
-            processedImages++
-            
-            // Save changes
-            entry.saveImageData(imageData)
-            
-        } catch (Exception e) {
-            println "  ✗ Error processing image ${imageNumber}: ${e.getMessage()}"
-            e.printStackTrace()
-        }
-        
-        // Overall progress
-        def overallProgress = (imageNumber / totalImages * 100).round(1)
-        def projectElapsed = (System.currentTimeMillis() - projectStartTime) / 1000.0
-        println "  📊 Overall progress: ${overallProgress}% (${imageNumber}/${totalImages} images)"
-        
-        if (imageNumber < totalImages) {
-            def avgTimePerImage = projectElapsed / imageNumber
-            def remainingImages = totalImages - imageNumber
-            def estimatedRemaining = (avgTimePerImage * remainingImages) / 60.0
-            println "  ⏱ Estimated time remaining: ${estimatedRemaining.round(1)} minutes"
-        }
-    }
-    
-    def totalTime = (System.currentTimeMillis() - projectStartTime) / 1000.0
-    
-    println ""
-    println "=" * 80
-    println "TILE EXTRACTION COMPLETED"
-    println "=" * 80
-    println "Images processed: ${processedImages}/${totalImages}"
-    println "Total tiles extracted: ${totalTilesExtracted}"
-    println "Total processing time: ${(totalTime/60).round(1)} minutes"
-    println "Average tiles per image: ${processedImages > 0 ? (totalTilesExtracted/processedImages).round(0) : 0}"
-    println "Output directory: ${OUTPUT_DIR}"
-    println "=" * 80
-}
-
-// Execute the main function
-runPatchExtraction()
-EOF
-
-    # Replace the placeholder with actual project name
-    sed -i "s|PROJECT_NAME_PLACEHOLDER|${project_display_name}|g" "$temp_script"
+    # Add some basic progress feedback to the original script
+    sed -i '/print "Progress:/a\
+            // Add project and image info\
+            if (processedCells == 1) {\
+                println "▶ Processing: " + imageName + " (" + processedCells + "/" + totalCells + " cells)"\
+            }' "$temp_script"
     
     echo "$temp_script"
 }
