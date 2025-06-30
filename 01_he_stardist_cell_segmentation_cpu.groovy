@@ -14,26 +14,31 @@
  */
 
 // =============================================================================
-// EXECUTION GUARD - Only run once per project (not once per image)
+// EXECUTION GUARD - Run once per project using completion marker
 // =============================================================================
-// Check if we're running in a per-image context and only proceed for the first image
-def currentImage = getCurrentImageData()
-if (currentImage != null) {
-    def currentImageName = currentImage.getServer().getMetadata().getName()
-    def project = getProject()
-    if (project != null) {
-        def allImages = project.getImageList()
-        if (allImages.size() > 0) {
-            def firstImageName = allImages[0].readImageData().getServer().getMetadata().getName()
-            if (currentImageName != firstImageName) {
-                println "StarDist Cell Segmentation: Skipping ${currentImageName} - only running once per project on first image"
-                return
-            }
-        }
-    }
+def project = getProject()
+if (project == null) {
+    println "ERROR: No project is open"
+    return
 }
 
-println "StarDist Cell Segmentation: Running on first image - will process entire project"
+// Check completion marker early - more reliable than image comparison
+def projectDir = new File(project.getPath().toString()).getParentFile()
+def completionMarkerFile = new File(projectDir, ".stardist_completed")
+if (completionMarkerFile.exists()) {
+    println "Cell segmentation already completed for this project. Skipping..."
+    println "Delete ${completionMarkerFile.getAbsolutePath()} to re-run cell segmentation."
+    return
+}
+
+// Create a lock file to prevent multiple simultaneous runs
+def lockFile = new File(projectDir, ".stardist_running")
+if (lockFile.exists()) {
+    println "Cell segmentation is already running for this project. Skipping this instance..."
+    return
+}
+
+println "StarDist Cell Segmentation: Starting project-wide processing"
 
 // Import required classes for QuPath 0.6
 import qupath.lib.gui.dialogs.Dialogs
@@ -58,12 +63,6 @@ if (!modelFile.exists()) {
 println "Model file validated successfully"
 
 // Get project and validate
-def project = getProject()
-if (project == null) {
-    println "ERROR: No project is open"
-    return
-}
-
 def imageList = project.getImageList()
 if (imageList.isEmpty()) {
     println "ERROR: No images found in project"
@@ -71,22 +70,6 @@ if (imageList.isEmpty()) {
 }
 
 println "Project contains ${imageList.size()} images"
-
-// Check if cell segmentation has already been completed
-def projectDir = new File(project.getPath().toString()).getParentFile()
-def completionMarkerFile = new File(projectDir, ".stardist_completed")
-if (completionMarkerFile.exists()) {
-    println "Cell segmentation already completed for this project. Skipping..."
-    println "Delete ${completionMarkerFile.getAbsolutePath()} to re-run cell segmentation."
-    return
-}
-
-// Create a lock file to prevent multiple simultaneous runs
-def lockFile = new File(projectDir, ".stardist_running")
-if (lockFile.exists()) {
-    println "Cell segmentation is already running for this project. Skipping this instance..."
-    return
-}
 
 // Create lock file
 try {
