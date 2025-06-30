@@ -292,9 +292,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## 📞 Support
 
 For questions and support:
-- **Issues**: [GitHub Issues](https://github.com/your-repo/THESIS_PANK_DEV/issues)
-- **Documentation**: [Wiki](https://github.com/your-repo/THESIS_PANK_DEV/wiki)
-- **Email**: your.email@domain.com
+- **Email**: mpelloux1@chu-grenoble.fr
 
 ---
 
