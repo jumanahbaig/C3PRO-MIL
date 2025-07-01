@@ -78,33 +78,7 @@ show_progress() {
 # Core Functions
 # =============================================================================
 
-# Discover slides from tiles directory (optimized for large directories)
-discover_slides() {
-    local tiles_dir="$1"
-    
-    if [ ! -d "$tiles_dir" ]; then
-        error_log "Tiles directory not found: $tiles_dir"
-        return 1
-    fi
-    
-    # Find all slide directories - only check directory existence, no file counting
-    local slides=()
-    for slide_dir in "$tiles_dir"/*; do
-        if [ -d "$slide_dir" ]; then
-            local slide_name=$(basename "$slide_dir")
-            # Only check if all_cells directory exists (fast check)
-            local tiles_path="$slide_dir/all_cells"
-            if [ -d "$tiles_path" ]; then
-                # Quick check: does directory have ANY jpg files? (stop at first match)
-                if find "$tiles_path" -maxdepth 1 -name "*.jpg" -print -quit 2>/dev/null | head -1 | grep -q .; then
-                    slides+=("$slide_name")
-                fi
-            fi
-        fi
-    done
-    
-    printf '%s\n' "${slides[@]}"
-}
+# No more discovery function - process slides directly on-the-fly
 
 # Check if slide already processed
 is_slide_processed() {
@@ -262,41 +236,9 @@ trap "rm -rf $TEMP_DIR" EXIT
 OUTPUT_DIR="output/features/$CLEAN_PROJECT_NAME"
 mkdir -p "$OUTPUT_DIR"
 
-# Discover slides
-echo -e "\033[1;36m🔍 Discovering slides...\033[0m"
-echo -e "\033[1;90m   (Quick scan for directories with tiles - optimized for large folders)\033[0m"
-mapfile -t all_slides < <(discover_slides "$FINAL_TILES_DIR")
-
-if [ ${#all_slides[@]} -eq 0 ]; then
-    error_log "No slides with tiles found in $FINAL_TILES_DIR"
-    exit 1
-fi
-
-log "Found ${#all_slides[@]} slides with tiles"
-
-# Filter slides that need processing
-slides_to_process=()
-slides_already_done=()
-
-for slide in "${all_slides[@]}"; do
-    if is_slide_processed "$slide" "$OUTPUT_DIR" "$FORCE"; then
-        slides_already_done+=("$slide")
-    else
-        slides_to_process+=("$slide")
-    fi
-done
-
+# Process slides directly - no discovery phase
+echo -e "\033[1;36m🚀 Processing slides directly (no pre-scanning)...\033[0m"
 echo
-echo -e "\033[1;37m📊 Processing Summary:\033[0m"
-echo -e "  Total slides found: \033[1;32m${#all_slides[@]}\033[0m"
-echo -e "  Already processed: \033[1;33m${#slides_already_done[@]}\033[0m"
-echo -e "  To process: \033[1;36m${#slides_to_process[@]}\033[0m"
-echo
-
-if [ ${#slides_to_process[@]} -eq 0 ]; then
-    success_log "All slides already processed! Nothing to do."
-    exit 0
-fi
 
 # Select Python script
 if [ "$OPTIMIZED" = true ]; then
@@ -311,26 +253,57 @@ echo
 echo -e "\033[1;32m🚀 Starting feature extraction...\033[0m"
 echo
 
-# Process slides
+# Process slides directly
 successful_slides=0
 failed_slides=0
+skipped_slides=0
+current_slide=0
+total_slides_found=0
 
-for i in "${!slides_to_process[@]}"; do
-    slide="${slides_to_process[$i]}"
-    current_slide=$((i + 1))
+# Count total slides first (quick directory count only)
+for slide_dir in "$FINAL_TILES_DIR"/*; do
+    if [ -d "$slide_dir" ] && [ -d "$slide_dir/all_cells" ]; then
+        ((total_slides_found++))
+    fi
+done
+
+echo -e "\033[1;37m📊 Found $total_slides_found slide directories to check\033[0m"
+echo
+
+# Process each slide directory directly
+for slide_dir in "$FINAL_TILES_DIR"/*; do
+    if [ ! -d "$slide_dir" ]; then
+        continue
+    fi
     
-         echo -e "\033[1;34m┌─ Slide ${current_slide}/${#slides_to_process[@]}: \033[1;37m$slide\033[0m"
-     
-     # Create tiles list with timing for large directories
-     echo -e "\033[1;34m├─ \033[1;90m⏳ Scanning tiles directory...\033[0m"
-     local start_time=$(date +%s.%N)
-     slide_info=$(create_tiles_list "$FINAL_TILES_DIR" "$slide" "$TEMP_DIR")
-     local end_time=$(date +%s.%N)
-     local scan_time=$(echo "$end_time - $start_time" | bc -l 2>/dev/null || echo "0")
-     
-     IFS=':' read -r tiles_list tile_count <<< "$slide_info"
-     
-     echo -e "\033[1;34m├─ \033[1;36mTiles found: $tile_count\033[0m \033[1;90m(scanned in ${scan_time}s)\033[0m"
+    slide=$(basename "$slide_dir")
+    ((current_slide++))
+    
+    # Check if all_cells directory exists
+    if [ ! -d "$slide_dir/all_cells" ]; then
+        echo -e "\033[1;90m⏭️  Skipping $slide (no all_cells directory)\033[0m"
+        continue
+    fi
+    
+    # Check if already processed (unless forced)
+    if is_slide_processed "$slide" "$OUTPUT_DIR" "$FORCE"; then
+        echo -e "\033[1;33m⏭️  Skipping $slide (already processed)\033[0m"
+        ((skipped_slides++))
+        continue
+    fi
+    
+    echo -e "\033[1;34m┌─ Slide ${current_slide}/$total_slides_found: \033[1;37m$slide\033[0m"
+    
+    # Create tiles list with timing for large directories
+    echo -e "\033[1;34m├─ \033[1;90m⏳ Scanning tiles directory...\033[0m"
+    local start_time=$(date +%s.%N)
+    slide_info=$(create_tiles_list "$FINAL_TILES_DIR" "$slide" "$TEMP_DIR")
+    local end_time=$(date +%s.%N)
+    local scan_time=$(echo "$end_time - $start_time" | bc -l 2>/dev/null || echo "0")
+    
+    IFS=':' read -r tiles_list tile_count <<< "$slide_info"
+    
+    echo -e "\033[1;34m├─ \033[1;36mTiles found: $tile_count\033[0m \033[1;90m(scanned in ${scan_time}s)\033[0m"
     
     if [ "$tile_count" -eq 0 ]; then
         echo -e "\033[1;34m└─ \033[1;31m❌ No tiles found - skipping\033[0m"
@@ -378,23 +351,28 @@ echo -e "\033[1;36m         PROCESSING COMPLETED!          \033[0m"
 echo -e "\033[1;36m===============================================\033[0m"
 
 echo -e "\033[1;37mProject:\033[0m $CLEAN_PROJECT_NAME"
-echo -e "\033[1;37mTotal slides:\033[0m ${#all_slides[@]}"
-echo -e "\033[1;37mAlready processed:\033[0m ${#slides_already_done[@]}"
+echo -e "\033[1;37mTotal slide directories found:\033[0m $total_slides_found"
+echo -e "\033[1;37mAlready processed (skipped):\033[0m $skipped_slides"
 echo -e "\033[1;37mProcessed now:\033[0m $successful_slides"
 echo -e "\033[1;37mFailed:\033[0m $failed_slides"
 
-if [ ${#slides_to_process[@]} -gt 0 ]; then
-    success_rate=$(( (successful_slides * 100) / ${#slides_to_process[@]} ))
+total_attempted=$((successful_slides + failed_slides))
+if [ $total_attempted -gt 0 ]; then
+    success_rate=$(( (successful_slides * 100) / total_attempted ))
     echo -e "\033[1;37mSuccess rate:\033[0m $success_rate%"
 fi
 
 echo -e "\033[1;37mOutput directory:\033[0m $OUTPUT_DIR"
 echo
 
-if [ "$successful_slides" -eq "${#slides_to_process[@]}" ] && [ "$failed_slides" -eq 0 ]; then
-    echo -e "\033[1;32m🎉 ALL SLIDES PROCESSED SUCCESSFULLY! 🎉\033[0m"
-else
+if [ "$total_attempted" -eq 0 ]; then
+    echo -e "\033[1;33m📝 NO SLIDES NEEDED PROCESSING (all already done)\033[0m"
+elif [ "$failed_slides" -eq 0 ] && [ "$successful_slides" -gt 0 ]; then
+    echo -e "\033[1;32m🎉 ALL ATTEMPTED SLIDES PROCESSED SUCCESSFULLY! 🎉\033[0m"
+elif [ "$successful_slides" -gt 0 ]; then
     echo -e "\033[1;33m⚠️  PROCESSING COMPLETED WITH SOME ISSUES ⚠️\033[0m"
+else
+    echo -e "\033[1;31m❌ NO SLIDES PROCESSED SUCCESSFULLY\033[0m"
 fi
 
 echo
