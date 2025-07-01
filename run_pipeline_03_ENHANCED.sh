@@ -296,10 +296,10 @@ for slide_dir in "$FINAL_TILES_DIR"/*; do
     
     # Create tiles list with timing for large directories
     echo -e "\033[1;34m├─ \033[1;90m⏳ Scanning tiles directory...\033[0m"
-    local start_time=$(date +%s.%N)
+    start_time=$(date +%s.%N)
     slide_info=$(create_tiles_list "$FINAL_TILES_DIR" "$slide" "$TEMP_DIR")
-    local end_time=$(date +%s.%N)
-    local scan_time=$(echo "$end_time - $start_time" | bc -l 2>/dev/null || echo "0")
+    end_time=$(date +%s.%N)
+    scan_time=$(echo "$end_time - $start_time" | bc -l 2>/dev/null || echo "0")
     
     IFS=':' read -r tiles_list tile_count <<< "$slide_info"
     
