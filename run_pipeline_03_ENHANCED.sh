@@ -41,6 +41,10 @@ show_help() {
     echo "  ✓ Minimum tile threshold enforcement"
     echo "  ✓ Cross-contamination prevention"
     echo "  ✓ Validation-only mode for safety checks"
+    echo "  ✓ Per-project tile organization support"
+    echo ""
+    echo "Expected tile structure:"
+    echo "  output/tiles/[PROJECT_NAME]/[SLIDE_NAME]/all_cells/*.jpg"
     exit 1
 }
 
@@ -189,7 +193,7 @@ validate_slide_tiles() {
     local matched_dirs=0
     local validation_threshold=$((min_tiles + 50))  # Stop counting after min + buffer
     
-    validation_log "  Validating tiles for slide: $slide_name"
+    validation_log "  Validating tiles for slide: $slide_name in $tiles_dir"
     
     # CRITICAL: Use EXACT matching only - directory name must exactly equal slide name
     for tile_dir in "$tiles_dir"/*; do
@@ -271,15 +275,16 @@ run_comprehensive_validation() {
     
     success_log "Project validation passed - found ${#slides[@]} slides"
     
-    # 2. Validate tiles directory
-    validation_log "Step 2: Validating tiles directory..."
+    # 2. Validate project-specific tiles directory
+    validation_log "Step 2: Validating project-specific tiles directory..."
     if [ ! -d "$tiles_dir" ]; then
-        fail_log "Tiles directory not found: $tiles_dir"
+        fail_log "Project tiles directory not found: $tiles_dir"
+        warn_log "Expected structure: output/tiles/$(basename "$project_path")/[slide_name]/all_cells/"
         return 1
     fi
     
     local total_tile_dirs=$(find "$tiles_dir" -maxdepth 1 -type d | wc -l)
-    validation_log "Found $total_tile_dirs total directories in tiles folder"
+    validation_log "Found $total_tile_dirs slide directories in project tiles folder"
     
     # 3. Check existing feature files
     validation_log "Step 3: Checking for existing feature files..."
@@ -291,7 +296,7 @@ run_comprehensive_validation() {
     declare -A slide_feature_status
     
     for slide in "${slides[@]}"; do
-        local feature_file="$output_dir/${slide}_features.csv"
+        local feature_file="$output_dir/${slide}.csv"
         
         if [ -f "$feature_file" ]; then
             if [ -s "$feature_file" ] && head -1 "$feature_file" 2>/dev/null | grep -q ","; then
@@ -421,7 +426,7 @@ check_slide_processed() {
     local project_name="$2"
     local output_path="$3"
     
-    local feature_file="$output_path/${project_name}/${slide_name}_features.csv"
+    local feature_file="$output_path/${project_name}/${slide_name}.csv"
     
     if [ -f "$feature_file" ]; then
         # Additional check: verify file is not empty and has valid content
@@ -558,6 +563,8 @@ echo
 project_name=$(basename "$PROJECT_PATH")
 log "Processing project: $project_name"
 log "Minimum tiles required per slide: $MIN_TILES"
+log "Expected tile structure: output/tiles/$project_name/[slide_name]/all_cells/*.jpg"
+log "Output structure: output/features/$project_name/[slide_name].csv"
 
 if [ "$VALIDATE_ONLY" = true ]; then
     log "VALIDATION-ONLY MODE: Will not process features"
@@ -567,7 +574,8 @@ fi
 TEMP_DIR=$(mktemp -d)
 trap "rm -rf $TEMP_DIR" EXIT
 
-TILES_DIR="output/tiles"
+# Update tiles directory to include project name for per-project organization
+TILES_DIR="output/tiles/$project_name"
 
 # Run comprehensive validation
 if [ "$VALIDATE_ONLY" = true ]; then
@@ -660,7 +668,7 @@ for slide in "${slides_to_process[@]}"; do
     fi
     
     # Process the slide
-    output_file="$PROJECT_OUTPUT_DIR/${slide}_features.csv"
+    output_file="$PROJECT_OUTPUT_DIR/${slide}.csv"
     
     # Select script
     if [ "$OPTIMIZED" = true ]; then
