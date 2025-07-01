@@ -27,12 +27,13 @@ show_help() {
     echo "  -h, --help               Show this help message"
     echo
     echo "Examples:"
-    echo "  $0 -n Cancer100 -t your_hf_token"
-    echo "  $0 -d output/tiles/Cancer100 -t your_hf_token --batch 64"
+    echo "  $0 -n Cancer100 -t your_hf_token                    # finds output/tiles_Cancer100/"
+    echo "  $0 -n tiles_Cancer100 -t your_hf_token              # finds output/tiles_Cancer100/"
+    echo "  $0 -d output/tiles_Cancer100 -t your_hf_token --batch 64"
     echo
     echo "Expected structure:"
-    echo "  output/tiles/[PROJECT_NAME]/[slide_name]/all_cells/*.jpg"
-    echo "  → output/features/[PROJECT_NAME]/[slide_name].csv"
+    echo "  output/tiles_Cancer100/[slide_name]/all_cells/*.jpg"
+    echo "  → output/features/Cancer100/[slide_name].csv"
     exit 1
 }
 
@@ -207,10 +208,25 @@ if [ -n "$TILES_DIR" ]; then
     PROJECT_NAME=$(basename "$TILES_DIR")
     FINAL_TILES_DIR="$TILES_DIR"
 elif [ -n "$PROJECT_NAME" ]; then
-    # Project name provided
-    FINAL_TILES_DIR="output/tiles/$PROJECT_NAME"
-    if [ ! -d "$FINAL_TILES_DIR" ]; then
-        error_log "Project tiles directory not found: $FINAL_TILES_DIR"
+    # Project name provided - check multiple possible locations
+    FINAL_TILES_DIR=""
+    
+    # Check if it's already a full directory name (like tiles_Cancer100)
+    if [ -d "output/$PROJECT_NAME" ]; then
+        FINAL_TILES_DIR="output/$PROJECT_NAME"
+    # Check old structure format (output/tiles/PROJECT_NAME)
+    elif [ -d "output/tiles/$PROJECT_NAME" ]; then
+        FINAL_TILES_DIR="output/tiles/$PROJECT_NAME"
+    # Check with tiles_ prefix
+    elif [ -d "output/tiles_$PROJECT_NAME" ]; then
+        FINAL_TILES_DIR="output/tiles_$PROJECT_NAME"
+    fi
+    
+    if [ -z "$FINAL_TILES_DIR" ]; then
+        error_log "Project tiles directory not found. Tried:"
+        error_log "  - output/$PROJECT_NAME"
+        error_log "  - output/tiles/$PROJECT_NAME" 
+        error_log "  - output/tiles_$PROJECT_NAME"
         exit 1
     fi
 else
@@ -228,16 +244,22 @@ echo -e "\033[1;35m    Simplified Feature Extraction Pipeline    \033[0m"
 echo -e "\033[1;35m===============================================\033[0m"
 echo
 
-log "Project: $PROJECT_NAME"
+# Extract clean project name for output directory
+CLEAN_PROJECT_NAME="$PROJECT_NAME"
+if [[ "$PROJECT_NAME" == tiles_* ]]; then
+    CLEAN_PROJECT_NAME="${PROJECT_NAME#tiles_}"
+fi
+
+log "Project: $CLEAN_PROJECT_NAME (tiles: $(basename "$FINAL_TILES_DIR"))"
 log "Tiles directory: $FINAL_TILES_DIR"
-log "Output directory: output/features/$PROJECT_NAME"
+log "Output directory: output/features/$CLEAN_PROJECT_NAME"
 echo
 
 # Setup
 TEMP_DIR=$(mktemp -d)
 trap "rm -rf $TEMP_DIR" EXIT
 
-OUTPUT_DIR="output/features/$PROJECT_NAME"
+OUTPUT_DIR="output/features/$CLEAN_PROJECT_NAME"
 mkdir -p "$OUTPUT_DIR"
 
 # Discover slides
@@ -355,7 +377,7 @@ echo -e "\033[1;36m===============================================\033[0m"
 echo -e "\033[1;36m         PROCESSING COMPLETED!          \033[0m"
 echo -e "\033[1;36m===============================================\033[0m"
 
-echo -e "\033[1;37mProject:\033[0m $PROJECT_NAME"
+echo -e "\033[1;37mProject:\033[0m $CLEAN_PROJECT_NAME"
 echo -e "\033[1;37mTotal slides:\033[0m ${#all_slides[@]}"
 echo -e "\033[1;37mAlready processed:\033[0m ${#slides_already_done[@]}"
 echo -e "\033[1;37mProcessed now:\033[0m $successful_slides"
