@@ -243,9 +243,9 @@ done
 
 # Validate arguments
 mode_count=0
-[ "$PROCESS_ALL" = true ] && ((mode_count++))
-[ "$TEST_ONLY" = true ] && ((mode_count++))
-[ -n "$PROJECT_PATH" ] && ((mode_count++))
+[ "$PROCESS_ALL" = true ] && ((mode_count++)) || true
+[ "$TEST_ONLY" = true ] && ((mode_count++)) || true
+[ -n "$PROJECT_PATH" ] && ((mode_count++)) || true
 
 if [ "$mode_count" -ne 1 ]; then
     error_log "Please specify exactly one processing mode: -a, -s, or -p"
