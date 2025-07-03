@@ -32,7 +32,7 @@ def format_size(size_bytes):
         size_bytes /= 1024.0
     return f"{size_bytes:.1f} PB"
 
-def estimate_conversion_benefit(input_file):
+def estimate_conversion_benefit(input_file, fast_mode=True):
     """Estimate space savings and requirements"""
     print("📊 Analyzing input file...")
     
@@ -40,8 +40,49 @@ def estimate_conversion_benefit(input_file):
     file_size = Path(input_file).stat().st_size
     print(f"   📁 Current file size: {format_size(file_size)}")
     
-    # Load just to check data types
-    print("   🔍 Checking data types...")
+    if fast_mode:
+        print("   ⚡ Fast mode: Using metadata-only analysis...")
+        try:
+            # Open without loading arrays - much faster
+            with np.load(input_file, allow_pickle=True) as data:
+                # Get keys without loading data
+                keys = list(data.keys())
+                print(f"   📋 Available keys: {keys}")
+                
+                if 'features' in keys:
+                    # Get array info without loading
+                    features_info = data['features']
+                    features_shape = features_info.shape
+                    features_dtype = features_info.dtype
+                    
+                    print(f"   📊 Features shape: {features_shape}")
+                    print(f"   📊 Current dtype: {features_dtype}")
+                    
+                    # Calculate theoretical sizes
+                    if features_dtype == np.float64:
+                        current_size = features_shape[0] * features_shape[1] * 8  # 8 bytes per float64
+                        float32_size = features_shape[0] * features_shape[1] * 4  # 4 bytes per float32
+                        
+                        print(f"   📊 Features memory: {format_size(current_size)}")
+                        print(f"   ✅ Conversion will save ~{format_size(current_size - float32_size)}")
+                        print(f"   📁 New file size estimate: {format_size(file_size // 2)}")
+                        print(f"   💾 Memory needed for conversion: ~{format_size(current_size + float32_size)}")
+                        
+                        return True, (current_size - float32_size) / 1e9, float32_size
+                    else:
+                        print(f"   ℹ️  Already {features_dtype} - no conversion needed")
+                        return False, 0, 0
+                else:
+                    print("   ❌ No 'features' key found in NPZ file")
+                    return False, 0, 0
+                    
+        except Exception as e:
+            print(f"   ⚠️  Fast mode failed ({e}), falling back to full analysis...")
+            # Fall back to original method
+            pass
+    
+    # Original slower method as fallback
+    print("   🔍 Checking data types (loading data)...")
     data = np.load(input_file, allow_pickle=True)
     
     features = data['features']
@@ -64,7 +105,7 @@ def estimate_conversion_benefit(input_file):
         print(f"   ℹ️  Already {features.dtype} - no conversion needed")
         return False, 0, 0
 
-def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
+def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10, skip_analysis=False):
     """Convert .npz file from float64 to float32 with chunking for large files"""
     
     print("="*70)
@@ -73,11 +114,17 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
     
     start_time = time.time()
     
-    # Check if conversion is beneficial
-    needs_conversion, savings_gb, new_size = estimate_conversion_benefit(input_file)
-    if not needs_conversion:
-        print("❌ No conversion needed - file already in optimal format")
-        return False
+    if not skip_analysis:
+        # Check if conversion is beneficial
+        needs_conversion, savings_gb, new_size = estimate_conversion_benefit(input_file)
+        if not needs_conversion:
+            print("❌ No conversion needed - file already in optimal format")
+            return False
+    else:
+        print("⚡ Skipping initial analysis - proceeding with conversion...")
+        # Assume file needs conversion
+        needs_conversion = True
+        new_size = Path(input_file).stat().st_size // 2  # Rough estimate
     
     # Time estimation based on file size
     file_size_gb = Path(input_file).stat().st_size / 1e9
@@ -93,26 +140,33 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
         estimated_time = "35-60 minutes"
     
     print(f"   📊 Estimated total time: {estimated_time}")
-    print(f"   📊 Breakdown:")
-    print(f"      • Loading: ~{file_size_gb/30:.1f} minutes")
-    print(f"      • Converting: ~{file_size_gb/50:.1f} minutes") 
-    print(f"      • Saving: ~{file_size_gb/25:.1f} minutes")
-    print(f"   💡 Tip: Keep your machine free for best performance")
     
-    # Memory check
-    available_memory = get_available_memory_gb()
-    required_memory = new_size / 1e9 * 2  # Need space for both old and new
-    
-    print(f"\n💾 Memory requirements:")
-    print(f"   📊 Available memory: {available_memory:.1f} GB")
-    print(f"   📊 Required memory: {required_memory:.1f} GB")
-    
-    if required_memory > available_memory * 0.8:  # Leave 20% buffer
-        print(f"   ⚠️  Large file - will use chunked conversion")
-        use_chunking = True
+    if not skip_analysis:
+        print(f"   📊 Breakdown:")
+        print(f"      • Loading: ~{file_size_gb/30:.1f} minutes")
+        print(f"      • Converting: ~{file_size_gb/50:.1f} minutes") 
+        print(f"      • Saving: ~{file_size_gb/25:.1f} minutes")
+        print(f"   💡 Tip: Keep your machine free for best performance")
+        
+        # Memory check
+        available_memory = get_available_memory_gb()
+        required_memory = new_size / 1e9 * 2  # Need space for both old and new
+        
+        print(f"\n💾 Memory requirements:")
+        print(f"   📊 Available memory: {available_memory:.1f} GB")
+        print(f"   📊 Required memory: {required_memory:.1f} GB")
+        
+        if required_memory > available_memory * 0.8:  # Leave 20% buffer
+            print(f"   ⚠️  Large file - will use chunked conversion")
+            use_chunking = True
+        else:
+            print(f"   ✅ Sufficient memory - direct conversion")
+            use_chunking = False
     else:
-        print(f"   ✅ Sufficient memory - direct conversion")
-        use_chunking = False
+        # For large files, default to chunking when skipping analysis
+        print(f"   📊 File size: {file_size_gb:.1f} GB")
+        use_chunking = file_size_gb > 50  # Use chunking for files > 50GB
+        print(f"   🔄 Conversion mode: {'Chunked' if use_chunking else 'Direct'}")
     
     print(f"\n🔄 Starting conversion...")
     print(f"   📁 Input: {input_file}")
@@ -374,6 +428,10 @@ def main():
                        help='Chunk size in GB for large files (default: 10)')
     parser.add_argument('--dry-run', action='store_true', 
                        help='Only analyze file without conversion')
+    parser.add_argument('--skip-analysis', action='store_true',
+                       help='Skip initial analysis - fastest start (assumes float64 input)')
+    parser.add_argument('--slow-analysis', action='store_true',
+                       help='Use slower but more accurate analysis (loads data)')
     parser.add_argument('--verbose', '-v', action='store_true',
                        help='Extra verbose output with detailed progress')
     
@@ -392,10 +450,19 @@ def main():
     print(f"Input file: {args.input}")
     print(f"Output file: {args.output}")
     
+    # Analysis mode selection
+    if args.skip_analysis:
+        print("⚡ Analysis mode: SKIPPED (fastest)")
+    elif args.slow_analysis:
+        print("🔍 Analysis mode: SLOW (loads data)")
+    else:
+        print("⚡ Analysis mode: FAST (metadata only)")
+    
     # Dry run mode
     if args.dry_run:
         print("\n🔍 DRY RUN MODE - Analysis only")
-        estimate_conversion_benefit(args.input)
+        fast_mode = not args.slow_analysis
+        estimate_conversion_benefit(args.input, fast_mode)
         return
     
     # Check if output exists
@@ -406,7 +473,12 @@ def main():
             return
     
     # Run conversion
-    success = convert_npz_to_float32(args.input, args.output, args.chunk_size_gb)
+    success = convert_npz_to_float32(
+        args.input, 
+        args.output, 
+        args.chunk_size_gb,
+        skip_analysis=args.skip_analysis
+    )
     
     if success:
         print(f"\n🎉 Ready for Lambda Labs!")
