@@ -179,14 +179,32 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 4a. Full Dataset Analysis
+#### 4a. Local GPU Analysis (Recommended)
 ```bash
 python 05_clustering_analysis_phase1.py \
     --features_dir ./output/features \
     --output_dir ./output/clustering_results
 ```
 
-#### 4b. Cherry-Picked Slides Analysis
+#### 4b. Lambda Labs Cloud GPU (NEW! 🚀)
+For large datasets or if no local GPU available:
+
+```bash
+# 1. Convert features to float32 (optional, saves 50% upload time)
+python convert_npz_to_float32.py --input combined_features.npz --output combined_features_float32.npz
+
+# 2. Upload to Lambda Labs instance
+./upload_to_lambda.sh YOUR_LAMBDA_IP combined_features_float32.npz
+
+# 3. On Lambda Labs instance
+./lambda_setup.sh                    # One-time setup
+source activate_gpu_env.sh           # Activate environment
+python lambda_labs_clustering.py --npz-file combined_features_float32.npz
+```
+
+**See `README_LAMBDA.md` for complete Lambda Labs guide**
+
+#### 4c. Cherry-Picked Slides Analysis
 ```bash
 ./run_cherry_picked_clustering.sh
 # Or manually:
@@ -196,6 +214,28 @@ python 05_clustering_analysis_cherry_picked.py
 **Prerequisites**: 
 - Feature extraction completed
 - GPU recommended for large datasets
+- For Lambda Labs: Account and credits
+
+## 🌩️ Lambda Labs Cloud GPU Files (NEW!)
+
+The following files enable GPU clustering on Lambda Labs cloud instances:
+
+| File | Description |
+|------|-------------|
+| `lambda_labs_clustering.py` | Main GPU clustering script optimized for cloud instances |
+| `lambda_setup.sh` | Automated environment setup (cuML, RAPIDS, dependencies) |
+| `upload_to_lambda.sh` | Automated file upload script with progress tracking |
+| `quick_test.py` | GPU validation and .npz file testing |
+| `convert_npz_to_float32.py` | Convert large .npz files to save 50% upload time |
+| `requirements_lambda.txt` | Python dependencies for Lambda Labs |
+| `GUIDE_LAMBDA_LABS.md` | Complete step-by-step Lambda Labs guide |
+| `README_LAMBDA.md` | Quick reference for Lambda Labs workflow |
+
+### Benefits of Lambda Labs GPU
+- **Cost**: $1-5 total for clustering (vs $1000+ for local GPU)
+- **Speed**: A100 80GB processes 20M+ cells in 30-40 minutes
+- **Scalability**: Handle datasets too large for local memory
+- **Convenience**: No local GPU setup required
 
 ## 🔧 Configuration
 
@@ -223,11 +263,18 @@ output/
 ├── features/                       # UNI2 features
 │   ├── features.csv
 │   └── [slide_name]_features.csv
-├── clustering_results/             # Analysis results
+├── clustering_results/             # Local analysis results
 │   ├── umap_3d_clusters.png
 │   ├── elbow_analysis.png
 │   ├── final_results.csv
 │   └── analysis_summary.json
+├── lambda_clustering_results/      # Lambda Labs results
+│   ├── clustering_results.csv     # Complete results with metadata
+│   ├── umap_embedding.csv         # 3D UMAP coordinates
+│   ├── cluster_centers.csv        # Cluster centroids
+│   ├── clustering_metadata.json   # Performance metrics
+│   ├── umap_3d_clusters.png      # 3D visualization
+│   └── cluster_distribution.png   # Cluster size analysis
 └── qc_thumbnails/                  # Quality control images
     ├── [slide_name]_qc_thumbnail.jpg
     └── qc_summary.txt

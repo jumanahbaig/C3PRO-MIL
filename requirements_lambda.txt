@@ -1,0 +1,23 @@
+# Lambda Labs GPU Requirements
+# For clustering analysis with cuML and GPU acceleration
+
+# Core scientific computing
+numpy>=1.21.0
+pandas>=1.5.0
+scikit-learn>=1.1.0
+
+# Visualization
+matplotlib>=3.5.0
+seaborn>=0.11.0
+
+# GPU acceleration (install via conda after basic setup)
+# conda install -c rapidsai cuml cupy
+
+# System utilities
+psutil>=5.8.0
+tqdm>=4.64.0
+
+# Note: cuML and cupy should be installed via conda:
+# conda install -c rapidsai -c nvidia cuml cupy
+# or
+# conda install -c rapidsai cuml=22.12 python=3.9 cudatoolkit=11.5 
