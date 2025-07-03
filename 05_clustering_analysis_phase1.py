@@ -12,6 +12,8 @@ This script:
 4. Applies K-means clustering with k=40 (GPU cuML)
 5. Generates comprehensive visualizations
 
+NEW: --combine-only option to stop after feature combination
+
 Copyright (c) 2024 Maxence PELLOUX
 """
 
@@ -42,6 +44,8 @@ import json
 from datetime import datetime
 import psutil
 import os
+import argparse
+import re
 
 warnings.filterwarnings("ignore")
 
@@ -50,14 +54,20 @@ FIXED_K = 40  # Optimal k determined from previous analysis
 UMAP_SAMPLE_SIZE = 2000000  # 2M cells for UMAP (good balance speed/quality)
 
 # =============================================================================
-# GPU VALIDATION - MANDATORY FOR EXECUTION
+# GPU VALIDATION - MANDATORY FOR EXECUTION (can be skipped for combine-only)
 # =============================================================================
 
-def validate_gpu_setup():
+def validate_gpu_setup(skip_for_combine_only=False):
     """
     Strict GPU validation - EXIT if requirements not met
     Returns True only if ALL GPU requirements are satisfied
+    Can be skipped for combine-only mode
     """
+    if skip_for_combine_only:
+        print("🔄 SKIPPING GPU validation for --combine-only mode")
+        print("   (GPU validation will run before clustering if needed)")
+        return True
+        
     print("="*70)
     print("🔍 MANDATORY GPU VALIDATION - PANK THESIS CLUSTERING")
     print("="*70)
@@ -161,8 +171,86 @@ def validate_gpu_setup():
         print("🚀 Proceeding with GPU-accelerated clustering...")
         return True
 
-# Test GPU setup immediately on import
-GPU_CUML_AVAILABLE = validate_gpu_setup()
+# =============================================================================
+# METADATA EXTRACTION UTILITIES
+# =============================================================================
+
+def extract_diagnostic_from_name(slide_name):
+    """
+    Extract diagnostic information from slide name or path
+    Examples:
+    - Cancer100 -> cancer
+    - NoCancer100 -> no_cancer 
+    - tiles_Cancer100 -> cancer
+    - QuPath_MP_PDAC100 -> cancer (assuming PDAC is cancer)
+    """
+    slide_name_lower = slide_name.lower()
+    
+    # Remove common prefixes
+    if slide_name_lower.startswith('tiles_'):
+        slide_name_lower = slide_name_lower[6:]
+    
+    # Check for cancer indicators
+    if 'cancer' in slide_name_lower and 'nocancer' not in slide_name_lower:
+        return 'cancer'
+    elif 'nocancer' in slide_name_lower:
+        return 'no_cancer'
+    elif 'pdac' in slide_name_lower:  # Pancreatic Ductal Adenocarcinoma
+        return 'cancer'
+    elif 'normal' in slide_name_lower or 'benign' in slide_name_lower:
+        return 'no_cancer'
+    elif 'malignant' in slide_name_lower or 'tumor' in slide_name_lower:
+        return 'cancer'
+    else:
+        # Try to extract from numeric patterns like Cancer100, NoCancer100
+        if 'cancer' in slide_name_lower:
+            return 'cancer'
+        else:
+            return 'unknown'
+
+def extract_coordinates_from_filename(filename):
+    """
+    Extract centroid coordinates from tile filename
+    Format: cell_{centroidX}_{centroidY}_{counter}.jpg
+    Example: cell_10000_22120_025127.jpg -> X=10000, Y=22120, counter=25127
+    """
+    # Get just the filename without path
+    basename = os.path.basename(filename)
+    
+    # Extract coordinates using regex
+    # Pattern: cell_{X}_{Y}_{counter}.jpg
+    pattern = r'cell_(\d+)_(\d+)_(\d+)\.jpg'
+    match = re.match(pattern, basename)
+    
+    if match:
+        centroid_x = int(match.group(1))
+        centroid_y = int(match.group(2))
+        counter = int(match.group(3))
+        
+        return {
+            'centroid_x': centroid_x,
+            'centroid_y': centroid_y,
+            'counter': counter
+        }
+    else:
+        # Fallback: try to extract any numbers from filename
+        numbers = re.findall(r'\d+', basename)
+        if len(numbers) >= 3:
+            return {
+                'centroid_x': int(numbers[-3]) if len(numbers) >= 3 else -1,
+                'centroid_y': int(numbers[-2]) if len(numbers) >= 2 else -1,
+                'counter': int(numbers[-1]) if len(numbers) >= 1 else -1
+            }
+        else:
+            return {
+                'centroid_x': -1,
+                'centroid_y': -1,
+                'counter': -1
+            }
+
+# =============================================================================
+# MAIN EXECUTION FUNCTIONS
+# =============================================================================
 
 def get_memory_usage():
     """Get current memory usage in GB"""
@@ -343,6 +431,51 @@ class GPUClusteringAnalysis:
         np.savez_compressed(combined_path, 
                            features=self.combined_features,
                            sample_info=self.sample_info.to_dict('records'))
+        
+        # Also save as CSV for easy inspection/use
+        combined_csv_path = self.output_dir / "combined_features_with_metadata.csv"
+        print(f"Saving combined CSV to {combined_csv_path}")
+        
+        # Create comprehensive CSV with metadata
+        combined_df = pd.DataFrame(self.combined_features)
+        combined_df.columns = [f"feature_{i}" for i in range(self.combined_features.shape[1])]
+        
+        # Add basic metadata columns
+        for col in ['slide_name', 'tile_filename', 'slide_index', 'cell_index']:
+            combined_df.insert(0, col, self.sample_info[col])
+        
+        # Extract enhanced metadata
+        print("Extracting enhanced metadata...")
+        
+        # Extract diagnostic information from slide names or paths
+        diagnostics = []
+        centroid_x_coords = []
+        centroid_y_coords = []
+        tile_counters = []
+        
+        for i, filename in enumerate(self.sample_info['tile_filename']):
+            # Extract diagnostic from slide name or path
+            slide_name = self.sample_info.iloc[i]['slide_name']
+            diagnostic = extract_diagnostic_from_name(slide_name)
+            diagnostics.append(diagnostic)
+            
+            # Extract coordinates from tile filename
+            # Format: cell_{centroidX}_{centroidY}_{counter}.jpg
+            coords = extract_coordinates_from_filename(filename)
+            centroid_x_coords.append(coords['centroid_x'])
+            centroid_y_coords.append(coords['centroid_y'])
+            tile_counters.append(coords['counter'])
+        
+        # Add enhanced metadata columns
+        combined_df.insert(1, 'diagnostic', diagnostics)
+        combined_df.insert(5, 'centroid_x', centroid_x_coords)
+        combined_df.insert(6, 'centroid_y', centroid_y_coords)
+        combined_df.insert(7, 'tile_counter', tile_counters)
+        
+        # Save with efficient compression
+        combined_df.to_csv(combined_csv_path, index=False)
+        print(f"✅ Combined CSV saved: {len(combined_df):,} rows, {len(combined_df.columns)} columns")
+        print(f"   Enhanced metadata: diagnostic, centroid coordinates, tile counter")
         
         print("Feature loading completed!\n")
         return self.combined_features, self.sample_info
@@ -655,23 +788,375 @@ class GPUClusteringAnalysis:
         with open(self.output_dir / 'analysis_summary.json', 'w') as f:
             json.dump(summary, f, indent=2)
 
-def main():
-    """Main execution function"""
-    # Configuration
-    features_dir = "/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features/QuPath_MP_PDAC100"
-    output_dir = "output/clustering_results_phase1"
+def parse_arguments():
+    """Parse command line arguments"""
+    parser = argparse.ArgumentParser(
+        description="Phase 1 Clustering Analysis - GPU MANDATORY (k=40 Fixed)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  python 05_clustering_analysis_phase1.py                    # Full pipeline
+  python 05_clustering_analysis_phase1.py --combine-only     # Only combine features
+  python 05_clustering_analysis_phase1.py --features-dir /path/to/features/
+  python 05_clustering_analysis_phase1.py --process-all-subdirs --combine-only  # Combine all subdirs into single CSV
+        """
+    )
     
-    # Fixed k value (no elbow method needed)
-    fixed_k = FIXED_K
+    parser.add_argument(
+        "--features-dir", 
+        type=str,
+        default="/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV/output/features",
+        help="Directory containing feature CSV files or subdirectories with features (default: %(default)s)"
+    )
+    
+    parser.add_argument(
+        "--output-dir",
+        type=str, 
+        default="output/clustering_results_phase1",
+        help="Output directory for results (default: %(default)s)"
+    )
+    
+    parser.add_argument(
+        "--combine-only",
+        action="store_true",
+        help="Only combine feature files into single CSV, skip clustering analysis"
+    )
+    
+    parser.add_argument(
+        "--process-all-subdirs",
+        action="store_true",
+        help="Process all subdirectories in features directory and combine into single CSV (e.g., Cancer100, Cancer200, etc.)"
+    )
+    
+    parser.add_argument(
+        "--fixed-k",
+        type=int,
+        default=FIXED_K,
+        help=f"Fixed number of clusters for K-means (default: {FIXED_K})"
+    )
+    
+    return parser.parse_args()
+
+def process_all_subdirectories(args):
+    """Process all subdirectories in the features directory and combine into single CSV"""
+    
+    # Use the features directory directly
+    base_features_dir = Path(args.features_dir)
+    
+    print("="*70)
+    print("PANK THESIS - PROCESS ALL SUBDIRECTORIES MODE")
+    print("="*70)
+    print(f"Base features directory: {base_features_dir}")
+    print(f"Mode: {'COMBINE ONLY' if args.combine_only else 'FULL PIPELINE'}")
+    print("Output: SINGLE COMBINED CSV FROM ALL SUBDIRECTORIES")
+    print("="*70)
+    
+    # Find all subdirectories containing feature files
+    subdirs = []
+    for item in base_features_dir.iterdir():
+        if item.is_dir():
+            # Check if this directory contains feature files
+            feature_files = list(item.glob("*_features.csv"))
+            if feature_files:
+                subdirs.append(item)
+    
+    if not subdirs:
+        print(f"❌ No feature subdirectories found in {base_features_dir}")
+        return
+    
+    print(f"Found {len(subdirs)} feature subdirectories:")
+    total_feature_files = 0
+    for subdir in subdirs:
+        feature_count = len(list(subdir.glob("*_features.csv")))
+        total_feature_files += feature_count
+        print(f"  • {subdir.name} ({feature_count} feature files)")
+    
+    print(f"\nTotal feature files across all subdirectories: {total_feature_files}")
+    print("\n" + "="*70)
+    
+    # Create combined analysis class
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    print("🔄 COMBINING ALL FEATURES FROM ALL SUBDIRECTORIES...")
+    print("This will create ONE large CSV with all features combined")
+    print("-" * 50)
+    
+    # Combined data storage
+    all_combined_features = []
+    all_combined_info = []
+    total_cells_all = 0
+    
+    start_time = time.time()
+    
+    # Process each subdirectory and accumulate data
+    for i, subdir in enumerate(subdirs, 1):
+        print(f"\n📂 Loading subdirectory {i}/{len(subdirs)}: {subdir.name}")
+        
+        try:
+            # Get feature files for this subdirectory
+            feature_files = list(subdir.glob("*_features.csv"))
+            
+            if not feature_files:
+                print(f"   ⚠️  No feature files in {subdir.name}")
+                continue
+            
+            print(f"   Found {len(feature_files)} feature files")
+            
+            # Process each feature file in this subdirectory
+            subdir_features = []
+            subdir_info = []
+            subdir_cells = 0
+            
+            for j, file_path in enumerate(feature_files, 1):
+                try:
+                    # Read CSV file
+                    df = pd.read_csv(file_path)
+                    slide_name = file_path.stem.replace('_features', '')
+                    
+                    # Separate features from metadata
+                    if 'filename' in df.columns:
+                        feature_cols = [col for col in df.columns if col != 'filename']
+                        features = df[feature_cols].values
+                        filenames = df['filename'].values
+                    else:
+                        features = df.iloc[:, 1:].values
+                        filenames = df.iloc[:, 0].values
+                    
+                    # Create sample info with subdirectory information
+                    sample_info = pd.DataFrame({
+                        'slide_name': slide_name,
+                        'tile_filename': filenames,
+                        'subdirectory': subdir.name,  # Add subdirectory info
+                        'slide_index': len(all_combined_features) + len(subdir_features),
+                        'cell_index': range(len(features))
+                    })
+                    
+                    subdir_features.append(features)
+                    subdir_info.append(sample_info)
+                    subdir_cells += len(features)
+                    
+                    if j % 10 == 0 or j == len(feature_files):
+                        print(f"   Progress: {j}/{len(feature_files)} files processed")
+                    
+                except Exception as e:
+                    print(f"   ❌ Error loading {file_path.name}: {str(e)}")
+                    continue
+            
+            # Combine this subdirectory's data
+            if subdir_features:
+                combined_subdir_features = np.vstack(subdir_features)
+                combined_subdir_info = pd.concat(subdir_info, ignore_index=True)
+                
+                all_combined_features.append(combined_subdir_features)
+                all_combined_info.append(combined_subdir_info)
+                total_cells_all += subdir_cells
+                
+                print(f"   ✅ {subdir.name}: {subdir_cells:,} cells loaded")
+            else:
+                print(f"   ⚠️  No valid features loaded from {subdir.name}")
+                
+        except Exception as e:
+            print(f"   ❌ Error processing {subdir.name}: {str(e)}")
+            continue
+    
+    # Final combination of all data
+    if not all_combined_features:
+        print("❌ No features were successfully loaded from any subdirectory")
+        return False
+    
+    print(f"\n🔄 FINAL COMBINATION OF ALL DATA...")
+    print(f"Total cells from all subdirectories: {total_cells_all:,}")
+    
+    # Combine all features and info
+    final_combined_features = np.vstack(all_combined_features)
+    final_combined_info = pd.concat(all_combined_info, ignore_index=True)
+    
+    # Reset cell indices globally
+    final_combined_info['cell_index'] = range(len(final_combined_info))
+    
+    print(f"Final combined shape: {final_combined_features.shape}")
+    print(f"Memory usage: {get_memory_usage():.1f} GB")
+    
+    # Create comprehensive CSV with enhanced metadata
+    print("\n🔄 CREATING COMPREHENSIVE CSV WITH ENHANCED METADATA...")
+    
+    # Create DataFrame with features
+    combined_df = pd.DataFrame(final_combined_features)
+    combined_df.columns = [f"feature_{i}" for i in range(final_combined_features.shape[1])]
+    
+    # Add basic metadata columns
+    for col in ['slide_name', 'tile_filename', 'subdirectory', 'slide_index', 'cell_index']:
+        combined_df.insert(0, col, final_combined_info[col])
+    
+    # Extract enhanced metadata
+    print("Extracting enhanced metadata...")
+    
+    diagnostics = []
+    centroid_x_coords = []
+    centroid_y_coords = []
+    tile_counters = []
+    
+    for i, filename in enumerate(final_combined_info['tile_filename']):
+        # Extract diagnostic from subdirectory name (more reliable than slide name)
+        subdirectory = final_combined_info.iloc[i]['subdirectory']
+        diagnostic = extract_diagnostic_from_name(subdirectory)
+        diagnostics.append(diagnostic)
+        
+        # Extract coordinates from tile filename
+        coords = extract_coordinates_from_filename(filename)
+        centroid_x_coords.append(coords['centroid_x'])
+        centroid_y_coords.append(coords['centroid_y'])
+        tile_counters.append(coords['counter'])
+    
+    # Add enhanced metadata columns
+    combined_df.insert(1, 'diagnostic', diagnostics)
+    combined_df.insert(6, 'centroid_x', centroid_x_coords)
+    combined_df.insert(7, 'centroid_y', centroid_y_coords)
+    combined_df.insert(8, 'tile_counter', tile_counters)
+    
+    # Save combined files
+    print("\n💾 SAVING COMBINED FILES...")
+    
+    # Save compressed numpy format
+    combined_npz_path = output_dir / "ALL_COMBINED_features.npz"
+    np.savez_compressed(combined_npz_path, 
+                       features=final_combined_features,
+                       sample_info=final_combined_info.to_dict('records'))
+    
+    # Save comprehensive CSV
+    combined_csv_path = output_dir / "ALL_COMBINED_features_with_metadata.csv"
+    combined_df.to_csv(combined_csv_path, index=False)
+    
+    total_time = time.time() - start_time
+    
+    # Final summary
+    print("\n" + "="*70)
+    print("ALL SUBDIRECTORIES COMBINED SUCCESSFULLY!")
+    print("="*70)
+    
+    print("Dataset Summary:")
+    print(f"  • Total subdirectories processed: {len(subdirs)}")
+    print(f"  • Total slides: {final_combined_info['slide_name'].nunique()}")
+    print(f"  • Total cells: {len(final_combined_info):,}")
+    print(f"  • Feature dimensions: {final_combined_features.shape[1]}")
+    print(f"  • Processing time: {format_time(total_time)}")
+    print(f"  • Memory usage: {get_memory_usage():.1f} GB")
+    
+    # Diagnostic breakdown
+    diagnostic_counts = pd.Series(diagnostics).value_counts()
+    print(f"\nDiagnostic breakdown:")
+    for diagnostic, count in diagnostic_counts.items():
+        print(f"  • {diagnostic}: {count:,} cells")
+    
+    print(f"\nGenerated Files:")
+    print(f"  • {combined_npz_path} - Compressed numpy format")
+    print(f"  • {combined_csv_path} - CSV with enhanced metadata")
+    print(f"    Columns: slide_name, diagnostic, tile_filename, subdirectory, slide_index,")
+    print(f"             cell_index, centroid_x, centroid_y, tile_counter, feature_0...feature_N")
+    
+    if args.combine_only:
+        print(f"\n📋 Next steps:")
+        print(f"  1. Inspect the combined CSV file ({combined_csv_path})")
+        print(f"  2. Run clustering on combined data")
+        return True
+    else:
+        # Continue with clustering on combined data
+        print(f"\n🔄 CONTINUING WITH CLUSTERING ON COMBINED DATA...")
+        print(f"This will cluster ALL {total_cells_all:,} cells together")
+        
+        # Create temporary analysis object for clustering
+        temp_analysis = GPUClusteringAnalysis("dummy", str(output_dir), args.fixed_k)
+        temp_analysis.combined_features = final_combined_features
+        temp_analysis.sample_info = final_combined_info
+        temp_analysis.start_time = start_time
+        
+        # Run clustering pipeline
+        validate_gpu_setup(skip_for_combine_only=False)
+        umap_embedding = temp_analysis.perform_umap()
+        cluster_labels = temp_analysis.perform_clustering()
+        temp_analysis.generate_visualizations()
+        
+        total_time = time.time() - start_time
+        print(f"\n✅ FULL PIPELINE COMPLETED ON COMBINED DATA!")
+        print(f"Total processing time: {format_time(total_time)}")
+        
+        return True
+
+def main():
+    """Main execution function with argument parsing"""
+    # Parse arguments
+    args = parse_arguments()
+    
+    # Handle --process-all-subdirs mode
+    if args.process_all_subdirs:
+        return process_all_subdirectories(args)
+    
+    print("="*70)
+    print("PANK THESIS - CLUSTERING ANALYSIS PHASE 1")
+    print("="*70)
+    print(f"Mode: {'COMBINE ONLY' if args.combine_only else 'FULL PIPELINE'}")
+    print(f"Features directory: {args.features_dir}")
+    print(f"Output directory: {args.output_dir}")
+    print(f"Fixed k clusters: {args.fixed_k}")
+    print("="*70)
     
     try:
-        # Initialize analysis (GPU already validated)
-        analysis = GPUClusteringAnalysis(features_dir, output_dir, fixed_k)
+        # Initialize analysis (GPU validation depends on mode)
+        if args.combine_only:
+            print("🔄 COMBINE-ONLY MODE: Skipping GPU validation")
+            print("   Features will be combined into CSV without clustering")
+        else:
+            # Full GPU validation for clustering pipeline
+            validate_gpu_setup(skip_for_combine_only=False)
         
-        # Run GPU-optimized pipeline (3 steps)
+        analysis = GPUClusteringAnalysis(args.features_dir, args.output_dir, args.fixed_k)
+        
+        # Step 1: Always combine features
+        print_header("STEP 1: COMBINING FEATURE FILES")
         features, sample_info = analysis.load_and_combine_features()
+        
+        if args.combine_only:
+            # COMBINE-ONLY MODE: Stop here
+            total_time = time.time() - analysis.start_time
+            print_header("COMBINE-ONLY MODE COMPLETED")
+            
+            print("✅ Feature combination completed successfully!")
+            print()
+            print("Results:")
+            print_summary("Total slides", sample_info['slide_name'].nunique())
+            print_summary("Total cells", f"{len(features):,}")
+            print_summary("Feature dimensions", features.shape[1])
+            print_summary("Processing time", format_time(total_time))
+            print_summary("Memory usage", f"{get_memory_usage():.1f} GB")
+            print_summary("Output directory", args.output_dir)
+            
+            print("\nGenerated Files:")
+            print("  • combined_features.npz - Compressed numpy format")
+            print("  • combined_features_with_metadata.csv - CSV with enhanced metadata")
+            print("    Columns: slide_name, diagnostic, tile_filename, slide_index, cell_index,")
+            print("             centroid_x, centroid_y, tile_counter, feature_0...feature_N")
+            print()
+            print("📋 Next steps:")
+            print("  1. Inspect the combined CSV file")
+            print("  2. Run full pipeline: python 05_clustering_analysis_phase1.py")
+            print("  3. Or run with custom parameters: --features-dir /path/to/features/")
+            
+            return
+        
+        # FULL PIPELINE MODE: Continue with clustering
+        print_header("FULL PIPELINE MODE: CONTINUING WITH CLUSTERING")
+        
+        # Step 2: UMAP
+        print_header("STEP 2: UMAP DIMENSIONALITY REDUCTION")
         umap_embedding = analysis.perform_umap()
+        
+        # Step 3: Clustering  
+        print_header("STEP 3: GPU K-MEANS CLUSTERING")
         cluster_labels = analysis.perform_clustering()
+        
+        # Step 4: Visualizations
+        print_header("STEP 4: GENERATING VISUALIZATIONS")
         analysis.generate_visualizations()
         
         # Final summary
@@ -681,20 +1166,28 @@ def main():
         print("Final Results:")
         print_summary("Total processing time", format_time(total_time))
         print_summary("Acceleration method", "GPU cuML (VALIDATED)")
-        print_summary("Fixed clusters (k)", fixed_k)
+        print_summary("Fixed clusters (k)", args.fixed_k)
         print_summary("Total cells analyzed", f"{len(features):,}")
-        print_summary("Results directory", output_dir)
+        print_summary("Results directory", args.output_dir)
         print_summary("Final memory usage", f"{get_memory_usage():.1f} GB")
         
         print("\nGenerated Files:")
+        print("  • combined_features_with_metadata.csv - Combined features with metadata")
         print("  • umap_3d_clusters.png - 3D cluster visualization")
         print("  • cluster_distribution.png - Cluster size analysis")
         print("  • final_results.csv - Complete cell assignments")
         print("  • analysis_summary.json - Execution summary")
         
     except Exception as e:
-        print(f"ERROR: GPU analysis failed: {e}")
+        print(f"ERROR: Analysis failed: {e}")
         raise
 
 if __name__ == "__main__":
+    # Test GPU setup immediately on import (unless combine-only mode)
+    if "--combine-only" not in sys.argv:
+        GPU_CUML_AVAILABLE = validate_gpu_setup(skip_for_combine_only=False)
+    else:
+        GPU_CUML_AVAILABLE = True  # Skip validation for combine-only
+        print("🔄 Skipping GPU validation for --combine-only mode")
+    
     main() 
