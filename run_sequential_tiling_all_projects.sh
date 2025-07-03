@@ -154,7 +154,7 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
         PROJECT_DURATION=$((PROJECT_END_TIME - PROJECT_START_TIME))
         
         echo ""
-        print_success "Successfully completed $PROJECT_DISPLAY_NAME in ${PROJECT_DURATION}s"
+        print_success "Successfully completed $PROJECT_DISPLAY_NAME ($PROJECT_DIR) in ${PROJECT_DURATION}s"
         COMPLETED_PROJECTS=$((COMPLETED_PROJECTS + 1))
         
         # Finalize project output
@@ -166,7 +166,7 @@ for PROJECT_DIR in "${PROJECT_DIRS[@]}"; do
             print_success "Final count: $TILE_COUNT tiles extracted for $PROJECT_DISPLAY_NAME"
         fi
     else
-        print_error "Failed to process $PROJECT_DISPLAY_NAME"
+        print_error "Failed to process $PROJECT_DISPLAY_NAME ($PROJECT_DIR)"
         FAILED_PROJECTS=$((FAILED_PROJECTS + 1))
         cleanup_redirection
         print_warning "Continuing with next project..."
