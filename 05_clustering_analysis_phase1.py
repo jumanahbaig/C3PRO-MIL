@@ -19,8 +19,16 @@ Copyright (c) 2024 Maxence PELLOUX
 
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
+import sys
+# Imports for visualization - only needed for full pipeline
+try:
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+    VISUALIZATION_AVAILABLE = True
+except ImportError:
+    VISUALIZATION_AVAILABLE = False
+    if "--combine-only" not in sys.argv:
+        print("⚠️  Warning: matplotlib/seaborn not available - visualizations will be skipped")
 from sklearn.cluster import KMeans, MiniBatchKMeans
 from sklearn.metrics import silhouette_score
 # GPU acceleration imports (with CPU fallbacks)
@@ -34,7 +42,6 @@ except ImportError:
     GPU_UMAP_AVAILABLE = False
     print("⚠️  Using CPU UMAP (cuML not available)")
 from pathlib import Path
-import sys
 import logging
 import time
 from tqdm import tqdm
@@ -645,6 +652,12 @@ class GPUClusteringAnalysis:
     def generate_visualizations(self):
         """Generate comprehensive visualizations"""
         print("Generating Visualizations...")
+        
+        if not VISUALIZATION_AVAILABLE:
+            print("⚠️  Skipping visualizations - matplotlib/seaborn not available")
+            print("   Only saving final results CSV...")
+            self._save_final_results()
+            return
         
         if self.umap_embedding is None or self.cluster_labels is None:
             print("ERROR: UMAP embedding or cluster labels not available")
