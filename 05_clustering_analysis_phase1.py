@@ -328,10 +328,14 @@ class GPUClusteringAnalysis:
         """Load all feature CSV files and combine into single matrix"""
         print_step(1, 3, "Loading and Combining Feature Files")
         
+        # Try to find *_features.csv files first, then fall back to *.csv
         feature_files = list(self.features_dir.glob("*_features.csv"))
+        if not feature_files:
+            print("No *_features.csv files found, looking for *.csv files...")
+            feature_files = list(self.features_dir.glob("*.csv"))
         
         if not feature_files:
-            raise ValueError(f"No feature files found in {self.features_dir}")
+            raise ValueError(f"No CSV files found in {self.features_dir}")
         
         print(f"Found {len(feature_files)} feature files")
         
@@ -362,7 +366,10 @@ class GPUClusteringAnalysis:
                         df = pd.read_csv(file_path, engine='python', on_bad_lines='skip')
                         load_method = "Python_skip_bad"
                 
-                slide_name = file_path.stem.replace('_features', '')
+                # Get slide name from filename (handle both _features.csv and .csv files)
+                slide_name = file_path.stem
+                if slide_name.endswith('_features'):
+                    slide_name = slide_name[:-9]  # Remove '_features' suffix
                 
                 # Separate features from metadata
                 if 'filename' in df.columns:
@@ -869,7 +876,8 @@ def process_all_subdirectories(args):
     for item in base_features_dir.iterdir():
         if item.is_dir():
             # Check if this directory contains feature files
-            feature_files = list(item.glob("*_features.csv"))
+            # Look for .csv files (not necessarily *_features.csv in subdirectories)
+            feature_files = list(item.glob("*.csv"))
             if feature_files:
                 subdirs.append(item)
     
@@ -880,11 +888,11 @@ def process_all_subdirectories(args):
     print(f"Found {len(subdirs)} feature subdirectories:")
     total_feature_files = 0
     for subdir in subdirs:
-        feature_count = len(list(subdir.glob("*_features.csv")))
+        feature_count = len(list(subdir.glob("*.csv")))
         total_feature_files += feature_count
-        print(f"  • {subdir.name} ({feature_count} feature files)")
+        print(f"  • {subdir.name} ({feature_count} CSV files)")
     
-    print(f"\nTotal feature files across all subdirectories: {total_feature_files}")
+    print(f"\nTotal CSV files across all subdirectories: {total_feature_files}")
     print("\n" + "="*70)
     
     # Create combined analysis class
@@ -908,13 +916,13 @@ def process_all_subdirectories(args):
         
         try:
             # Get feature files for this subdirectory
-            feature_files = list(subdir.glob("*_features.csv"))
+            feature_files = list(subdir.glob("*.csv"))
             
             if not feature_files:
-                print(f"   ⚠️  No feature files in {subdir.name}")
+                print(f"   ⚠️  No CSV files in {subdir.name}")
                 continue
             
-            print(f"   Found {len(feature_files)} feature files")
+            print(f"   Found {len(feature_files)} CSV files")
             
             # Process each feature file in this subdirectory
             subdir_features = []
@@ -925,7 +933,8 @@ def process_all_subdirectories(args):
                 try:
                     # Read CSV file
                     df = pd.read_csv(file_path)
-                    slide_name = file_path.stem.replace('_features', '')
+                    # Get slide name from filename (without .csv extension)
+                    slide_name = file_path.stem
                     
                     # Separate features from metadata
                     if 'filename' in df.columns:
