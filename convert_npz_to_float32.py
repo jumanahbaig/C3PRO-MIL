@@ -79,6 +79,26 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
         print("❌ No conversion needed - file already in optimal format")
         return False
     
+    # Time estimation based on file size
+    file_size_gb = Path(input_file).stat().st_size / 1e9
+    print(f"\n⏱️  Time estimation for {file_size_gb:.1f} GB file:")
+    
+    if file_size_gb < 10:
+        estimated_time = "5-10 minutes"
+    elif file_size_gb < 50:
+        estimated_time = "10-20 minutes"
+    elif file_size_gb < 150:
+        estimated_time = "20-35 minutes"
+    else:  # Your 275GB case
+        estimated_time = "35-60 minutes"
+    
+    print(f"   📊 Estimated total time: {estimated_time}")
+    print(f"   📊 Breakdown:")
+    print(f"      • Loading: ~{file_size_gb/30:.1f} minutes")
+    print(f"      • Converting: ~{file_size_gb/50:.1f} minutes") 
+    print(f"      • Saving: ~{file_size_gb/25:.1f} minutes")
+    print(f"   💡 Tip: Keep your machine free for best performance")
+    
     # Memory check
     available_memory = get_available_memory_gb()
     required_memory = new_size / 1e9 * 2  # Need space for both old and new
@@ -100,76 +120,178 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
     
     # Load original data
     print("📂 Loading original file...")
+    print(f"   🔄 Opening NPZ file: {Path(input_file).name}")
     load_start = time.time()
-    data = np.load(input_file, allow_pickle=True)
-    load_time = time.time() - load_start
-    print(f"   ✅ Loaded in {load_time:.1f}s")
     
+    try:
+        data = np.load(input_file, allow_pickle=True)
+        load_time = time.time() - load_start
+        print(f"   ✅ NPZ file opened successfully in {load_time:.1f}s")
+    except Exception as e:
+        print(f"   ❌ Failed to open NPZ file: {e}")
+        return False
+    
+    print(f"   📋 Available keys in NPZ: {list(data.keys())}")
+    
+    # Load features
+    print("   🔄 Loading features array...")
+    features_load_start = time.time()
     features = data['features']
+    features_load_time = time.time() - features_load_start
+    print(f"   ✅ Features loaded in {features_load_time:.1f}s")
+    
+    # Load sample info
+    print("   🔄 Loading sample info...")
+    sample_info_start = time.time()
     sample_info = data['sample_info']
+    sample_info_time = time.time() - sample_info_start
+    print(f"   ✅ Sample info loaded in {sample_info_time:.1f}s")
     
     print(f"   📊 Original features: {features.shape}, {features.dtype}")
-    print(f"   📊 Memory usage: {get_memory_usage_gb():.1f} GB")
+    print(f"   📊 Features memory: {format_size(features.nbytes)}")
+    print(f"   📊 Sample info type: {type(sample_info)}")
+    print(f"   📊 Current memory usage: {get_memory_usage_gb():.1f} GB")
+    print(f"   📊 Available memory: {get_available_memory_gb():.1f} GB")
     
     if use_chunking:
         # Chunked conversion for very large files
-        print("🔄 Converting with chunking...")
+        print("🔄 Converting with chunking (large file mode)...")
         chunk_size = int(chunk_size_gb * 1e9 / (features.shape[1] * 4))  # 4 bytes per float32
         n_chunks = (len(features) + chunk_size - 1) // chunk_size
         
-        print(f"   📊 Chunk size: {chunk_size:,} rows")
+        print(f"   📊 Chunk size: {chunk_size:,} rows (~{chunk_size_gb} GB per chunk)")
         print(f"   📊 Number of chunks: {n_chunks}")
+        print(f"   📊 Total rows: {len(features):,}")
+        print(f"   📊 Features per row: {features.shape[1]:,}")
+        print(f"   ⏱️  Estimated time: {n_chunks * 0.5:.1f}-{n_chunks * 1.5:.1f} minutes")
         
         # Process in chunks
         converted_chunks = []
+        chunk_start_time = time.time()
+        
         for i in range(n_chunks):
+            chunk_iter_start = time.time()
             start_idx = i * chunk_size
             end_idx = min((i + 1) * chunk_size, len(features))
+            chunk_rows = end_idx - start_idx
             
-            print(f"   🔄 Processing chunk {i+1}/{n_chunks} ({start_idx:,} to {end_idx:,})")
+            print(f"\n   🔄 Processing chunk {i+1}/{n_chunks}")
+            print(f"      📍 Rows: {start_idx:,} to {end_idx:,} ({chunk_rows:,} rows)")
+            print(f"      💾 Memory before: {get_memory_usage_gb():.1f} GB")
             
-            chunk = features[start_idx:end_idx].astype(np.float32)
+            # Extract chunk
+            extract_start = time.time()
+            chunk_float64 = features[start_idx:end_idx]
+            extract_time = time.time() - extract_start
+            print(f"      ⏱️  Extract time: {extract_time:.1f}s")
+            
+            # Convert chunk
+            convert_start = time.time()
+            chunk = chunk_float64.astype(np.float32)
+            convert_time = time.time() - convert_start
+            print(f"      ⏱️  Convert time: {convert_time:.1f}s")
+            
+            # Free original chunk memory
+            del chunk_float64
+            
             converted_chunks.append(chunk)
             
-            print(f"      💾 Memory: {get_memory_usage_gb():.1f} GB")
+            chunk_iter_time = time.time() - chunk_iter_start
+            memory_now = get_memory_usage_gb()
+            
+            print(f"      💾 Memory after: {memory_now:.1f} GB")
+            print(f"      ⏱️  Chunk total time: {chunk_iter_time:.1f}s")
+            
+            # Progress estimation
+            if i > 0:
+                avg_time_per_chunk = (time.time() - chunk_start_time) / (i + 1)
+                remaining_chunks = n_chunks - (i + 1)
+                eta_minutes = (remaining_chunks * avg_time_per_chunk) / 60
+                print(f"      📊 Progress: {((i+1)/n_chunks)*100:.1f}% | ETA: {eta_minutes:.1f} minutes")
         
         # Combine chunks
-        print("🔄 Combining chunks...")
+        print(f"\n🔄 Combining {n_chunks} chunks into single array...")
+        combine_start = time.time()
+        print(f"   💾 Memory before combine: {get_memory_usage_gb():.1f} GB")
+        
         features_float32 = np.vstack(converted_chunks)
-        del converted_chunks  # Free memory
+        combine_time = time.time() - combine_start
+        
+        print(f"   ✅ Chunks combined in {combine_time:.1f}s")
+        print(f"   💾 Memory after combine: {get_memory_usage_gb():.1f} GB")
+        
+        # Free chunk memory
+        print("   🗑️  Freeing chunk memory...")
+        del converted_chunks
+        print(f"   💾 Memory after cleanup: {get_memory_usage_gb():.1f} GB")
         
     else:
         # Direct conversion
-        print("🔄 Converting features to float32...")
+        print("🔄 Converting features to float32 (direct mode)...")
+        print(f"   📊 Converting {len(features):,} rows × {features.shape[1]:,} features")
+        print(f"   📊 Source dtype: {features.dtype}")
+        print(f"   📊 Target dtype: float32")
+        print(f"   💾 Memory before conversion: {get_memory_usage_gb():.1f} GB")
+        
         convert_start = time.time()
         features_float32 = features.astype(np.float32)
         convert_time = time.time() - convert_start
-        print(f"   ✅ Converted in {convert_time:.1f}s")
+        
+        conversion_speed_gb_per_sec = (features.nbytes / 1e9) / convert_time
+        print(f"   ✅ Converted in {convert_time:.1f}s ({conversion_speed_gb_per_sec:.1f} GB/s)")
+        print(f"   💾 Memory after conversion: {get_memory_usage_gb():.1f} GB")
     
     print(f"   📊 Converted features: {features_float32.shape}, {features_float32.dtype}")
     print(f"   📊 Memory usage: {get_memory_usage_gb():.1f} GB")
     
     # Verify conversion quality
-    print("🔍 Verifying conversion quality...")
-    sample_indices = np.random.choice(len(features), min(10000, len(features)), replace=False)
+    print("\n🔍 Verifying conversion quality...")
+    n_samples_test = min(10000, len(features))
+    print(f"   📊 Testing {n_samples_test:,} random samples")
+    
+    verification_start = time.time()
+    sample_indices = np.random.choice(len(features), n_samples_test, replace=False)
+    print(f"   🎲 Selected random indices from 0 to {len(features)-1:,}")
+    
     original_sample = features[sample_indices]
     converted_sample = features_float32[sample_indices]
     
+    # Calculate precision metrics
     max_diff = np.max(np.abs(original_sample.astype(np.float32) - converted_sample))
+    mean_diff = np.mean(np.abs(original_sample.astype(np.float32) - converted_sample))
     relative_error = max_diff / np.max(np.abs(original_sample))
     
+    # Additional statistics
+    original_range = np.max(original_sample) - np.min(original_sample)
+    converted_range = np.max(converted_sample) - np.min(converted_sample)
+    
+    verification_time = time.time() - verification_start
+    
+    print(f"   ⏱️  Verification time: {verification_time:.1f}s")
     print(f"   📊 Max absolute difference: {max_diff:.2e}")
+    print(f"   📊 Mean absolute difference: {mean_diff:.2e}")
     print(f"   📊 Relative error: {relative_error:.2e}")
+    print(f"   📊 Original range: {np.min(original_sample):.3f} to {np.max(original_sample):.3f}")
+    print(f"   📊 Converted range: {np.min(converted_sample):.3f} to {np.max(converted_sample):.3f}")
+    print(f"   📊 Range preservation: {(converted_range/original_range)*100:.2f}%")
     
     if relative_error < 1e-6:
-        print("   ✅ Conversion quality: Excellent")
+        print("   ✅ Conversion quality: Excellent (< 1e-6)")
     elif relative_error < 1e-4:
-        print("   ✅ Conversion quality: Good (sufficient for clustering)")
+        print("   ✅ Conversion quality: Good - sufficient for clustering (< 1e-4)")
+    elif relative_error < 1e-2:
+        print("   ⚠️  Conversion quality: Acceptable but check results (< 1e-2)")
     else:
-        print("   ⚠️  Conversion quality: Check your data")
+        print("   ❌ Conversion quality: Poor - check your data (>= 1e-2)")
     
     # Save converted file
-    print("💾 Saving converted file...")
+    print("\n💾 Saving converted file...")
+    print(f"   📁 Output file: {Path(output_file).name}")
+    print(f"   📊 Data to save:")
+    print(f"      • Features: {features_float32.shape} ({features_float32.dtype})")
+    print(f"      • Sample info: {type(sample_info)}")
+    print(f"      • Conversion metadata: dict with {6} fields")
+    
     save_start = time.time()
     
     # Create backup of original file info
@@ -182,15 +304,30 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
         'relative_error': float(relative_error)
     }
     
-    np.savez_compressed(
-        output_file,
-        features=features_float32,
-        sample_info=sample_info,
-        conversion_info=conversion_info
-    )
+    print(f"   🔄 Writing compressed NPZ file...")
+    print(f"   💾 Memory before save: {get_memory_usage_gb():.1f} GB")
     
-    save_time = time.time() - save_start
-    print(f"   ✅ Saved in {save_time:.1f}s")
+    try:
+        np.savez_compressed(
+            output_file,
+            features=features_float32,
+            sample_info=sample_info,
+            conversion_info=conversion_info
+        )
+        
+        save_time = time.time() - save_start
+        output_size = Path(output_file).stat().st_size
+        save_speed_mb_per_sec = (output_size / 1e6) / save_time
+        
+        print(f"   ✅ File saved successfully!")
+        print(f"   ⏱️  Save time: {save_time:.1f}s")
+        print(f"   💾 Save speed: {save_speed_mb_per_sec:.1f} MB/s")
+        print(f"   📁 Output size: {format_size(output_size)}")
+        print(f"   💾 Memory after save: {get_memory_usage_gb():.1f} GB")
+        
+    except Exception as e:
+        print(f"   ❌ Save failed: {e}")
+        return False
     
     # Final statistics
     total_time = time.time() - start_time
@@ -211,11 +348,21 @@ def convert_npz_to_float32(input_file, output_file, chunk_size_gb=10):
     print("="*70)
     
     # Benefits for Lambda Labs
-    print("💡 Lambda Labs benefits:")
+    print("\n💡 Lambda Labs benefits:")
     upload_time_savings = savings / (100 * 1024 * 1024)  # Assume 100 MB/s upload
     print(f"   ⚡ Upload time saved: ~{upload_time_savings/60:.1f} minutes")
     print(f"   💰 Storage cost reduced: ~{compression_ratio:.0f}% of original")
     print(f"   🚀 GPU processing: Float32 is optimal for cuML")
+    print(f"   📡 Network efficiency: {compression_ratio:.0f}% bandwidth usage")
+    
+    # Detailed performance summary
+    print(f"\n📈 Performance summary:")
+    total_gb_processed = features.nbytes / 1e9
+    processing_speed = total_gb_processed / total_time * 60  # GB/min
+    print(f"   📊 Data processed: {total_gb_processed:.1f} GB")
+    print(f"   ⚡ Processing speed: {processing_speed:.1f} GB/min")
+    print(f"   💾 Peak memory: {get_memory_usage_gb():.1f} GB")
+    print(f"   🔄 Method: {'Chunked' if use_chunking else 'Direct'} conversion")
     
     return True
 
@@ -227,6 +374,8 @@ def main():
                        help='Chunk size in GB for large files (default: 10)')
     parser.add_argument('--dry-run', action='store_true', 
                        help='Only analyze file without conversion')
+    parser.add_argument('--verbose', '-v', action='store_true',
+                       help='Extra verbose output with detailed progress')
     
     args = parser.parse_args()
     
