@@ -410,7 +410,7 @@ def perform_multi_gpu_clustering(embedding, client, k=40):
         'n_gpus': len(client.scheduler_info()['workers'])
     }
 
-def perform_single_gpu_fallback(features, sample_info, max_samples=None):
+def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40):
     """Fallback to single GPU processing with chunking for large datasets"""
     print(f"\n🔄 Single GPU Fallback Mode (Chunked Processing)")
     print(f"   📊 Processing FULL dataset: {len(features):,} cells (NO SAMPLING)")
@@ -543,7 +543,7 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None):
     try:
         if embedding_size_gb < 20 and use_gpu_umap:  # Try GPU clustering
             print("   💾 Using GPU clustering")
-            gpu_kmeans = cuKMeans(n_clusters=40, random_state=42, n_init=10)
+            gpu_kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
             embedding_gpu = cp.asarray(embedding.astype('float32'))
             labels_gpu = gpu_kmeans.fit_predict(embedding_gpu)
             labels = cp.asnumpy(labels_gpu)
@@ -557,7 +557,7 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None):
         print("   💾 Using CPU clustering (reliable)")
         # Use sklearn for clustering
         from sklearn.cluster import KMeans
-        sklearn_kmeans = KMeans(n_clusters=40, random_state=42, n_init=10, n_jobs=-1)
+        sklearn_kmeans = KMeans(n_clusters=k, random_state=42, n_init=10, n_jobs=-1)
         labels = sklearn_kmeans.fit_predict(embedding)
         centers = sklearn_kmeans.cluster_centers_
     
@@ -637,7 +637,7 @@ def save_results(features, sample_info, embedding, labels, centers, metrics, out
     print(f"   ✅ Results saved successfully!")
     print(f"   📁 Files: clustering_results.csv, umap_embedding.csv, cluster_centers.csv, clustering_metadata.json")
 
-def create_visualizations(embedding, labels, output_dir, max_points=500000):
+def create_visualizations(embedding, labels, output_dir, max_points=100000):
     """Create visualizations (optimized for large datasets)"""
     print(f"\n🎨 Creating visualizations...")
     
@@ -659,14 +659,14 @@ def create_visualizations(embedding, labels, output_dir, max_points=500000):
     
     scatter = ax.scatter(
         viz_embedding[:, 0], viz_embedding[:, 1], viz_embedding[:, 2],
-        c=viz_labels, cmap='Spectral', s=1, alpha=0.6
+        c=viz_labels, cmap='tab20', s=1, alpha=0.6
     )
     
     plt.colorbar(scatter, shrink=0.5, aspect=5)
     ax.set_xlabel('UMAP 1')
     ax.set_ylabel('UMAP 2') 
     ax.set_zlabel('UMAP 3')
-    ax.set_title(f'3D UMAP Multi-GPU Clustering Results (k={len(np.unique(viz_labels))})')
+    ax.set_title(f'3D UMAP Projection ({len(np.unique(viz_labels))} Clusters)')
     
     plt.savefig(output_path / 'umap_3d_clusters.png', dpi=300, bbox_inches='tight')
     plt.close()
@@ -678,7 +678,7 @@ def create_visualizations(embedding, labels, output_dir, max_points=500000):
     bars = plt.bar(unique_clusters, counts, alpha=0.7, color='steelblue')
     plt.xlabel('Cluster ID')
     plt.ylabel('Number of Cells')
-    plt.title(f'Cluster Size Distribution - Multi-GPU Results (k={len(unique_clusters)})')
+    plt.title(f'Cluster Size Distribution (k={len(unique_clusters)})')
     plt.grid(True, alpha=0.3)
     
     # Add value labels on bars
@@ -778,11 +778,11 @@ def main():
         else:
             # Fallback to single GPU
             embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
-                features, sample_info, args.single_gpu_fallback)
+                features, sample_info, args.single_gpu_fallback, args.k)
     else:
         print(f"\n🔄 Using Single GPU mode")
         embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
-            features, sample_info, args.single_gpu_fallback)
+            features, sample_info, args.single_gpu_fallback, args.k)
     
     # 4. Save results
     save_results(features, sample_info, embedding, labels, centers, metrics, args.output_dir)
