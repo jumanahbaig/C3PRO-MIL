@@ -41,7 +41,15 @@ try:
     from cuml.dask.cluster import KMeans as cuKMeansDask
     from cuml.dask.manifold import UMAP as cuUMAPDask
     import cupy as cp
-    print("✅ Dask-CUDA multi-GPU libraries loaded successfully")
+    
+    # Check cuML version for diagnostics
+    try:
+        import cuml
+        cuml_version = cuml.__version__
+        print(f"✅ Dask-CUDA multi-GPU libraries loaded successfully (cuML {cuml_version})")
+    except:
+        print("✅ Dask-CUDA multi-GPU libraries loaded successfully")
+    
     MULTI_GPU_AVAILABLE = True
 except ImportError as e:
     print(f"⚠️  Multi-GPU libraries not available: {e}")
@@ -206,37 +214,41 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
     features_dask = da.from_array(features, chunks=(chunk_size_rows, features.shape[1]))
     print(f"   ✅ Dask array created: {features_dask.chunks}")
     
-    # Initialize multi-GPU UMAP with cuML 24.08 compatibility
+    # Initialize multi-GPU UMAP with correct model parameter
     print("   🚀 Initializing multi-GPU UMAP...")
-    umap_reducer = None
     
-    # Try different API approaches for cuML 24.08
+    # Create a properly configured single GPU model first
+    base_model = cuUMAP(
+        n_neighbors=15,
+        min_dist=0.1,
+        n_components=3,
+        random_state=42
+    )
+    
+    # Try different approaches for cuML distributed UMAP
     approaches = [
-        # Approach 1: Try with model parameter
+        # Approach 1: Use properly initialized model
+        lambda: cuUMAPDask(model=base_model),
+        # Approach 2: Create model with explicit parameters
+        lambda: cuUMAPDask(
+            model=cuUMAP(
+                n_neighbors=15,
+                min_dist=0.1,
+                n_components=3,
+                random_state=42
+            )
+        ),
+        # Approach 3: Try with model parameter and additional args (if API supports it)
         lambda: cuUMAPDask(
             n_neighbors=15,
             min_dist=0.1,
             n_components=3,
             random_state=42,
-            model=None  # Try with None
-        ),
-        # Approach 2: Try with empty model
-        lambda: cuUMAPDask(
-            n_neighbors=15,
-            min_dist=0.1,
-            n_components=3,
-            random_state=42,
-            model=cuUMAP()  # Pass single GPU model
-        ),
-        # Approach 3: Basic without model
-        lambda: cuUMAPDask(
-            n_neighbors=15,
-            min_dist=0.1,
-            n_components=3,
-            random_state=42
+            model=base_model
         )
     ]
     
+    umap_reducer = None
     for i, approach in enumerate(approaches, 1):
         try:
             umap_reducer = approach()
@@ -245,18 +257,149 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
         except Exception as e:
             print(f"   ⚠️  Approach {i} failed: {e}")
             if i == len(approaches):
-                raise Exception(f"All cuUMAPDask initialization methods failed")
+                print("   ❌ All cuUMAPDask approaches failed")
+                print("   🔄 Trying manual distributed UMAP as fallback...")
+                return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
     
     # Perform distributed UMAP transformation
     print("   🚀 Running distributed UMAP transformation...")
-    embedding_dask = umap_reducer.fit_transform(features_dask)
-    
-    # Compute results and bring back to CPU
-    print("   📥 Computing results...")
-    embedding = embedding_dask.compute()
+    try:
+        embedding_dask = umap_reducer.fit_transform(features_dask)
+        
+        # Compute results and bring back to CPU
+        print("   📥 Computing results...")
+        embedding = embedding_dask.compute()
+    except Exception as e:
+        print(f"   ❌ Distributed UMAP transformation failed: {e}")
+        print("   🔄 Falling back to manual multi-GPU UMAP...")
+        return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
     
     umap_time = time.time() - start_time
     print(f"   ✅ Multi-GPU UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
+    print(f"   📊 Output shape: {embedding.shape}")
+    
+    return embedding
+
+def perform_manual_multi_gpu_umap(features, client, chunk_size_rows):
+    """Manual multi-GPU UMAP fallback when cuUMAPDask fails"""
+    print(f"\n🔄 Manual Multi-GPU UMAP Fallback")
+    print(f"   📊 Processing {len(features):,} cells with manual GPU distribution")
+    
+    start_time = time.time()
+    
+    # Get number of available workers
+    n_workers = len(client.scheduler_info()['workers'])
+    print(f"   📊 Available workers: {n_workers}")
+    
+    # First, fit UMAP on a representative sample
+    sample_size = min(200000, len(features))  # Use 200k cells for fitting
+    sample_indices = np.random.choice(len(features), sample_size, replace=False)
+    sample_features = features[sample_indices]
+    
+    print(f"   🔧 Fitting UMAP on {sample_size:,} representative cells...")
+    
+    # Create and fit UMAP model on first GPU
+    def fit_umap_model(sample_data):
+        import cupy as cp
+        from cuml.manifold import UMAP as cuUMAP
+        
+        # Set GPU 0 for fitting
+        cp.cuda.Device(0).use()
+        
+        umap_reducer = cuUMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42
+        )
+        
+        sample_gpu = cp.asarray(sample_data.astype('float32'))
+        umap_reducer.fit(sample_gpu)
+        
+        # Return the fitted model (this might need special handling for serialization)
+        return umap_reducer
+    
+    # Fit the model
+    future_model = client.submit(fit_umap_model, sample_features)
+    fitted_model = future_model.result()
+    print(f"   ✅ UMAP model fitted successfully")
+    
+    # Now transform all data in chunks across GPUs
+    print(f"   🚀 Transforming all {len(features):,} cells across {n_workers} GPUs...")
+    
+    # Split data into chunks for each GPU
+    chunk_size = max(chunk_size_rows, len(features) // n_workers)  # Ensure at least one chunk per GPU
+    chunks = []
+    
+    for i in range(0, len(features), chunk_size):
+        end_idx = min(i + chunk_size, len(features))
+        chunk_data = features[i:end_idx]
+        chunks.append((i, end_idx, chunk_data))
+    
+    print(f"   📦 Created {len(chunks)} chunks for processing")
+    
+    # Define transform function for each chunk
+    def transform_chunk(chunk_info, sample_data):
+        import cupy as cp
+        from cuml.manifold import UMAP as cuUMAP
+        import numpy as np
+        
+        start_idx, end_idx, chunk_data = chunk_info
+        
+        # Create new UMAP model with same parameters (since model serialization might fail)
+        umap_reducer = cuUMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42
+        )
+        
+        # Re-fit on the sample (quick since it's small)
+        sample_gpu = cp.asarray(sample_data.astype('float32'))
+        umap_reducer.fit(sample_gpu)
+        del sample_gpu
+        
+        # Transform the chunk
+        chunk_gpu = cp.asarray(chunk_data.astype('float32'))
+        chunk_embedding_gpu = umap_reducer.transform(chunk_gpu)
+        chunk_embedding = cp.asnumpy(chunk_embedding_gpu)
+        
+        # Clean up
+        del chunk_gpu, chunk_embedding_gpu
+        cp.get_default_memory_pool().free_all_blocks()
+        
+        return start_idx, end_idx, chunk_embedding
+    
+    # Submit all chunks to different workers
+    print(f"   🚀 Submitting chunks to workers...")
+    futures = []
+    for i, chunk_info in enumerate(chunks):
+        # Distribute chunks across workers
+        future = client.submit(transform_chunk, chunk_info, sample_features, pure=False)
+        futures.append(future)
+        if (i + 1) % n_workers == 0 or i == len(chunks) - 1:
+            print(f"   📦 Submitted chunk batch {i//n_workers + 1}")
+    
+    # Collect results
+    print(f"   📥 Collecting results from {len(futures)} chunks...")
+    results = []
+    for i, future in enumerate(futures):
+        try:
+            result = future.result()
+            results.append(result)
+            if (i + 1) % 5 == 0:
+                print(f"   ✅ Processed {i + 1}/{len(futures)} chunks")
+        except Exception as e:
+            print(f"   ❌ Chunk {i} failed: {e}")
+            raise
+    
+    # Sort results by start_idx and combine
+    results.sort(key=lambda x: x[0])
+    embedding_chunks = [result[2] for result in results]
+    embedding = np.vstack(embedding_chunks)
+    
+    umap_time = time.time() - start_time
+    print(f"   ✅ Manual multi-GPU UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
     print(f"   📊 Output shape: {embedding.shape}")
     
     return embedding
@@ -606,6 +749,12 @@ def main():
             except Exception as e:
                 print(f"❌ Multi-GPU processing failed: {e}")
                 print("🔄 Falling back to single GPU mode...")
+                print("\n💡 TROUBLESHOOTING TIPS:")
+                print("   - Try updating cuML: conda update -c rapidsai cuml")
+                print("   - For cuML 24.08+, try: conda install -c rapidsai cuml=24.08")
+                print("   - Single GPU mode will still process your FULL dataset")
+                print("   - Consider using --single-gpu-fallback for testing\n")
+                
                 if client: client.close()
                 if cluster: cluster.close()
                 
