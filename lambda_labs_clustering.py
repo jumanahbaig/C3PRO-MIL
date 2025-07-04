@@ -77,7 +77,7 @@ except ImportError as e:
     sys.exit(1)
 
 def detect_gpu_setup():
-    """Detect available GPU configuration"""
+    """Detect available GPU configuration with A100 optimizations"""
     print("🔍 Detecting GPU configuration...")
     
     try:
@@ -87,8 +87,19 @@ def detect_gpu_setup():
         if result.returncode == 0:
             gpu_info = result.stdout.strip().split('\n')
             print(f"   ✅ Found {len(gpu_info)} GPU(s):")
+            
+            # Check for A100 and provide optimizations
+            a100_count = 0
             for i, info in enumerate(gpu_info):
                 print(f"      GPU {i}: {info}")
+                if "A100" in info:
+                    a100_count += 1
+                    memory_gb = int(info.split(', ')[2].split(' ')[0]) // 1024
+                    print(f"         💡 A100 detected with {memory_gb}GB - optimized chunk sizes available")
+            
+            if a100_count > 0:
+                print(f"   🚀 {a100_count} A100 GPU(s) detected - using A100-optimized settings")
+                
             return len(gpu_info), gpu_info
         else:
             raise Exception("nvidia-smi failed")
@@ -410,15 +421,16 @@ def perform_multi_gpu_clustering(embedding, client, k=40):
         'n_gpus': len(client.scheduler_info()['workers'])
     }
 
-def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40):
+def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, chunk_size_gb=5):
     """Fallback to single GPU processing with chunking for large datasets"""
     print(f"\n🔄 Single GPU Fallback Mode (Chunked Processing)")
     print(f"   📊 Processing FULL dataset: {len(features):,} cells (NO SAMPLING)")
     print(f"   📊 GPU Memory-aware chunking for large datasets")
     
-    # Calculate optimal chunk size for single GPU (aim for ~5GB chunks for stability)
+    # Calculate optimal chunk size for single GPU (use user-specified chunk size)
     bytes_per_sample = features.shape[1] * 4  # float32 = 4 bytes
-    target_chunk_gb = 5  # Much smaller chunks for H100 stability
+    # Use user's chunk size, optimized for A100 40GB
+    target_chunk_gb = chunk_size_gb  # Use user's specified chunk size
     chunk_size = int((target_chunk_gb * 1e9) / bytes_per_sample)
     chunk_size = min(chunk_size, len(features))  # Don't exceed dataset size
     
@@ -485,14 +497,23 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40):
         
         try:
             if use_gpu_umap:
-                # Try GPU transform
-                chunk_gpu = cp.asarray(chunk_features.astype('float32'))
-                chunk_embedding_gpu = umap_reducer.transform(chunk_gpu)
-                chunk_embedding = cp.asnumpy(chunk_embedding_gpu)
-                
-                # Clean up GPU memory
-                del chunk_gpu, chunk_embedding_gpu
-                cp.get_default_memory_pool().free_all_blocks()
+                # Try GPU transform with memory protection
+                try:
+                    chunk_gpu = cp.asarray(chunk_features.astype('float32'))
+                    chunk_embedding_gpu = umap_reducer.transform(chunk_gpu)
+                    chunk_embedding = cp.asnumpy(chunk_embedding_gpu)
+                    
+                    # Clean up GPU memory immediately
+                    del chunk_gpu, chunk_embedding_gpu
+                    cp.get_default_memory_pool().free_all_blocks()
+                    
+                except (cp.cuda.memory.OutOfMemoryError, RuntimeError) as gpu_error:
+                    print(f"   ⚠️  GPU memory error in chunk {chunk_num}: {gpu_error}")
+                    print(f"   🔄 Falling back to CPU for this chunk...")
+                    # Force cleanup
+                    cp.get_default_memory_pool().free_all_blocks()
+                    # Fallback to CPU for this chunk
+                    chunk_embedding = umap_reducer.transform(chunk_features.astype('float32'))
             else:
                 # CPU transform
                 chunk_embedding = umap_reducer.transform(chunk_features.astype('float32'))
@@ -701,7 +722,7 @@ def main():
     parser.add_argument('--output-dir', default='lambda_clustering_results', help='Output directory')
     parser.add_argument('--multi-gpu', action='store_true', help='Force multi-GPU mode (default: auto-detect)')
     parser.add_argument('--single-gpu-fallback', type=int, default=5000000, help='Max samples for single GPU fallback')
-    parser.add_argument('--chunk-size-gb', type=float, default=20, help='Chunk size in GB for multi-GPU processing')
+    parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB (default: 8GB, optimized for A100)')
     parser.add_argument('--skip-viz', action='store_true', help='Skip visualizations')
     
     args = parser.parse_args()
@@ -774,15 +795,15 @@ def main():
                 if cluster: cluster.close()
                 
                 embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
-                    features, sample_info, args.single_gpu_fallback)
+                    features, sample_info, args.single_gpu_fallback, args.k, args.chunk_size_gb)
         else:
             # Fallback to single GPU
             embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
-                features, sample_info, args.single_gpu_fallback, args.k)
+                features, sample_info, args.single_gpu_fallback, args.k, args.chunk_size_gb)
     else:
         print(f"\n🔄 Using Single GPU mode")
         embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
-            features, sample_info, args.single_gpu_fallback, args.k)
+            features, sample_info, args.single_gpu_fallback, args.k, args.chunk_size_gb)
     
     # 4. Save results
     save_results(features, sample_info, embedding, labels, centers, metrics, args.output_dir)
