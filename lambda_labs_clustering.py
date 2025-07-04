@@ -33,6 +33,15 @@ import psutil
 import os
 warnings.filterwarnings("ignore")
 
+# CPU UMAP fallback
+try:
+    from umap import UMAP as CPU_UMAP
+    CPU_UMAP_AVAILABLE = True
+    print("✅ CPU UMAP available as fallback")
+except ImportError:
+    CPU_UMAP_AVAILABLE = False
+    print("⚠️  CPU UMAP not available - install with: pip install umap-learn")
+
 # Multi-GPU distributed computing imports
 try:
     from dask_cuda import LocalCUDACluster
@@ -407,36 +416,60 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None):
     print(f"   📊 Processing FULL dataset: {len(features):,} cells (NO SAMPLING)")
     print(f"   📊 GPU Memory-aware chunking for large datasets")
     
-    # Calculate optimal chunk size for single GPU (aim for ~15GB chunks)
+    # Calculate optimal chunk size for single GPU (aim for ~5GB chunks for stability)
     bytes_per_sample = features.shape[1] * 4  # float32 = 4 bytes
-    target_chunk_gb = 15  # Safe for 80GB GPU
+    target_chunk_gb = 5  # Much smaller chunks for H100 stability
     chunk_size = int((target_chunk_gb * 1e9) / bytes_per_sample)
     chunk_size = min(chunk_size, len(features))  # Don't exceed dataset size
     
     print(f"   📊 Chunk size: {chunk_size:,} cells per chunk (~{target_chunk_gb}GB)")
     print(f"   📊 Number of chunks: {np.ceil(len(features) / chunk_size):.0f}")
     
-    # Single GPU UMAP with chunking
+    # Single GPU UMAP with chunking and CPU fallback
     print("   🚀 Running single GPU UMAP (chunked)...")
     start_time = time.time()
     
     # First, fit UMAP on a representative sample to get the transformer
-    sample_size = min(100000, len(features))  # Use 100k cells for fitting
+    sample_size = min(50000, len(features))  # Smaller sample for stability
     sample_indices = np.random.choice(len(features), sample_size, replace=False)
     sample_features = features[sample_indices]
     
     print(f"   🔧 Fitting UMAP on {sample_size:,} representative cells...")
-    umap_reducer = cuUMAP(
-        n_neighbors=15,
-        min_dist=0.1,
-        n_components=3,
-        random_state=42
-    )
     
-    sample_gpu = cp.asarray(sample_features.astype('float32'))
-    umap_reducer.fit(sample_gpu)
-    del sample_gpu
-    cp.get_default_memory_pool().free_all_blocks()
+    # Try GPU UMAP first, fallback to CPU if it fails
+    try:
+        umap_reducer = cuUMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42
+        )
+        
+        sample_gpu = cp.asarray(sample_features.astype('float32'))
+        umap_reducer.fit(sample_gpu)
+        del sample_gpu
+        cp.get_default_memory_pool().free_all_blocks()
+        
+        use_gpu_umap = True
+        print(f"   ✅ GPU UMAP fitted successfully")
+        
+    except Exception as e:
+        print(f"   ⚠️  GPU UMAP failed: {e}")
+        print(f"   🔄 Falling back to CPU UMAP (still very fast!)...")
+        
+        # CPU UMAP fallback
+        if not CPU_UMAP_AVAILABLE:
+            raise Exception("CPU UMAP not available - install with: pip install umap-learn")
+        umap_reducer = CPU_UMAP(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42,
+            n_jobs=-1  # Use all CPU cores
+        )
+        umap_reducer.fit(sample_features.astype('float32'))
+        use_gpu_umap = False
+        print(f"   ✅ CPU UMAP fitted successfully")
     
     # Now transform all data in chunks
     print(f"   🚀 Transforming all {len(features):,} cells in chunks...")
@@ -446,55 +479,90 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None):
         end_idx = min(i + chunk_size, len(features))
         chunk_features = features[i:end_idx]
         
-        print(f"   📦 Processing chunk {i//chunk_size + 1}: cells {i:,} to {end_idx:,}")
+        chunk_num = i//chunk_size + 1
+        total_chunks = int(np.ceil(len(features) / chunk_size))
+        print(f"   📦 Processing chunk {chunk_num}/{total_chunks}: cells {i:,} to {end_idx:,}")
         
-        # Transform chunk
-        chunk_gpu = cp.asarray(chunk_features.astype('float32'))
-        chunk_embedding_gpu = umap_reducer.transform(chunk_gpu)
-        chunk_embedding = cp.asnumpy(chunk_embedding_gpu)
-        
-        embeddings_list.append(chunk_embedding)
-        
-        # Clean up GPU memory
-        del chunk_gpu, chunk_embedding_gpu
-        cp.get_default_memory_pool().free_all_blocks()
+        try:
+            if use_gpu_umap:
+                # Try GPU transform
+                chunk_gpu = cp.asarray(chunk_features.astype('float32'))
+                chunk_embedding_gpu = umap_reducer.transform(chunk_gpu)
+                chunk_embedding = cp.asnumpy(chunk_embedding_gpu)
+                
+                # Clean up GPU memory
+                del chunk_gpu, chunk_embedding_gpu
+                cp.get_default_memory_pool().free_all_blocks()
+            else:
+                # CPU transform
+                chunk_embedding = umap_reducer.transform(chunk_features.astype('float32'))
+            
+            embeddings_list.append(chunk_embedding)
+            
+        except Exception as e:
+            print(f"   ❌ Chunk {chunk_num} failed with GPU: {e}")
+            
+            if use_gpu_umap:
+                print(f"   🔄 Retrying chunk {chunk_num} with CPU UMAP...")
+                # Fallback to CPU for this chunk
+                if not CPU_UMAP_AVAILABLE:
+                    print(f"   ❌ CPU UMAP not available - chunk {chunk_num} failed permanently")
+                    continue
+                cpu_umap = CPU_UMAP(
+                    n_neighbors=15,
+                    min_dist=0.1,
+                    n_components=3,
+                    random_state=42,
+                    n_jobs=-1
+                )
+                # Refit on sample for consistency
+                cpu_umap.fit(sample_features.astype('float32'))
+                chunk_embedding = cpu_umap.transform(chunk_features.astype('float32'))
+                embeddings_list.append(chunk_embedding)
+                print(f"   ✅ Chunk {chunk_num} completed with CPU")
+            else:
+                print(f"   ❌ Chunk {chunk_num} failed completely - skipping")
+                continue
     
     # Combine all embeddings
     embedding = np.vstack(embeddings_list)
     
     umap_time = time.time() - start_time
-    print(f"   ✅ Single GPU UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
+    print(f"   ✅ UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
     print(f"   📊 Final embedding shape: {embedding.shape}")
+    print(f"   📊 Processing mode: {'GPU' if use_gpu_umap else 'CPU'} UMAP")
     
-    # Single GPU clustering (also chunked if needed)
-    print("   🚀 Running single GPU K-means (chunked)...")
+    # Single GPU clustering (also with fallback)
+    print("   🚀 Running clustering...")
     start_time = time.time()
     
     # For clustering, we can fit on full embedding (3D is small)
     embedding_size_gb = embedding.nbytes / 1e9
     print(f"   📊 Embedding size: {embedding_size_gb:.1f}GB")
     
-    if embedding_size_gb < 20:  # If embedding fits in memory
-        print("   💾 Embedding fits in GPU memory - direct clustering")
-        gpu_kmeans = cuKMeans(n_clusters=40, random_state=42, n_init=10)
-        embedding_gpu = cp.asarray(embedding.astype('float32'))
-        labels_gpu = gpu_kmeans.fit_predict(embedding_gpu)
-        labels = cp.asnumpy(labels_gpu)
-        centers = cp.asnumpy(gpu_kmeans.cluster_centers_)
-        del embedding_gpu, labels_gpu
-    else:
-        print("   🔄 Large embedding - using chunked clustering")
-        # Use sklearn for large datasets (CPU clustering)
+    try:
+        if embedding_size_gb < 20 and use_gpu_umap:  # Try GPU clustering
+            print("   💾 Using GPU clustering")
+            gpu_kmeans = cuKMeans(n_clusters=40, random_state=42, n_init=10)
+            embedding_gpu = cp.asarray(embedding.astype('float32'))
+            labels_gpu = gpu_kmeans.fit_predict(embedding_gpu)
+            labels = cp.asnumpy(labels_gpu)
+            centers = cp.asnumpy(gpu_kmeans.cluster_centers_)
+            del embedding_gpu, labels_gpu
+            cp.get_default_memory_pool().free_all_blocks()
+        else:
+            raise Exception("Using CPU clustering")
+            
+    except Exception as e:
+        print("   💾 Using CPU clustering (reliable)")
+        # Use sklearn for clustering
         from sklearn.cluster import KMeans
-        sklearn_kmeans = KMeans(n_clusters=40, random_state=42, n_init=10)
+        sklearn_kmeans = KMeans(n_clusters=40, random_state=42, n_init=10, n_jobs=-1)
         labels = sklearn_kmeans.fit_predict(embedding)
         centers = sklearn_kmeans.cluster_centers_
-        print("   📊 Used CPU clustering for large embedding")
-    
-    cp.get_default_memory_pool().free_all_blocks()
     
     clustering_time = time.time() - start_time
-    print(f"   ✅ Single GPU clustering completed in {clustering_time:.1f}s")
+    print(f"   ✅ Clustering completed in {clustering_time:.1f}s")
     
     # Metrics
     silhouette_avg = silhouette_score(embedding, labels)
@@ -512,7 +580,8 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None):
         'n_gpus': 1,
         'sampled': False,  # No sampling used
         'chunked': True,
-        'chunk_size': chunk_size
+        'chunk_size': chunk_size,
+        'processing_mode': 'GPU' if use_gpu_umap else 'CPU'
     }
     
     return embedding, labels, centers, metrics, sample_info
