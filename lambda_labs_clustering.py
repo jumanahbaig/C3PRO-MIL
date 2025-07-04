@@ -264,6 +264,24 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
     # Perform distributed UMAP transformation
     print("   🚀 Running distributed UMAP transformation...")
     try:
+        # Check if GPUs are actually being used by testing with a small array
+        test_array = da.random.random((1000, features.shape[1]), chunks=(500, features.shape[1]))
+        test_result = umap_reducer.fit_transform(test_array)
+        test_computed = test_result.compute()
+        
+        # Check if any GPU memory was allocated during test
+        import subprocess
+        gpu_check = subprocess.run(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits'], 
+                                 capture_output=True, text=True)
+        gpu_memory_used = [int(x.strip()) for x in gpu_check.stdout.strip().split('\n')]
+        max_gpu_memory = max(gpu_memory_used)
+        
+        if max_gpu_memory < 100:  # Less than 100MB used means CPU fallback
+            print(f"   ⚠️  cuUMAPDask using CPU fallback (max GPU memory: {max_gpu_memory}MB)")
+            print("   🔄 Switching to manual multi-GPU UMAP for actual GPU usage...")
+            return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
+        
+        print(f"   ✅ GPU acceleration confirmed (GPU memory: {max_gpu_memory}MB)")
         embedding_dask = umap_reducer.fit_transform(features_dask)
         
         # Compute results and bring back to CPU
