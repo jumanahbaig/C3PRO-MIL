@@ -31,6 +31,7 @@ from sklearn.metrics import silhouette_score
 import warnings
 import psutil
 import os
+import gc
 warnings.filterwarnings("ignore")
 
 # CPU UMAP fallback
@@ -421,6 +422,42 @@ def perform_multi_gpu_clustering(embedding, client, k=40):
         'n_gpus': len(client.scheduler_info()['workers'])
     }
 
+def get_gpu_memory_info():
+    """Get current GPU memory usage"""
+    try:
+        import cupy as cp
+        mempool = cp.get_default_memory_pool()
+        used_bytes = mempool.used_bytes()
+        total_bytes = mempool.total_bytes()
+        free_bytes = cp.cuda.runtime.memGetInfo()[0]
+        return used_bytes, total_bytes, free_bytes
+    except:
+        return 0, 0, 0
+
+def aggressive_gpu_cleanup():
+    """Aggressive GPU memory cleanup"""
+    try:
+        import cupy as cp
+        import gc
+        
+        # Force Python garbage collection
+        gc.collect()
+        
+        # Clear all CuPy arrays
+        cp.get_default_memory_pool().free_all_blocks()
+        
+        # Force CUDA context synchronization
+        cp.cuda.runtime.deviceSynchronize()
+        
+        # Additional cleanup
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize()
+            
+    except Exception as e:
+        print(f"   ⚠️  Cleanup warning: {e}")
+
 def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, chunk_size_gb=5):
     """Fallback to single GPU processing with chunking for large datasets"""
     print(f"\n🔄 Single GPU Fallback Mode (Chunked Processing)")
@@ -434,8 +471,13 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     chunk_size = int((target_chunk_gb * 1e9) / bytes_per_sample)
     chunk_size = min(chunk_size, len(features))  # Don't exceed dataset size
     
+    # Add memory monitoring
     print(f"   📊 Chunk size: {chunk_size:,} cells per chunk (~{target_chunk_gb}GB)")
     print(f"   📊 Number of chunks: {np.ceil(len(features) / chunk_size):.0f}")
+    
+    # Initial GPU memory check
+    used, total, free = get_gpu_memory_info()
+    print(f"   📊 Initial GPU memory: {used/1e9:.1f}GB used, {free/1e9:.1f}GB free")
     
     # Single GPU UMAP with chunking and CPU fallback
     print("   🚀 Running single GPU UMAP (chunked)...")
@@ -447,6 +489,9 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     sample_features = features[sample_indices]
     
     print(f"   🔧 Fitting UMAP on {sample_size:,} representative cells...")
+    
+    # Aggressive cleanup before fitting
+    aggressive_gpu_cleanup()
     
     # Try GPU UMAP first, fallback to CPU if it fails
     try:
@@ -460,7 +505,7 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
         sample_gpu = cp.asarray(sample_features.astype('float32'))
         umap_reducer.fit(sample_gpu)
         del sample_gpu
-        cp.get_default_memory_pool().free_all_blocks()
+        aggressive_gpu_cleanup()
         
         use_gpu_umap = True
         print(f"   ✅ GPU UMAP fitted successfully")
@@ -487,16 +532,29 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     print(f"   🚀 Transforming all {len(features):,} cells in chunks...")
     embeddings_list = []
     
-    for i in range(0, len(features), chunk_size):
-        end_idx = min(i + chunk_size, len(features))
+    # Dynamic chunk size reduction on OOM
+    current_chunk_size = chunk_size
+    consecutive_failures = 0
+    
+    i = 0
+    while i < len(features):
+        end_idx = min(i + current_chunk_size, len(features))
         chunk_features = features[i:end_idx]
         
-        chunk_num = i//chunk_size + 1
-        total_chunks = int(np.ceil(len(features) / chunk_size))
+        chunk_num = i//current_chunk_size + 1
+        total_chunks = int(np.ceil(len(features) / current_chunk_size))
+        
+        # Memory monitoring before chunk
+        used, total, free = get_gpu_memory_info()
+        actual_chunk_gb = chunk_features.nbytes / 1e9
         print(f"   📦 Processing chunk {chunk_num}/{total_chunks}: cells {i:,} to {end_idx:,}")
+        print(f"      💾 Chunk size: {actual_chunk_gb:.1f}GB, GPU free: {free/1e9:.1f}GB")
         
         try:
             if use_gpu_umap:
+                # Extra aggressive cleanup before chunk
+                aggressive_gpu_cleanup()
+                
                 # Try GPU transform with memory protection
                 try:
                     chunk_gpu = cp.asarray(chunk_features.astype('float32'))
@@ -505,13 +563,25 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
                     
                     # Clean up GPU memory immediately
                     del chunk_gpu, chunk_embedding_gpu
-                    cp.get_default_memory_pool().free_all_blocks()
+                    aggressive_gpu_cleanup()
+                    
+                    consecutive_failures = 0  # Reset failure counter
                     
                 except (cp.cuda.memory.OutOfMemoryError, RuntimeError) as gpu_error:
-                    print(f"   ⚠️  GPU memory error in chunk {chunk_num}: {gpu_error}")
+                    print(f"   ❌ GPU OOM in chunk {chunk_num}: {gpu_error}")
+                    
+                    # Force aggressive cleanup
+                    aggressive_gpu_cleanup()
+                    
+                    consecutive_failures += 1
+                    
+                    if consecutive_failures >= 2:
+                        print(f"   🔻 Multiple OOM failures - reducing chunk size by 50%")
+                        current_chunk_size = max(current_chunk_size // 2, 1000)  # Minimum 1k cells
+                        consecutive_failures = 0
+                        continue  # Retry with smaller chunk
+                    
                     print(f"   🔄 Falling back to CPU for this chunk...")
-                    # Force cleanup
-                    cp.get_default_memory_pool().free_all_blocks()
                     # Fallback to CPU for this chunk
                     chunk_embedding = umap_reducer.transform(chunk_features.astype('float32'))
             else:
@@ -520,14 +590,18 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
             
             embeddings_list.append(chunk_embedding)
             
+            # Move to next chunk
+            i = end_idx
+            
         except Exception as e:
-            print(f"   ❌ Chunk {chunk_num} failed with GPU: {e}")
+            print(f"   ❌ Chunk {chunk_num} failed with error: {e}")
             
             if use_gpu_umap:
                 print(f"   🔄 Retrying chunk {chunk_num} with CPU UMAP...")
                 # Fallback to CPU for this chunk
                 if not CPU_UMAP_AVAILABLE:
                     print(f"   ❌ CPU UMAP not available - chunk {chunk_num} failed permanently")
+                    i = end_idx  # Skip this chunk
                     continue
                 cpu_umap = CPU_UMAP(
                     n_neighbors=15,
@@ -543,7 +617,9 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
                 print(f"   ✅ Chunk {chunk_num} completed with CPU")
             else:
                 print(f"   ❌ Chunk {chunk_num} failed completely - skipping")
-                continue
+            
+            # Move to next chunk
+            i = end_idx
     
     # Combine all embeddings
     embedding = np.vstack(embeddings_list)
@@ -553,6 +629,10 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     print(f"   📊 Final embedding shape: {embedding.shape}")
     print(f"   📊 Processing mode: {'GPU' if use_gpu_umap else 'CPU'} UMAP")
     
+    # Final memory check
+    used, total, free = get_gpu_memory_info()
+    print(f"   📊 Final GPU memory: {used/1e9:.1f}GB used, {free/1e9:.1f}GB free")
+    
     # Single GPU clustering (also with fallback)
     print("   🚀 Running clustering...")
     start_time = time.time()
@@ -560,6 +640,9 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     # For clustering, we can fit on full embedding (3D is small)
     embedding_size_gb = embedding.nbytes / 1e9
     print(f"   📊 Embedding size: {embedding_size_gb:.1f}GB")
+    
+    # Aggressive cleanup before clustering
+    aggressive_gpu_cleanup()
     
     try:
         if embedding_size_gb < 20 and use_gpu_umap:  # Try GPU clustering
@@ -570,7 +653,7 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
             labels = cp.asnumpy(labels_gpu)
             centers = cp.asnumpy(gpu_kmeans.cluster_centers_)
             del embedding_gpu, labels_gpu
-            cp.get_default_memory_pool().free_all_blocks()
+            aggressive_gpu_cleanup()
         else:
             raise Exception("Using CPU clustering")
             
@@ -601,7 +684,7 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
         'n_gpus': 1,
         'sampled': False,  # No sampling used
         'chunked': True,
-        'chunk_size': chunk_size,
+        'chunk_size': current_chunk_size,
         'processing_mode': 'GPU' if use_gpu_umap else 'CPU'
     }
     
