@@ -32,9 +32,16 @@ echo "📋 Checking Python version..."
 python_version=$(python3 --version 2>&1 | awk '{print $2}' | cut -d. -f1-2)
 echo "   Python version: $python_version"
 
-if [[ "$python_version" < "3.8" ]]; then
+# Convert version to numeric for proper comparison
+python_major=$(echo $python_version | cut -d. -f1)
+python_minor=$(echo $python_version | cut -d. -f2)
+python_numeric=$((python_major * 100 + python_minor))
+
+if [ $python_numeric -lt 308 ]; then
     echo "❌ Python 3.8+ required. Current: $python_version"
     exit 1
+else
+    echo "✅ Python version $python_version is compatible"
 fi
 
 # Update system
