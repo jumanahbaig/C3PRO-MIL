@@ -167,7 +167,8 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
         n_neighbors=15,
         min_dist=0.1,
         n_components=3,
-        random_state=42
+        random_state=42,
+        model="umap"
     )
     
     # Perform distributed UMAP transformation
