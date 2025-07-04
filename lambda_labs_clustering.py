@@ -214,83 +214,10 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
     features_dask = da.from_array(features, chunks=(chunk_size_rows, features.shape[1]))
     print(f"   ✅ Dask array created: {features_dask.chunks}")
     
-    # Initialize multi-GPU UMAP with correct model parameter
-    print("   🚀 Initializing multi-GPU UMAP...")
-    
-    # Create a properly configured single GPU model first
-    base_model = cuUMAP(
-        n_neighbors=15,
-        min_dist=0.1,
-        n_components=3,
-        random_state=42
-    )
-    
-    # Try different approaches for cuML distributed UMAP
-    approaches = [
-        # Approach 1: Use properly initialized model
-        lambda: cuUMAPDask(model=base_model),
-        # Approach 2: Create model with explicit parameters
-        lambda: cuUMAPDask(
-            model=cuUMAP(
-                n_neighbors=15,
-                min_dist=0.1,
-                n_components=3,
-                random_state=42
-            )
-        ),
-        # Approach 3: Try with model parameter and additional args (if API supports it)
-        lambda: cuUMAPDask(
-            n_neighbors=15,
-            min_dist=0.1,
-            n_components=3,
-            random_state=42,
-            model=base_model
-        )
-    ]
-    
-    umap_reducer = None
-    for i, approach in enumerate(approaches, 1):
-        try:
-            umap_reducer = approach()
-            print(f"   ✅ cuUMAPDask approach {i} successful")
-            break
-        except Exception as e:
-            print(f"   ⚠️  Approach {i} failed: {e}")
-            if i == len(approaches):
-                print("   ❌ All cuUMAPDask approaches failed")
-                print("   🔄 Trying manual distributed UMAP as fallback...")
-                return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
-    
-    # Perform distributed UMAP transformation
-    print("   🚀 Running distributed UMAP transformation...")
-    try:
-        # Check if GPUs are actually being used by testing with a small array
-        test_array = da.random.random((1000, features.shape[1]), chunks=(500, features.shape[1]))
-        test_result = umap_reducer.fit_transform(test_array)
-        test_computed = test_result.compute()
-        
-        # Check if any GPU memory was allocated during test
-        import subprocess
-        gpu_check = subprocess.run(['nvidia-smi', '--query-gpu=memory.used', '--format=csv,noheader,nounits'], 
-                                 capture_output=True, text=True)
-        gpu_memory_used = [int(x.strip()) for x in gpu_check.stdout.strip().split('\n')]
-        max_gpu_memory = max(gpu_memory_used)
-        
-        if max_gpu_memory < 100:  # Less than 100MB used means CPU fallback
-            print(f"   ⚠️  cuUMAPDask using CPU fallback (max GPU memory: {max_gpu_memory}MB)")
-            print("   🔄 Switching to manual multi-GPU UMAP for actual GPU usage...")
-            return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
-        
-        print(f"   ✅ GPU acceleration confirmed (GPU memory: {max_gpu_memory}MB)")
-        embedding_dask = umap_reducer.fit_transform(features_dask)
-        
-        # Compute results and bring back to CPU
-        print("   📥 Computing results...")
-        embedding = embedding_dask.compute()
-    except Exception as e:
-        print(f"   ❌ Distributed UMAP transformation failed: {e}")
-        print("   🔄 Falling back to manual multi-GPU UMAP...")
-        return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
+    # Skip cuUMAPDask (known to be buggy in cuML 24.08) and go directly to manual approach
+    print("   🚀 Using manual multi-GPU UMAP (skipping buggy cuUMAPDask)...")
+    print("   💡 cuUMAPDask has known issues in cuML 24.08 - using reliable manual approach")
+    return perform_manual_multi_gpu_umap(features, client, chunk_size_rows)
     
     umap_time = time.time() - start_time
     print(f"   ✅ Multi-GPU UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
