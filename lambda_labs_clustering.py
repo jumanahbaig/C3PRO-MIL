@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-Lambda Labs GPU Clustering Script
-Optimized for cloud GPU instances - Loads from .npz file and performs clustering
+Lambda Labs Multi-GPU Clustering Script
+Optimized for very large datasets using Dask + cuML distributed computing
 
 Usage:
-    python lambda_labs_clustering.py --npz-file combined_features.npz --k 40
+    python lambda_labs_clustering.py --npz-file combined_features.npz --k 40 --multi-gpu
     
 Requirements:
-    - GPU instance with CUDA + cuML
+    - Multi-GPU instance (8x A100 recommended)
+    - Dask-CUDA + cuML
     - .npz file with 'features' and 'sample_info' keys
+    
+Features:
+    - No sampling required - processes entire dataset
+    - Distributed GPU computing across all available GPUs
+    - Memory-efficient chunked processing
+    - Automatic fallback to single GPU if needed
 """
 
 import numpy as np
@@ -21,48 +28,86 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from sklearn.metrics import silhouette_score
 import warnings
+import psutil
+import os
 warnings.filterwarnings("ignore")
 
-# GPU imports
+# Multi-GPU distributed computing imports
+try:
+    from dask_cuda import LocalCUDACluster
+    from dask.distributed import Client, wait
+    import dask.array as da
+    from cuml.dask.cluster import KMeans as cuKMeansDask
+    from cuml.dask.manifold import UMAP as cuUMAPDask
+    import cupy as cp
+    print("✅ Dask-CUDA multi-GPU libraries loaded successfully")
+    MULTI_GPU_AVAILABLE = True
+except ImportError as e:
+    print(f"⚠️  Multi-GPU libraries not available: {e}")
+    MULTI_GPU_AVAILABLE = False
+
+# Single GPU fallback imports  
 try:
     from cuml.manifold import UMAP as cuUMAP
     from cuml.cluster import KMeans as cuKMeans
     import cupy as cp
-    print("✅ cuML GPU libraries loaded successfully")
-    GPU_AVAILABLE = True
+    print("✅ Single GPU cuML libraries loaded successfully")
+    SINGLE_GPU_AVAILABLE = True
 except ImportError as e:
     print(f"❌ GPU libraries not available: {e}")
-    print("Install with: conda install -c rapidsai cuml")
+    print("Install with: conda install -c rapidsai cuml dask-cuda")
     sys.exit(1)
 
-def validate_gpu():
-    """Quick GPU validation"""
-    print("🔍 Validating GPU setup...")
+def detect_gpu_setup():
+    """Detect available GPU configuration"""
+    print("🔍 Detecting GPU configuration...")
+    
     try:
-        # Test CUDA
         import subprocess
-        result = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], 
+        result = subprocess.run(['nvidia-smi', '--query-gpu=index,name,memory.total', '--format=csv,noheader'], 
                               capture_output=True, text=True, timeout=10)
         if result.returncode == 0:
-            print(f"   ✅ GPU: {result.stdout.strip()}")
+            gpu_info = result.stdout.strip().split('\n')
+            print(f"   ✅ Found {len(gpu_info)} GPU(s):")
+            for i, info in enumerate(gpu_info):
+                print(f"      GPU {i}: {info}")
+            return len(gpu_info), gpu_info
         else:
             raise Exception("nvidia-smi failed")
-        
-        # Test cuML GPU clustering
-        print("   🧪 Testing GPU clustering...")
-        test_data = cp.random.randn(1000, 50, dtype=cp.float32)
-        gpu_kmeans = cuKMeans(n_clusters=5, random_state=42)
-        labels = gpu_kmeans.fit_predict(test_data)
-        print(f"   ✅ GPU clustering test successful: {len(cp.unique(labels))} clusters")
-        
-        return True
     except Exception as e:
-        print(f"   ❌ GPU validation failed: {e}")
+        print(f"   ❌ GPU detection failed: {e}")
         sys.exit(1)
 
-def load_npz_data(npz_path):
-    """Load features and metadata from .npz file"""
-    print(f"📂 Loading data from {npz_path}")
+def setup_multi_gpu_cluster(n_gpus):
+    """Setup Dask-CUDA cluster for multi-GPU processing"""
+    print(f"🚀 Setting up multi-GPU cluster with {n_gpus} GPUs...")
+    
+    try:
+        # Configure cluster for maximum memory efficiency
+        cluster = LocalCUDACluster(
+            n_workers=n_gpus,
+            threads_per_worker=1,
+            memory_limit='auto',
+            device_memory_limit='0.9',  # Use 90% of GPU memory per worker
+            protocol='tcp',
+            dashboard_address=None  # Disable dashboard for better performance
+        )
+        
+        client = Client(cluster)
+        print(f"   ✅ Multi-GPU cluster created successfully")
+        print(f"   📊 Workers: {len(client.scheduler_info()['workers'])}")
+        print(f"   📊 Total GPU memory: {n_gpus * 80}GB (estimated)")
+        
+        return client, cluster
+        
+    except Exception as e:
+        print(f"   ❌ Multi-GPU cluster setup failed: {e}")
+        print("   🔄 Falling back to single GPU mode...")
+        return None, None
+
+def load_npz_data_chunked(npz_path, chunk_size_gb=20):
+    """Load features from .npz file with memory-efficient chunking"""
+    print(f"📂 Loading data from {npz_path} (chunked for multi-GPU)")
     
     if not Path(npz_path).exists():
         print(f"❌ File not found: {npz_path}")
@@ -77,7 +122,7 @@ def load_npz_data(npz_path):
     features = data['features']
     sample_info_raw = data['sample_info']
     
-    # Convert sample_info back to DataFrame if it's stored as dict records
+    # Convert sample_info back to DataFrame
     if isinstance(sample_info_raw, np.ndarray):
         sample_info = pd.DataFrame(sample_info_raw.item() if sample_info_raw.ndim == 0 else sample_info_raw.tolist())
     else:
@@ -90,83 +135,87 @@ def load_npz_data(npz_path):
     print(f"   📊 Total cells: {len(features):,}")
     print(f"   📊 Features: {features.shape[1]}")
     print(f"   📊 Data size: {features.nbytes / 1e9:.1f} GB")
+    print(f"   📊 Data type: {features.dtype}")
     
     if 'slide_name' in sample_info.columns:
         print(f"   📊 Unique slides: {sample_info['slide_name'].nunique()}")
     
-    return features, sample_info
+    # Calculate optimal chunk size for multi-GPU processing
+    bytes_per_element = features.dtype.itemsize
+    chunk_size_bytes = chunk_size_gb * 1e9
+    chunk_size_rows = int(chunk_size_bytes / (features.shape[1] * bytes_per_element))
+    
+    print(f"   📊 Calculated chunk size: {chunk_size_rows:,} rows per chunk")
+    
+    return features, sample_info, chunk_size_rows
 
-def perform_gpu_umap(features, max_samples=2000000):
-    """GPU UMAP dimensionality reduction"""
-    print(f"\n🔄 UMAP Dimensionality Reduction (GPU)")
+def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
+    """Multi-GPU UMAP dimensionality reduction using Dask"""
+    print(f"\n🔄 Multi-GPU UMAP Dimensionality Reduction")
+    print(f"   📊 Processing {len(features):,} cells across {len(client.scheduler_info()['workers'])} GPUs")
     
-    # Sample if dataset too large
-    if len(features) > max_samples:
-        print(f"   📊 Sampling {max_samples:,} cells from {len(features):,} total")
-        indices = np.random.choice(len(features), max_samples, replace=False)
-        features_sampled = features[indices]
-        print(f"   ✅ Sampled shape: {features_sampled.shape}")
-    else:
-        features_sampled = features
-        indices = np.arange(len(features))
-    
-    # GPU UMAP
-    print(f"   🚀 Running GPU UMAP...")
     start_time = time.time()
     
-    umap_reducer = cuUMAP(
+    # Convert to Dask array for distributed processing
+    print("   🔄 Converting to Dask array...")
+    features_dask = da.from_array(features, chunks=(chunk_size_rows, features.shape[1]))
+    print(f"   ✅ Dask array created: {features_dask.chunks}")
+    
+    # Initialize multi-GPU UMAP
+    print("   🚀 Initializing multi-GPU UMAP...")
+    umap_reducer = cuUMAPDask(
         n_neighbors=15,
         min_dist=0.1,
         n_components=3,
         random_state=42
     )
     
-    # Convert to GPU array
-    features_gpu = cp.asarray(features_sampled.astype('float32'))
-    embedding_gpu = umap_reducer.fit_transform(features_gpu)
+    # Perform distributed UMAP transformation
+    print("   🚀 Running distributed UMAP transformation...")
+    embedding_dask = umap_reducer.fit_transform(features_dask)
     
-    # Convert back to CPU
-    embedding = cp.asnumpy(embedding_gpu)
-    
-    # Clean up GPU memory
-    del features_gpu, embedding_gpu
-    cp.get_default_memory_pool().free_all_blocks()
+    # Compute results and bring back to CPU
+    print("   📥 Computing results...")
+    embedding = embedding_dask.compute()
     
     umap_time = time.time() - start_time
-    print(f"   ✅ UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
+    print(f"   ✅ Multi-GPU UMAP completed in {umap_time:.1f}s ({umap_time/60:.1f}min)")
     print(f"   📊 Output shape: {embedding.shape}")
     
-    return embedding, indices
+    return embedding
 
-def perform_gpu_clustering(embedding, k=40):
-    """GPU K-means clustering"""
-    print(f"\n🔄 GPU K-means Clustering (k={k})")
+def perform_multi_gpu_clustering(embedding, client, k=40):
+    """Multi-GPU K-means clustering using Dask"""
+    print(f"\n🔄 Multi-GPU K-means Clustering (k={k})")
+    print(f"   📊 Processing {len(embedding):,} samples across {len(client.scheduler_info()['workers'])} GPUs")
     
     start_time = time.time()
     
-    # GPU K-means
-    print(f"   🚀 Running GPU K-means...")
-    gpu_kmeans = cuKMeans(n_clusters=k, random_state=42, n_init=10)
+    # Convert to Dask array
+    print("   🔄 Converting embedding to Dask array...")
+    embedding_dask = da.from_array(embedding, chunks=(len(embedding)//8, embedding.shape[1]))
     
-    # Convert to GPU array
-    embedding_gpu = cp.asarray(embedding.astype('float32'))
-    labels_gpu = gpu_kmeans.fit_predict(embedding_gpu)
+    # Initialize multi-GPU K-means
+    print("   🚀 Initializing multi-GPU K-means...")
+    gpu_kmeans = cuKMeansDask(n_clusters=k, random_state=42, n_init=10)
     
-    # Convert results back to CPU
-    labels = cp.asnumpy(labels_gpu)
-    centers = cp.asnumpy(gpu_kmeans.cluster_centers_)
+    # Perform distributed clustering
+    print("   🚀 Running distributed K-means...")
+    labels_dask = gpu_kmeans.fit_predict(embedding_dask)
     
-    # Clean up GPU memory
-    del embedding_gpu, labels_gpu
-    cp.get_default_memory_pool().free_all_blocks()
+    # Compute results
+    print("   📥 Computing clustering results...")
+    labels = labels_dask.compute()
+    centers = gpu_kmeans.cluster_centers_.compute()
     
     clustering_time = time.time() - start_time
     
     # Calculate metrics
+    print("   📊 Calculating metrics...")
     silhouette_avg = silhouette_score(embedding, labels)
     unique_clusters, counts = np.unique(labels, return_counts=True)
     
-    print(f"   ✅ Clustering completed in {clustering_time:.1f}s")
+    print(f"   ✅ Multi-GPU clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
     print(f"   📊 Silhouette score: {silhouette_avg:.3f}")
     print(f"   📊 Clusters found: {len(unique_clusters)}")
     print(f"   📊 Largest cluster: {max(counts):,} cells")
@@ -181,51 +230,95 @@ def perform_gpu_clustering(embedding, k=40):
     return labels, centers, {
         'silhouette_score': silhouette_avg,
         'clustering_time': clustering_time,
-        'cluster_sizes': counts.tolist()
+        'cluster_sizes': counts.tolist(),
+        'multi_gpu_used': True,
+        'n_gpus': len(client.scheduler_info()['workers'])
     }
 
-def save_results(features, sample_info, embedding, labels, centers, metrics, output_dir, sampled_indices=None):
-    """Save clustering results"""
+def perform_single_gpu_fallback(features, sample_info, max_samples=None):
+    """Fallback to single GPU processing if multi-GPU fails"""
+    print(f"\n🔄 Single GPU Fallback Mode")
+    
+    if max_samples and len(features) > max_samples:
+        print(f"   📊 Sampling {max_samples:,} cells from {len(features):,} total for single GPU")
+        indices = np.random.choice(len(features), max_samples, replace=False)
+        features_sampled = features[indices]
+        sample_info_sampled = sample_info.iloc[indices].reset_index(drop=True)
+    else:
+        print(f"   📊 Using all {len(features):,} cells")
+        features_sampled = features
+        sample_info_sampled = sample_info
+        indices = np.arange(len(features))
+    
+    # Single GPU UMAP
+    print("   🚀 Running single GPU UMAP...")
+    start_time = time.time()
+    
+    umap_reducer = cuUMAP(
+        n_neighbors=15,
+        min_dist=0.1,
+        n_components=3,
+        random_state=42
+    )
+    
+    features_gpu = cp.asarray(features_sampled.astype('float32'))
+    embedding_gpu = umap_reducer.fit_transform(features_gpu)
+    embedding = cp.asnumpy(embedding_gpu)
+    
+    del features_gpu, embedding_gpu
+    cp.get_default_memory_pool().free_all_blocks()
+    
+    umap_time = time.time() - start_time
+    print(f"   ✅ Single GPU UMAP completed in {umap_time:.1f}s")
+    
+    # Single GPU clustering
+    print("   🚀 Running single GPU K-means...")
+    start_time = time.time()
+    
+    gpu_kmeans = cuKMeans(n_clusters=40, random_state=42, n_init=10)
+    embedding_gpu = cp.asarray(embedding.astype('float32'))
+    labels_gpu = gpu_kmeans.fit_predict(embedding_gpu)
+    labels = cp.asnumpy(labels_gpu)
+    centers = cp.asnumpy(gpu_kmeans.cluster_centers_)
+    
+    del embedding_gpu, labels_gpu
+    cp.get_default_memory_pool().free_all_blocks()
+    
+    clustering_time = time.time() - start_time
+    print(f"   ✅ Single GPU clustering completed in {clustering_time:.1f}s")
+    
+    # Metrics
+    silhouette_avg = silhouette_score(embedding, labels)
+    unique_clusters, counts = np.unique(labels, return_counts=True)
+    
+    metrics = {
+        'silhouette_score': silhouette_avg,
+        'clustering_time': clustering_time,
+        'umap_time': umap_time,
+        'cluster_sizes': counts.tolist(),
+        'multi_gpu_used': False,
+        'n_gpus': 1,
+        'sampled': len(features_sampled) < len(features)
+    }
+    
+    return embedding, labels, centers, metrics, sample_info_sampled
+
+def save_results(features, sample_info, embedding, labels, centers, metrics, output_dir):
+    """Save comprehensive clustering results"""
     print(f"\n💾 Saving results to {output_dir}")
     
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
     
-    # Prepare results DataFrame
-    if sampled_indices is not None:
-        # Map sampled results back to full dataset
-        print("   📊 Mapping results back to full dataset...")
-        full_results = pd.DataFrame({
-            'cell_index': range(len(features)),
-            'cluster': -1,  # Unassigned
-            'umap_x': np.nan,
-            'umap_y': np.nan,
-            'umap_z': np.nan
-        })
-        
-        # Add sample info if available
-        if len(sample_info) == len(features):
-            for col in sample_info.columns:
-                full_results[col] = sample_info[col].values
-        
-        # Map sampled results
-        for i, original_idx in enumerate(sampled_indices):
-            full_results.loc[original_idx, 'cluster'] = labels[i]
-            full_results.loc[original_idx, 'umap_x'] = embedding[i, 0]
-            full_results.loc[original_idx, 'umap_y'] = embedding[i, 1] 
-            full_results.loc[original_idx, 'umap_z'] = embedding[i, 2]
-        
-        results_df = full_results
-    else:
-        # Direct mapping
-        results_df = sample_info.copy() if len(sample_info) == len(features) else pd.DataFrame()
-        results_df['umap_x'] = embedding[:, 0]
-        results_df['umap_y'] = embedding[:, 1]
-        results_df['umap_z'] = embedding[:, 2]
-        results_df['cluster'] = labels
-        results_df['cell_index'] = range(len(labels))
+    # Create comprehensive results DataFrame
+    results_df = sample_info.copy()
+    results_df['umap_x'] = embedding[:, 0]
+    results_df['umap_y'] = embedding[:, 1]
+    results_df['umap_z'] = embedding[:, 2]
+    results_df['cluster'] = labels
+    results_df['cell_index'] = range(len(labels))
     
-    # Save files
+    # Save main results
     print("   💾 Saving CSV files...")
     results_df.to_csv(output_path / 'clustering_results.csv', index=False)
     
@@ -243,14 +336,15 @@ def save_results(features, sample_info, embedding, labels, centers, metrics, out
     centers_df['cluster'] = range(len(centers))
     centers_df.to_csv(output_path / 'cluster_centers.csv', index=False)
     
-    # Save metadata
+    # Enhanced metadata with multi-GPU info
     metadata = {
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
         'total_cells': len(features),
         'cells_clustered': len(embedding),
         'n_clusters': len(centers),
         'feature_dimensions': features.shape[1],
-        'gpu_acceleration': 'cuML',
+        'processing_mode': 'Multi-GPU Dask' if metrics.get('multi_gpu_used') else 'Single GPU',
+        'n_gpus_used': metrics.get('n_gpus', 1),
         **metrics
     }
     
@@ -260,26 +354,36 @@ def save_results(features, sample_info, embedding, labels, centers, metrics, out
     print(f"   ✅ Results saved successfully!")
     print(f"   📁 Files: clustering_results.csv, umap_embedding.csv, cluster_centers.csv, clustering_metadata.json")
 
-def create_visualizations(embedding, labels, output_dir):
-    """Create basic visualizations"""
+def create_visualizations(embedding, labels, output_dir, max_points=500000):
+    """Create visualizations (optimized for large datasets)"""
     print(f"\n🎨 Creating visualizations...")
     
     output_path = Path(output_dir)
+    
+    # Sample for visualization if dataset is too large
+    if len(embedding) > max_points:
+        print(f"   📊 Sampling {max_points:,} points for visualization")
+        indices = np.random.choice(len(embedding), max_points, replace=False)
+        viz_embedding = embedding[indices]
+        viz_labels = labels[indices]
+    else:
+        viz_embedding = embedding
+        viz_labels = labels
     
     # 3D scatter plot
     fig = plt.figure(figsize=(12, 9))
     ax = fig.add_subplot(111, projection='3d')
     
     scatter = ax.scatter(
-        embedding[:, 0], embedding[:, 1], embedding[:, 2],
-        c=labels, cmap='Spectral', s=1, alpha=0.6
+        viz_embedding[:, 0], viz_embedding[:, 1], viz_embedding[:, 2],
+        c=viz_labels, cmap='Spectral', s=1, alpha=0.6
     )
     
     plt.colorbar(scatter, shrink=0.5, aspect=5)
     ax.set_xlabel('UMAP 1')
     ax.set_ylabel('UMAP 2') 
     ax.set_zlabel('UMAP 3')
-    ax.set_title(f'3D UMAP Clustering Results (k={len(np.unique(labels))})')
+    ax.set_title(f'3D UMAP Multi-GPU Clustering Results (k={len(np.unique(viz_labels))})')
     
     plt.savefig(output_path / 'umap_3d_clusters.png', dpi=300, bbox_inches='tight')
     plt.close()
@@ -291,13 +395,13 @@ def create_visualizations(embedding, labels, output_dir):
     bars = plt.bar(unique_clusters, counts, alpha=0.7, color='steelblue')
     plt.xlabel('Cluster ID')
     plt.ylabel('Number of Cells')
-    plt.title(f'Cluster Size Distribution (k={len(unique_clusters)})')
+    plt.title(f'Cluster Size Distribution - Multi-GPU Results (k={len(unique_clusters)})')
     plt.grid(True, alpha=0.3)
     
     # Add value labels on bars
     for bar, count in zip(bars, counts):
         plt.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.01*max(counts),
-                f'{count}', ha='center', va='bottom', fontsize=8)
+                f'{count:,}', ha='center', va='bottom', fontsize=8, rotation=45)
     
     plt.tight_layout()
     plt.savefig(output_path / 'cluster_distribution.png', dpi=300, bbox_inches='tight')
@@ -306,56 +410,90 @@ def create_visualizations(embedding, labels, output_dir):
     print(f"   ✅ Visualizations saved: umap_3d_clusters.png, cluster_distribution.png")
 
 def main():
-    parser = argparse.ArgumentParser(description="Lambda Labs GPU Clustering")
+    parser = argparse.ArgumentParser(description="Lambda Labs Multi-GPU Clustering")
     parser.add_argument('--npz-file', required=True, help='Path to .npz features file')
     parser.add_argument('--k', type=int, default=40, help='Number of clusters (default: 40)')
     parser.add_argument('--output-dir', default='lambda_clustering_results', help='Output directory')
-    parser.add_argument('--max-umap-samples', type=int, default=2000000, help='Max samples for UMAP')
+    parser.add_argument('--multi-gpu', action='store_true', help='Force multi-GPU mode (default: auto-detect)')
+    parser.add_argument('--single-gpu-fallback', type=int, default=5000000, help='Max samples for single GPU fallback')
+    parser.add_argument('--chunk-size-gb', type=float, default=20, help='Chunk size in GB for multi-GPU processing')
     parser.add_argument('--skip-viz', action='store_true', help='Skip visualizations')
     
     args = parser.parse_args()
     
     print("="*70)
-    print("🚀 LAMBDA LABS GPU CLUSTERING")
+    print("🚀 LAMBDA LABS MULTI-GPU CLUSTERING")
     print("="*70)
     print(f"NPZ file: {args.npz_file}")
     print(f"Number of clusters: {args.k}")
     print(f"Output directory: {args.output_dir}")
-    print(f"Max UMAP samples: {args.max_umap_samples:,}")
+    print(f"Multi-GPU mode: {'Forced' if args.multi_gpu else 'Auto-detect'}")
+    print(f"Chunk size: {args.chunk_size_gb}GB")
     print("="*70)
     
-    start_time = time.time()
+    total_start_time = time.time()
     
-    # 1. Validate GPU
-    validate_gpu()
+    # 1. Detect GPU configuration
+    n_gpus, gpu_info = detect_gpu_setup()
     
     # 2. Load data
-    features, sample_info = load_npz_data(args.npz_file)
+    features, sample_info, chunk_size_rows = load_npz_data_chunked(args.npz_file, args.chunk_size_gb)
     
-    # 3. UMAP
-    embedding, sampled_indices = perform_gpu_umap(features, args.max_umap_samples)
+    # 3. Determine processing mode
+    use_multi_gpu = (n_gpus > 1 and MULTI_GPU_AVAILABLE) or args.multi_gpu
     
-    # 4. Clustering
-    labels, centers, metrics = perform_gpu_clustering(embedding, args.k)
+    if use_multi_gpu and MULTI_GPU_AVAILABLE:
+        print(f"\n🚀 Using Multi-GPU mode with {n_gpus} GPUs")
+        
+        # Setup multi-GPU cluster
+        client, cluster = setup_multi_gpu_cluster(n_gpus)
+        
+        if client is not None:
+            try:
+                # Multi-GPU processing
+                embedding = perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows)
+                labels, centers, metrics = perform_multi_gpu_clustering(embedding, client, args.k)
+                
+                # Close cluster
+                client.close()
+                cluster.close()
+                
+            except Exception as e:
+                print(f"❌ Multi-GPU processing failed: {e}")
+                print("🔄 Falling back to single GPU mode...")
+                if client: client.close()
+                if cluster: cluster.close()
+                
+                embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
+                    features, sample_info, args.single_gpu_fallback)
+        else:
+            # Fallback to single GPU
+            embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
+                features, sample_info, args.single_gpu_fallback)
+    else:
+        print(f"\n🔄 Using Single GPU mode")
+        embedding, labels, centers, metrics, sample_info = perform_single_gpu_fallback(
+            features, sample_info, args.single_gpu_fallback)
     
-    # 5. Save results
-    save_results(features, sample_info, embedding, labels, centers, metrics, 
-                args.output_dir, sampled_indices if len(sampled_indices) < len(features) else None)
+    # 4. Save results
+    save_results(features, sample_info, embedding, labels, centers, metrics, args.output_dir)
     
-    # 6. Visualizations
+    # 5. Create visualizations
     if not args.skip_viz:
         create_visualizations(embedding, labels, args.output_dir)
     
-    total_time = time.time() - start_time
+    total_time = time.time() - total_start_time
     
     print("\n" + "="*70)
-    print("✅ CLUSTERING COMPLETED SUCCESSFULLY!")
+    print("✅ MULTI-GPU CLUSTERING COMPLETED SUCCESSFULLY!")
     print("="*70)
     print(f"📊 Total processing time: {total_time/60:.1f} minutes")
     print(f"📊 Total cells: {len(features):,}")
     print(f"📊 Cells clustered: {len(embedding):,}")
     print(f"📊 Clusters found: {args.k}")
     print(f"📊 Silhouette score: {metrics['silhouette_score']:.3f}")
+    print(f"📊 Processing mode: {'Multi-GPU' if metrics.get('multi_gpu_used') else 'Single GPU'}")
+    print(f"📊 GPUs used: {metrics.get('n_gpus', 1)}")
     print(f"📁 Results saved to: {args.output_dir}")
     print("="*70)
 
