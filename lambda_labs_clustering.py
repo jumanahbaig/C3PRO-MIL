@@ -161,15 +161,35 @@ def perform_multi_gpu_umap(features, sample_info, client, chunk_size_rows):
     features_dask = da.from_array(features, chunks=(chunk_size_rows, features.shape[1]))
     print(f"   ✅ Dask array created: {features_dask.chunks}")
     
-    # Initialize multi-GPU UMAP
+    # Initialize multi-GPU UMAP with multiple fallback approaches
     print("   🚀 Initializing multi-GPU UMAP...")
-    umap_reducer = cuUMAPDask(
-        n_neighbors=15,
-        min_dist=0.1,
-        n_components=3,
-        random_state=42,
-        model="umap"
-    )
+    umap_reducer = None
+    
+    # Try approach 1: Basic initialization (most likely to work)
+    try:
+        umap_reducer = cuUMAPDask(
+            n_neighbors=15,
+            min_dist=0.1,
+            n_components=3,
+            random_state=42
+        )
+        print("   ✅ cuUMAPDask initialized successfully")
+    except Exception as e:
+        print(f"   ⚠️  Basic cuUMAPDask failed: {e}")
+        
+        # Try approach 2: With explicit client
+        try:
+            umap_reducer = cuUMAPDask(
+                n_neighbors=15,
+                min_dist=0.1,
+                n_components=3,
+                random_state=42,
+                client=client
+            )
+            print("   ✅ cuUMAPDask with client initialized successfully")
+        except Exception as e2:
+            print(f"   ⚠️  Client-based cuUMAPDask failed: {e2}")
+            raise Exception(f"All cuUMAPDask initialization methods failed: {e}, {e2}")
     
     # Perform distributed UMAP transformation
     print("   🚀 Running distributed UMAP transformation...")
@@ -239,17 +259,13 @@ def perform_multi_gpu_clustering(embedding, client, k=40):
 def perform_single_gpu_fallback(features, sample_info, max_samples=None):
     """Fallback to single GPU processing if multi-GPU fails"""
     print(f"\n🔄 Single GPU Fallback Mode")
+    print(f"   📊 Processing FULL dataset: {len(features):,} cells (NO SAMPLING)")
+    print(f"   ⚠️  Warning: This may take longer on single GPU, but preserves all data")
     
-    if max_samples and len(features) > max_samples:
-        print(f"   📊 Sampling {max_samples:,} cells from {len(features):,} total for single GPU")
-        indices = np.random.choice(len(features), max_samples, replace=False)
-        features_sampled = features[indices]
-        sample_info_sampled = sample_info.iloc[indices].reset_index(drop=True)
-    else:
-        print(f"   📊 Using all {len(features):,} cells")
-        features_sampled = features
-        sample_info_sampled = sample_info
-        indices = np.arange(len(features))
+    # Always use full dataset - no sampling
+    features_sampled = features
+    sample_info_sampled = sample_info
+    indices = np.arange(len(features))
     
     # Single GPU UMAP
     print("   🚀 Running single GPU UMAP...")
