@@ -345,8 +345,9 @@ def perform_manual_multi_gpu_umap(features, client, chunk_size_rows):
     # Now transform all data in chunks across GPUs
     print(f"   🚀 Transforming all {len(features):,} cells across {n_workers} GPUs...")
     
-    # Split data into chunks for each GPU
-    chunk_size = max(chunk_size_rows, len(features) // n_workers)  # Ensure at least one chunk per GPU
+    # Split data into chunks respecting the user's GB limit
+    # Use the smaller chunk size from --chunk-size-gb parameter to avoid msgpack errors
+    chunk_size = chunk_size_rows  # Respect user's GB specification, not worker count
     chunks = []
     
     for i in range(0, len(features), chunk_size):
@@ -354,7 +355,7 @@ def perform_manual_multi_gpu_umap(features, client, chunk_size_rows):
         chunk_data = features[i:end_idx]
         chunks.append((i, end_idx, chunk_data))
     
-    print(f"   📦 Created {len(chunks)} chunks for processing")
+    print(f"   📦 Created {len(chunks)} chunks for processing (~{chunk_data.nbytes/1e9:.1f}GB each)")
     
     # Define transform function for each chunk
     def transform_chunk(chunk_info, sample_data):
