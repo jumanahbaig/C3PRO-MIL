@@ -24,6 +24,7 @@ import sys
 import time
 import json
 import argparse
+import pickle
 from pathlib import Path
 import matplotlib.pyplot as plt
 from sklearn.metrics import silhouette_score
@@ -104,6 +105,50 @@ def setup_multi_gpu_cluster(n_gpus):
         print(f"   ❌ Multi-GPU cluster setup failed: {e}")
         print("   🔄 Falling back to single GPU mode...")
         return None, None
+
+def save_data_cache(features, sample_info, chunk_size_rows, cache_file="data_cache.pkl"):
+    """Save loaded data to cache for faster subsequent runs"""
+    print(f"💾 Saving data cache to {cache_file}...")
+    start_time = time.time()
+    
+    cache_data = {
+        'features': features,
+        'sample_info': sample_info,
+        'chunk_size_rows': chunk_size_rows,
+        'timestamp': time.time(),
+        'shape': features.shape,
+        'size_gb': features.nbytes / 1e9
+    }
+    
+    with open(cache_file, 'wb') as f:
+        pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
+    
+    cache_time = time.time() - start_time
+    print(f"✅ Data cache saved in {cache_time:.1f}s")
+    print(f"   📁 Cache file size: {Path(cache_file).stat().st_size / 1e9:.1f} GB")
+    
+def load_data_cache(cache_file="data_cache.pkl"):
+    """Load data from cache (much faster than reloading NPZ)"""
+    if not Path(cache_file).exists():
+        print(f"❌ Cache file not found: {cache_file}")
+        return None
+    
+    print(f"📂 Loading data from cache: {cache_file}")
+    start_time = time.time()
+    
+    with open(cache_file, 'rb') as f:
+        cache_data = pickle.load(f)
+    
+    load_time = time.time() - start_time
+    
+    print(f"✅ Data loaded from cache in {load_time:.1f}s (vs ~15min from NPZ!)")
+    print(f"   📊 Shape: {cache_data['shape']}")
+    print(f"   📊 Total cells: {cache_data['shape'][0]:,}")
+    print(f"   📊 Features: {cache_data['shape'][1]}")
+    print(f"   📊 Data size: {cache_data['size_gb']:.1f} GB")
+    print(f"   📊 Cache created: {time.ctime(cache_data['timestamp'])}")
+    
+    return cache_data['features'], cache_data['sample_info'], cache_data['chunk_size_rows']
 
 def load_npz_data_chunked(npz_path, chunk_size_gb=20):
     """Load features from .npz file with memory-efficient chunking"""
@@ -427,8 +472,10 @@ def create_visualizations(embedding, labels, output_dir, max_points=500000):
     print(f"   ✅ Visualizations saved: umap_3d_clusters.png, cluster_distribution.png")
 
 def main():
-    parser = argparse.ArgumentParser(description="Lambda Labs Multi-GPU Clustering")
-    parser.add_argument('--npz-file', required=True, help='Path to .npz features file')
+    parser = argparse.ArgumentParser(description="Lambda Labs Multi-GPU Clustering with Caching")
+    parser.add_argument('--npz-file', help='Path to .npz features file')
+    parser.add_argument('--use-cache', action='store_true', help='Use cached data instead of loading NPZ')
+    parser.add_argument('--cache-file', default='data_cache.pkl', help='Cache file path')
     parser.add_argument('--k', type=int, default=40, help='Number of clusters (default: 40)')
     parser.add_argument('--output-dir', default='lambda_clustering_results', help='Output directory')
     parser.add_argument('--multi-gpu', action='store_true', help='Force multi-GPU mode (default: auto-detect)')
@@ -439,9 +486,12 @@ def main():
     args = parser.parse_args()
     
     print("="*70)
-    print("🚀 LAMBDA LABS MULTI-GPU CLUSTERING")
+    print("🚀 LAMBDA LABS MULTI-GPU CLUSTERING (CACHED)")
     print("="*70)
-    print(f"NPZ file: {args.npz_file}")
+    print(f"Use cache: {args.use_cache}")
+    if not args.use_cache:
+        print(f"NPZ file: {args.npz_file}")
+    print(f"Cache file: {args.cache_file}")
     print(f"Number of clusters: {args.k}")
     print(f"Output directory: {args.output_dir}")
     print(f"Multi-GPU mode: {'Forced' if args.multi_gpu else 'Auto-detect'}")
@@ -453,8 +503,23 @@ def main():
     # 1. Detect GPU configuration
     n_gpus, gpu_info = detect_gpu_setup()
     
-    # 2. Load data
-    features, sample_info, chunk_size_rows = load_npz_data_chunked(args.npz_file, args.chunk_size_gb)
+    # 2. Load data (from cache or NPZ)
+    if args.use_cache:
+        # Load from cache (much faster!)
+        cache_result = load_data_cache(args.cache_file)
+        if cache_result is None:
+            print("❌ Cache not found. Run without --use-cache first to create cache.")
+            sys.exit(1)
+        features, sample_info, chunk_size_rows = cache_result
+    else:
+        # Load from NPZ and create cache
+        if not args.npz_file:
+            print("❌ --npz-file required when not using cache")
+            sys.exit(1)
+        features, sample_info, chunk_size_rows = load_npz_data_chunked(args.npz_file, args.chunk_size_gb)
+        
+        # Save cache for next time
+        save_data_cache(features, sample_info, chunk_size_rows, args.cache_file)
     
     # 3. Determine processing mode
     use_multi_gpu = (n_gpus > 1 and MULTI_GPU_AVAILABLE) or args.multi_gpu
@@ -512,6 +577,8 @@ def main():
     print(f"📊 Processing mode: {'Multi-GPU' if metrics.get('multi_gpu_used') else 'Single GPU'}")
     print(f"📊 GPUs used: {metrics.get('n_gpus', 1)}")
     print(f"📁 Results saved to: {args.output_dir}")
+    print(f"💾 Cache saved to: {args.cache_file}")
+    print("💡 Next run: Use --use-cache to skip data loading!")
     print("="*70)
 
 if __name__ == "__main__":
