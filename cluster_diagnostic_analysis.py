@@ -31,11 +31,11 @@ def extract_diagnostic_from_path(tile_filename):
     
     filename_str = str(tile_filename).lower()
     
-    # Check for cancer patterns
-    if any(pattern in filename_str for pattern in ['cancer100', 'cancer200', 'cancer300']):
-        return 'cancer'
-    elif any(pattern in filename_str for pattern in ['nocancer100', 'nocancer200']):
+    # Check for NO cancer patterns FIRST (to avoid matching "cancer" in "nocancer")
+    if any(pattern in filename_str for pattern in ['nocancer100', 'nocancer200']):
         return 'no_cancer'
+    elif any(pattern in filename_str for pattern in ['cancer100', 'cancer200', 'cancer300']):
+        return 'cancer'
     else:
         return 'unknown'
 
@@ -203,29 +203,42 @@ def create_comprehensive_visualizations(df, contingency_table, proportions, resu
     # 2. Chi-square results volcano plot
     plt.figure(figsize=(12, 8))
     
-    # Create volcano plot
-    x = np.log2(results_df['odds_ratio'].replace([np.inf, -np.inf], np.nan))
-    y = -np.log10(results_df['p_value'])
+    # Only create volcano plot if we have valid odds ratios
+    if len(results_df) > 0 and results_df['odds_ratio'].notna().any():
+        # Create volcano plot
+        valid_data = results_df[results_df['odds_ratio'].notna() & (results_df['odds_ratio'] > 0) & (results_df['odds_ratio'] != np.inf)]
+        
+        if len(valid_data) > 0:
+            x = np.log2(valid_data['odds_ratio'])
+            y = -np.log10(valid_data['p_value'])
+            
+            # Color points by significance
+            colors = ['red' if sig else 'gray' for sig in valid_data['significant']]
+            
+            plt.scatter(x, y, c=colors, alpha=0.7, s=50)
+            
+            # Add cluster labels for significant points
+            for _, row in valid_data[valid_data['significant']].iterrows():
+                plt.annotate(f"C{row['cluster']}", 
+                            (np.log2(row['odds_ratio']), -np.log10(row['p_value'])),
+                            xytext=(5, 5), textcoords='offset points', fontsize=9)
+            
+            plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+            plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
+            plt.xlabel('log2(Odds Ratio)')
+            plt.ylabel('-log10(p-value)')
+            plt.title('Volcano Plot: Cluster Association with Cancer vs No Cancer')
+            plt.legend()
+            plt.grid(True, alpha=0.3)
+        else:
+            plt.text(0.5, 0.5, 'No valid odds ratios to display\n(insufficient data variation)', 
+                    transform=plt.gca().transAxes, ha='center', va='center', fontsize=14)
+            plt.title('Volcano Plot: Cluster Association with Cancer vs No Cancer')
+    else:
+        plt.text(0.5, 0.5, 'No statistical analysis possible\n(insufficient diagnostic variation)', 
+                transform=plt.gca().transAxes, ha='center', va='center', fontsize=14)
+        plt.title('Volcano Plot: Cluster Association with Cancer vs No Cancer')
     
-    # Color points by significance
-    colors = ['red' if sig else 'gray' for sig in results_df['significant']]
-    
-    plt.scatter(x, y, c=colors, alpha=0.7, s=50)
-    
-    # Add cluster labels for significant points
-    for _, row in results_df[results_df['significant']].iterrows():
-        if not np.isnan(row['odds_ratio']) and row['odds_ratio'] > 0:
-            plt.annotate(f"C{row['cluster']}", 
-                        (np.log2(row['odds_ratio']), -np.log10(row['p_value'])),
-                        xytext=(5, 5), textcoords='offset points', fontsize=9)
-    
-    plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-    plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
-    plt.xlabel('log2(Odds Ratio)')
-    plt.ylabel('-log10(p-value)')
-    plt.title('Volcano Plot: Cluster Association with Cancer vs No Cancer')
-    plt.legend()
-    plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.savefig(output_path / 'volcano_plot.png', dpi=300, bbox_inches='tight')
     plt.close()
