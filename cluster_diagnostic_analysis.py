@@ -321,6 +321,7 @@ def create_cluster_sample_visualizations(results_df, output_dir, cluster_samples
     # Auto-detect cluster samples directory
     if cluster_samples_dir is None:
         possible_dirs = [
+            Path.cwd() / 'output' / 'cluster_samples',
             Path.cwd() / 'cluster_samples',
             Path.cwd() / 'cluster_tile_samples', 
             Path.cwd() / 'Downloads' / 'cluster_samples',
