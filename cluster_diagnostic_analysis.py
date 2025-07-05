@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""
+Cluster Diagnostic Analysis Script
+Statistical analysis to identify clusters significantly associated with cancer vs no cancer
+
+Usage:
+    python cluster_diagnostic_analysis.py --clustering-results clustering_results.csv --output-dir diagnostic_analysis_results
+
+Features:
+    - Extracts diagnostic from tile_filename (Cancer100/200/300 vs NoCancer100/200)
+    - Chi-square tests for cluster-diagnosis associations
+    - Visualizations of cluster distributions by diagnosis
+    - Comprehensive statistical reporting with multiple testing correction
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.stats import chi2_contingency, fisher_exact
+import argparse
+from pathlib import Path
+import json
+import warnings
+warnings.filterwarnings('ignore')
+
+def extract_diagnostic_from_path(tile_filename):
+    """Extract diagnostic from tile_filename path"""
+    if pd.isna(tile_filename) or tile_filename == '':
+        return 'unknown'
+    
+    filename_str = str(tile_filename).lower()
+    
+    # Check for cancer patterns
+    if any(pattern in filename_str for pattern in ['cancer100', 'cancer200', 'cancer300']):
+        return 'cancer'
+    elif any(pattern in filename_str for pattern in ['nocancer100', 'nocancer200']):
+        return 'no_cancer'
+    else:
+        return 'unknown'
+
+def load_and_prepare_data(clustering_file):
+    """Load clustering results and extract diagnostic information"""
+    print("📂 Loading clustering results...")
+    
+    df = pd.read_csv(clustering_file)
+    
+    print(f"   📊 Total rows: {len(df):,}")
+    print(f"   📊 Columns: {list(df.columns)}")
+    
+    # Check for required columns
+    if 'tile_filename' not in df.columns:
+        raise ValueError("❌ 'tile_filename' column not found in clustering results!")
+    
+    if 'cluster' not in df.columns:
+        raise ValueError("❌ 'cluster' column not found in clustering results!")
+    
+    # Extract diagnostic from tile_filename
+    print("\n🔍 Extracting diagnostic from tile_filename...")
+    df['diagnostic'] = df['tile_filename'].apply(extract_diagnostic_from_path)
+    
+    # Display diagnostic distribution
+    diagnostic_counts = df['diagnostic'].value_counts()
+    print(f"   📊 Diagnostic distribution:")
+    for diag, count in diagnostic_counts.items():
+        percentage = (count / len(df)) * 100
+        print(f"      {diag}: {count:,} cells ({percentage:.1f}%)")
+    
+    # Filter out unknown diagnostics for analysis
+    df_filtered = df[df['diagnostic'] != 'unknown'].copy()
+    
+    print(f"\n   ✅ Filtered data: {len(df_filtered):,} cells with known diagnosis")
+    print(f"   📊 Unique clusters: {df_filtered['cluster'].nunique()}")
+    
+    return df_filtered
+
+def calculate_cluster_proportions(df):
+    """Calculate cluster proportions per diagnostic"""
+    print("\n📊 Calculating cluster proportions per diagnostic...")
+    
+    # Create contingency table
+    contingency_table = pd.crosstab(df['diagnostic'], df['cluster'])
+    
+    # Calculate proportions
+    proportions = contingency_table.div(contingency_table.sum(axis=1), axis=0)
+    
+    print(f"   ✅ Contingency table shape: {contingency_table.shape}")
+    print(f"   ✅ Clusters analyzed: {len(contingency_table.columns)}")
+    
+    return contingency_table, proportions
+
+def perform_chi_square_analysis(contingency_table, alpha=0.05):
+    """Perform chi-square tests for cluster-diagnosis associations"""
+    print("\n🔬 Performing Chi-square Analysis...")
+    
+    results = []
+    
+    # Overall chi-square test
+    chi2_overall, p_overall, dof, expected = chi2_contingency(contingency_table)
+    
+    print(f"   📊 Overall chi-square test:")
+    print(f"      χ² = {chi2_overall:.3f}, p = {p_overall:.2e}, dof = {dof}")
+    
+    # Individual cluster tests (2x2 tables)
+    for cluster in contingency_table.columns:
+        # Create 2x2 table for this cluster vs all others
+        cluster_counts = contingency_table[cluster]
+        other_counts = contingency_table.drop(columns=[cluster]).sum(axis=1)
+        
+        # 2x2 contingency table
+        table_2x2 = pd.DataFrame({
+            'cluster': cluster_counts,
+            'other': other_counts
+        })
+        
+        # Perform chi-square test
+        try:
+            chi2, p_value, dof, expected = chi2_contingency(table_2x2)
+            
+            # Effect size (Cramer's V)
+            n = table_2x2.sum().sum()
+            cramers_v = np.sqrt(chi2 / (n * (min(table_2x2.shape) - 1)))
+            
+            # Odds ratio for cancer vs no_cancer
+            if 'cancer' in table_2x2.index and 'no_cancer' in table_2x2.index:
+                a = table_2x2.loc['cancer', 'cluster']
+                b = table_2x2.loc['cancer', 'other']
+                c = table_2x2.loc['no_cancer', 'cluster']
+                d = table_2x2.loc['no_cancer', 'other']
+                
+                if b > 0 and d > 0:
+                    odds_ratio = (a * d) / (b * c) if c > 0 else float('inf')
+                else:
+                    odds_ratio = float('inf')
+            else:
+                odds_ratio = None
+            
+            # Calculate proportions
+            cancer_prop = table_2x2.loc['cancer', 'cluster'] / table_2x2.loc['cancer'].sum() if 'cancer' in table_2x2.index else 0
+            no_cancer_prop = table_2x2.loc['no_cancer', 'cluster'] / table_2x2.loc['no_cancer'].sum() if 'no_cancer' in table_2x2.index else 0
+            
+            results.append({
+                'cluster': cluster,
+                'chi2_statistic': chi2,
+                'p_value': p_value,
+                'cramers_v': cramers_v,
+                'odds_ratio': odds_ratio,
+                'cancer_proportion': cancer_prop,
+                'no_cancer_proportion': no_cancer_prop,
+                'enriched_in': 'cancer' if cancer_prop > no_cancer_prop else 'no_cancer',
+                'significant': p_value < alpha
+            })
+            
+        except Exception as e:
+            print(f"   ⚠️  Error analyzing cluster {cluster}: {e}")
+            continue
+    
+    results_df = pd.DataFrame(results)
+    
+    if len(results_df) > 0:
+        # Multiple testing correction (Bonferroni)
+        results_df['p_value_bonferroni'] = results_df['p_value'] * len(results_df)
+        results_df['p_value_bonferroni'] = results_df['p_value_bonferroni'].clip(upper=1.0)
+        results_df['significant_bonferroni'] = results_df['p_value_bonferroni'] < alpha
+        
+        # Sort by p-value
+        results_df = results_df.sort_values('p_value')
+        
+        print(f"\n   ✅ Significant associations (p < {alpha}): {results_df['significant'].sum()}")
+        print(f"   ✅ Significant after Bonferroni correction: {results_df['significant_bonferroni'].sum()}")
+        
+        # Print top significant results
+        significant_results = results_df[results_df['significant']].head(10)
+        if len(significant_results) > 0:
+            print(f"\n   🔍 Top significant clusters:")
+            for _, row in significant_results.iterrows():
+                enrichment = "↑" if row['enriched_in'] == 'cancer' else "↓"
+                print(f"      Cluster {row['cluster']:2d}: p={row['p_value']:.2e} {enrichment} {row['enriched_in']} (OR={row['odds_ratio']:.2f})")
+    
+    return results_df, chi2_overall, p_overall
+
+def create_comprehensive_visualizations(df, contingency_table, proportions, results_df, output_dir):
+    """Create comprehensive visualizations"""
+    print("\n🎨 Creating visualizations...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Set style
+    plt.style.use('seaborn-v0_8')
+    
+    # 1. Cluster proportions heatmap
+    plt.figure(figsize=(15, 6))
+    sns.heatmap(proportions, annot=True, fmt='.3f', cmap='RdYlBu_r', 
+                cbar_kws={'label': 'Proportion'})
+    plt.title('Cluster Proportions by Diagnosis')
+    plt.xlabel('Cluster')
+    plt.ylabel('Diagnosis')
+    plt.tight_layout()
+    plt.savefig(output_path / 'cluster_proportions_heatmap.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    # 2. Chi-square results volcano plot
+    plt.figure(figsize=(12, 8))
+    
+    # Create volcano plot
+    x = np.log2(results_df['odds_ratio'].replace([np.inf, -np.inf], np.nan))
+    y = -np.log10(results_df['p_value'])
+    
+    # Color points by significance
+    colors = ['red' if sig else 'gray' for sig in results_df['significant']]
+    
+    plt.scatter(x, y, c=colors, alpha=0.7, s=50)
+    
+    # Add cluster labels for significant points
+    for _, row in results_df[results_df['significant']].iterrows():
+        if not np.isnan(row['odds_ratio']) and row['odds_ratio'] > 0:
+            plt.annotate(f"C{row['cluster']}", 
+                        (np.log2(row['odds_ratio']), -np.log10(row['p_value'])),
+                        xytext=(5, 5), textcoords='offset points', fontsize=9)
+    
+    plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+    plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
+    plt.xlabel('log2(Odds Ratio)')
+    plt.ylabel('-log10(p-value)')
+    plt.title('Volcano Plot: Cluster Association with Cancer vs No Cancer')
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(output_path / 'volcano_plot.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    # 3. Cluster distribution comparison
+    fig, axes = plt.subplots(2, 2, figsize=(15, 10))
+    
+    # Raw counts
+    contingency_table.plot(kind='bar', ax=axes[0,0], rot=45)
+    axes[0,0].set_title('Raw Cluster Counts by Diagnosis')
+    axes[0,0].set_ylabel('Number of Cells')
+    axes[0,0].legend(title='Cluster')
+    
+    # Proportions
+    proportions.plot(kind='bar', ax=axes[0,1], rot=45)
+    axes[0,1].set_title('Cluster Proportions by Diagnosis')
+    axes[0,1].set_ylabel('Proportion')
+    axes[0,1].legend(title='Cluster')
+    
+    # Top significant clusters
+    if len(results_df) > 0:
+        top_clusters = results_df.head(10)
+        bars = axes[1,0].bar(range(len(top_clusters)), -np.log10(top_clusters['p_value']), 
+                            color=['red' if sig else 'gray' for sig in top_clusters['significant']])
+        axes[1,0].axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7)
+        axes[1,0].set_xlabel('Cluster')
+        axes[1,0].set_ylabel('-log10(p-value)')
+        axes[1,0].set_title('Top 10 Clusters by Significance')
+        axes[1,0].set_xticks(range(len(top_clusters)))
+        axes[1,0].set_xticklabels([f"C{c}" for c in top_clusters['cluster']], rotation=45)
+        
+        # Odds ratios
+        valid_or = top_clusters[top_clusters['odds_ratio'].notna() & (top_clusters['odds_ratio'] != np.inf)]
+        if len(valid_or) > 0:
+            bars = axes[1,1].bar(range(len(valid_or)), valid_or['odds_ratio'], 
+                                color=['red' if sig else 'gray' for sig in valid_or['significant']])
+            axes[1,1].axhline(y=1, color='black', linestyle='--', alpha=0.7)
+            axes[1,1].set_xlabel('Cluster')
+            axes[1,1].set_ylabel('Odds Ratio')
+            axes[1,1].set_title('Odds Ratios (Cancer vs No Cancer)')
+            axes[1,1].set_xticks(range(len(valid_or)))
+            axes[1,1].set_xticklabels([f"C{c}" for c in valid_or['cluster']], rotation=45)
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'comprehensive_analysis.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    # 4. Diagnostic distribution overall
+    plt.figure(figsize=(10, 6))
+    diagnostic_counts = df['diagnostic'].value_counts()
+    colors = ['lightcoral' if 'cancer' in d else 'lightblue' for d in diagnostic_counts.index]
+    bars = plt.bar(diagnostic_counts.index, diagnostic_counts.values, color=colors)
+    
+    # Add value labels
+    for bar, count in zip(bars, diagnostic_counts.values):
+        plt.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.01*max(diagnostic_counts.values),
+                f'{count:,}', ha='center', va='bottom', fontsize=12)
+    
+    plt.xlabel('Diagnosis')
+    plt.ylabel('Number of Cells')
+    plt.title('Overall Diagnostic Distribution')
+    plt.tight_layout()
+    plt.savefig(output_path / 'diagnostic_distribution.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    print(f"   ✅ Visualizations saved to {output_path}")
+
+def save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, output_dir):
+    """Save all analysis results"""
+    print("\n💾 Saving comprehensive results...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Save main results
+    results_df.to_csv(output_path / 'cluster_diagnostic_associations.csv', index=False)
+    
+    # Save contingency table
+    contingency_table.to_csv(output_path / 'contingency_table.csv')
+    
+    # Save proportions
+    proportions.to_csv(output_path / 'cluster_proportions.csv')
+    
+    # Save individual cell data with diagnostics
+    df.to_csv(output_path / 'clustering_results_with_diagnostics.csv', index=False)
+    
+    # Create summary report
+    summary = {
+        'analysis_date': pd.Timestamp.now().isoformat(),
+        'total_cells_analyzed': len(df),
+        'total_clusters': df['cluster'].nunique(),
+        'diagnostic_distribution': df['diagnostic'].value_counts().to_dict(),
+        'overall_chi_square': {
+            'chi2_statistic': float(chi2_overall),
+            'p_value': float(p_overall),
+            'significant': float(p_overall) < 0.05
+        },
+        'significant_clusters_p05': int(results_df['significant'].sum()),
+        'significant_clusters_bonferroni': int(results_df['significant_bonferroni'].sum()),
+        'top_cancer_enriched': results_df[
+            (results_df['enriched_in'] == 'cancer') & results_df['significant']
+        ]['cluster'].tolist()[:5],
+        'top_no_cancer_enriched': results_df[
+            (results_df['enriched_in'] == 'no_cancer') & results_df['significant']
+        ]['cluster'].tolist()[:5],
+        'files_generated': [
+            'cluster_diagnostic_associations.csv',
+            'contingency_table.csv',
+            'cluster_proportions.csv',
+            'clustering_results_with_diagnostics.csv',
+            'cluster_proportions_heatmap.png',
+            'volcano_plot.png',
+            'comprehensive_analysis.png',
+            'diagnostic_distribution.png'
+        ]
+    }
+    
+    with open(output_path / 'analysis_summary.json', 'w') as f:
+        json.dump(summary, f, indent=2)
+    
+    print(f"   ✅ Results saved to {output_path}")
+    print(f"   📊 {summary['significant_clusters_p05']} significant cluster associations (p < 0.05)")
+    print(f"   📊 {summary['significant_clusters_bonferroni']} significant after Bonferroni correction")
+
+def main():
+    parser = argparse.ArgumentParser(description="Cluster Diagnostic Analysis")
+    parser.add_argument('--clustering-results', required=True, help='Path to clustering results CSV')
+    parser.add_argument('--output-dir', default='diagnostic_analysis_results', help='Output directory')
+    parser.add_argument('--alpha', type=float, default=0.05, help='Significance level (default: 0.05)')
+    
+    args = parser.parse_args()
+    
+    print("="*70)
+    print("🔬 CLUSTER DIAGNOSTIC ANALYSIS")
+    print("="*70)
+    print(f"Clustering results: {args.clustering_results}")
+    print(f"Output directory: {args.output_dir}")
+    print(f"Significance level: {args.alpha}")
+    print("="*70)
+    
+    # Load and prepare data
+    df = load_and_prepare_data(args.clustering_results)
+    
+    # Calculate cluster proportions
+    contingency_table, proportions = calculate_cluster_proportions(df)
+    
+    # Perform chi-square analysis
+    results_df, chi2_overall, p_overall = perform_chi_square_analysis(contingency_table, args.alpha)
+    
+    # Create visualizations
+    create_comprehensive_visualizations(df, contingency_table, proportions, results_df, args.output_dir)
+    
+    # Save results
+    save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, args.output_dir)
+    
+    print("\n" + "="*70)
+    print("✅ DIAGNOSTIC ANALYSIS COMPLETED!")
+    print("="*70)
+    print(f"📁 Results saved to: {args.output_dir}")
+    print(f"📊 Key findings:")
+    
+    if len(results_df) > 0:
+        cancer_enriched = results_df[
+            (results_df['enriched_in'] == 'cancer') & results_df['significant']
+        ]['cluster'].tolist()
+        
+        no_cancer_enriched = results_df[
+            (results_df['enriched_in'] == 'no_cancer') & results_df['significant']
+        ]['cluster'].tolist()
+        
+        print(f"   🔴 Cancer-enriched clusters: {cancer_enriched}")
+        print(f"   🔵 No-cancer-enriched clusters: {no_cancer_enriched}")
+        
+        if len(cancer_enriched) > 0 or len(no_cancer_enriched) > 0:
+            print(f"   ⚡ These clusters show significant diagnostic associations!")
+        else:
+            print(f"   ⚠️  No significant cluster-diagnostic associations found")
+    
+    print("="*70)
+
+if __name__ == "__main__":
+    main() 
