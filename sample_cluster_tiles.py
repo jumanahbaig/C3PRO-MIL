@@ -240,31 +240,40 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
         cluster_dir.mkdir(exist_ok=True)
         
-        # Construct direct path instead of searching!
+        # Construct direct path based on what we see in the data!
         source_file = None
-        tiles_base_path = Path(tiles_base_dir)
         
-        # Try direct path construction methods
-        if subdirectory:
-            # Method 1: subdirectory + tile_filename
-            direct_path = tiles_base_path / subdirectory / tile_filename
+        # From the examples, tile_filename contains full path: "output/tiles_Cancer200/slide/all_cells/file.jpg"
+        if tile_filename.startswith('output/'):
+            # tile_filename already has the full path from project root
+            direct_path = Path('.') / tile_filename  # ./output/tiles_Cancer200/...
             if direct_path.exists():
                 source_file = direct_path
-            else:
-                # Method 2: Maybe tile_filename already contains the full relative path
-                if '/' in tile_filename or '\\' in tile_filename:
-                    direct_path = tiles_base_path / tile_filename
-                    if direct_path.exists():
-                        source_file = direct_path
-                else:
-                    # Method 3: subdirectory might be the full path from base
-                    direct_path = Path(subdirectory) / tile_filename
-                    if direct_path.exists():
-                        source_file = direct_path
+                if idx < 3:  # Show first 3 for debugging
+                    print(f"   ✅ Method 1: Found {tile_filename}")
         
-        # Fallback: use old search method
+        # If that doesn't work, try removing 'output/' prefix and using tiles_base_dir
+        if source_file is None and tile_filename.startswith('output/'):
+            relative_path = tile_filename[7:]  # Remove 'output/' prefix
+            direct_path = Path(tiles_base_dir) / relative_path
+            if direct_path.exists():
+                source_file = direct_path
+                if idx < 3:
+                    print(f"   ✅ Method 2: Found {relative_path}")
+        
+        # Try the tile_filename as-is (maybe it's relative to tiles_base_dir)
         if source_file is None:
-            source_file = find_tile_files(tiles_base_dir, tile_filename, subdirectory)
+            direct_path = Path(tiles_base_dir) / tile_filename
+            if direct_path.exists():
+                source_file = direct_path
+                if idx < 3:
+                    print(f"   ✅ Method 3: Found with base path")
+        
+        # Last resort: use old search method
+        if source_file is None:
+            source_file = find_tile_files(tiles_base_dir, Path(tile_filename).name, subdirectory)
+            if source_file and idx < 3:
+                print(f"   ✅ Method 4: Found via search")
         
         if source_file and source_file.exists():
             # Create descriptive filename
