@@ -22,6 +22,9 @@ import argparse
 from pathlib import Path
 import json
 import warnings
+from PIL import Image
+import glob
+import os
 warnings.filterwarnings('ignore')
 
 def extract_diagnostic_from_path(tile_filename):
@@ -189,13 +192,14 @@ def create_comprehensive_visualizations(df, contingency_table, proportions, resu
     # Set style
     plt.style.use('seaborn-v0_8')
     
-    # 1. Cluster proportions heatmap
+    # 1. Cluster proportions heatmap (rotated 90° - clusters as columns)
     plt.figure(figsize=(15, 6))
-    sns.heatmap(proportions, annot=True, fmt='.3f', cmap='RdYlBu_r', 
+    sns.heatmap(proportions.T, annot=True, fmt='.3f', cmap='RdYlBu_r', 
                 cbar_kws={'label': 'Proportion'})
     plt.title('Cluster Proportions by Diagnosis')
-    plt.xlabel('Cluster')
-    plt.ylabel('Diagnosis')
+    plt.xlabel('Diagnosis')
+    plt.ylabel('Cluster')
+    plt.xticks(rotation=0)  # Keep diagnosis labels horizontal
     plt.tight_layout()
     plt.savefig(output_path / 'cluster_proportions_heatmap.png', dpi=300, bbox_inches='tight')
     plt.close()
@@ -306,6 +310,188 @@ def create_comprehensive_visualizations(df, contingency_table, proportions, resu
     
     print(f"   ✅ Visualizations saved to {output_path}")
 
+def create_cluster_sample_visualizations(results_df, output_dir, cluster_samples_dir=None):
+    """Create visualizations for top significant clusters with sample images"""
+    print("\n🖼️  Creating cluster sample visualizations...")
+    
+    output_path = Path(output_dir)
+    cluster_viz_dir = output_path / 'cluster_visualizations'
+    cluster_viz_dir.mkdir(exist_ok=True)
+    
+    # Auto-detect cluster samples directory
+    if cluster_samples_dir is None:
+        possible_dirs = [
+            Path.cwd() / 'cluster_samples',
+            Path.cwd() / 'cluster_tile_samples', 
+            Path.cwd() / 'Downloads' / 'cluster_samples',
+            Path.cwd().parent / 'cluster_samples'
+        ]
+        
+        for dir_path in possible_dirs:
+            if dir_path.exists():
+                cluster_samples_dir = dir_path
+                break
+    
+    if cluster_samples_dir is None or not Path(cluster_samples_dir).exists():
+        print(f"   ⚠️  Cluster samples directory not found. Skipping sample visualizations.")
+        return
+    
+    cluster_samples_path = Path(cluster_samples_dir)
+    print(f"   📁 Using cluster samples from: {cluster_samples_path}")
+    
+    # Get top 5 most significant clusters for each diagnosis
+    top_clusters = {}
+    
+    if len(results_df) > 0:
+        # Cancer-enriched clusters
+        cancer_clusters = results_df[
+            (results_df['enriched_in'] == 'cancer') & 
+            (results_df['significant'])
+        ].head(5)
+        
+        # No cancer-enriched clusters
+        no_cancer_clusters = results_df[
+            (results_df['enriched_in'] == 'no_cancer') & 
+            (results_df['significant'])
+        ].head(5)
+        
+        top_clusters['cancer'] = cancer_clusters
+        top_clusters['no_cancer'] = no_cancer_clusters
+        
+        print(f"   🔴 Top cancer-enriched clusters: {len(cancer_clusters)}")
+        print(f"   🔵 Top no-cancer-enriched clusters: {len(no_cancer_clusters)}")
+    
+    # Create visualizations for each significant cluster
+    for diagnosis, clusters_df in top_clusters.items():
+        if len(clusters_df) == 0:
+            continue
+            
+        for _, cluster_row in clusters_df.iterrows():
+            cluster_id = cluster_row['cluster']
+            
+            # Find cluster directory
+            cluster_dir = cluster_samples_path / f"cluster_{cluster_id:02d}"
+            
+            if not cluster_dir.exists():
+                print(f"   ⚠️  Cluster {cluster_id} samples not found in {cluster_dir}")
+                continue
+            
+            # Get sample images
+            image_files = list(cluster_dir.glob("*.jpg")) + list(cluster_dir.glob("*.png"))
+            
+            if len(image_files) == 0:
+                print(f"   ⚠️  No images found for cluster {cluster_id}")
+                continue
+            
+            # Create visualization
+            _create_single_cluster_visualization(
+                cluster_row, image_files, cluster_viz_dir, diagnosis
+            )
+    
+    print(f"   ✅ Cluster sample visualizations saved to {cluster_viz_dir}")
+
+def _create_single_cluster_visualization(cluster_row, image_files, output_dir, diagnosis):
+    """Create a single cluster visualization with sample images and statistics"""
+    
+    cluster_id = cluster_row['cluster']
+    
+    # Limit to max 9 images for display
+    display_images = image_files[:9]
+    
+    # Calculate grid size
+    n_images = len(display_images)
+    if n_images <= 3:
+        grid_rows, grid_cols = 1, n_images
+    elif n_images <= 6:
+        grid_rows, grid_cols = 2, 3
+    else:
+        grid_rows, grid_cols = 3, 3
+    
+    # Create figure
+    fig = plt.figure(figsize=(15, 10))
+    
+    # Title with statistics
+    title = f"Cluster {cluster_id:02d} - {diagnosis.upper()} Enriched"
+    if not pd.isna(cluster_row['p_value']):
+        title += f"\np-value: {cluster_row['p_value']:.2e}"
+    if not pd.isna(cluster_row['odds_ratio']) and cluster_row['odds_ratio'] != np.inf:
+        title += f" | Odds Ratio: {cluster_row['odds_ratio']:.2f}"
+    if not pd.isna(cluster_row['cancer_proportion']):
+        title += f"\nCancer: {cluster_row['cancer_proportion']:.1%} | No Cancer: {cluster_row['no_cancer_proportion']:.1%}"
+    
+    fig.suptitle(title, fontsize=16, fontweight='bold')
+    
+    # Create grid for images
+    gs = fig.add_gridspec(grid_rows + 1, grid_cols, 
+                         height_ratios=[1] * grid_rows + [0.3], 
+                         hspace=0.3, wspace=0.2)
+    
+    # Display images
+    for i, img_path in enumerate(display_images):
+        if i >= grid_rows * grid_cols:
+            break
+            
+        row = i // grid_cols
+        col = i % grid_cols
+        
+        ax = fig.add_subplot(gs[row, col])
+        
+        try:
+            # Load and display image
+            img = Image.open(img_path)
+            ax.imshow(img)
+            ax.axis('off')
+            
+            # Add filename as subtitle
+            filename = img_path.name
+            ax.set_title(filename, fontsize=8)
+            
+        except Exception as e:
+            ax.text(0.5, 0.5, f'Error loading\n{img_path.name}', 
+                   transform=ax.transAxes, ha='center', va='center')
+            ax.axis('off')
+    
+    # Add statistics panel
+    stats_ax = fig.add_subplot(gs[-1, :])
+    stats_ax.axis('off')
+    
+    # Create statistics text
+    stats_text = []
+    if not pd.isna(cluster_row['chi2_statistic']):
+        stats_text.append(f"χ² = {cluster_row['chi2_statistic']:.3f}")
+    if not pd.isna(cluster_row['p_value']):
+        stats_text.append(f"p-value = {cluster_row['p_value']:.2e}")
+    if not pd.isna(cluster_row['p_value_bonferroni']):
+        stats_text.append(f"p-value (Bonferroni) = {cluster_row['p_value_bonferroni']:.2e}")
+    if not pd.isna(cluster_row['cramers_v']):
+        stats_text.append(f"Cramer's V = {cluster_row['cramers_v']:.3f}")
+    
+    significance_text = "✅ SIGNIFICANT" if cluster_row['significant'] else "❌ Not significant"
+    if 'significant_bonferroni' in cluster_row and cluster_row['significant_bonferroni']:
+        significance_text += " (Bonferroni corrected)"
+    
+    stats_text.append(significance_text)
+    
+    # Display statistics
+    full_stats = " | ".join(stats_text)
+    stats_ax.text(0.5, 0.5, full_stats, transform=stats_ax.transAxes, 
+                 ha='center', va='center', fontsize=12, 
+                 bbox=dict(boxstyle="round,pad=0.3", facecolor="lightgray", alpha=0.8))
+    
+    # Color code the plot border based on diagnosis
+    border_color = 'red' if diagnosis == 'cancer' else 'blue'
+    for spine in fig.patch.get_children():
+        if hasattr(spine, 'set_edgecolor'):
+            spine.set_edgecolor(border_color)
+            spine.set_linewidth(3)
+    
+    # Save plot
+    output_file = output_dir / f"cluster_{cluster_id:02d}_{diagnosis}_samples.png"
+    plt.savefig(output_file, dpi=300, bbox_inches='tight', facecolor='white')
+    plt.close()
+    
+    print(f"   🎨 Created visualization for Cluster {cluster_id} ({diagnosis})")
+
 def save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, output_dir):
     """Save all analysis results"""
     print("\n💾 Saving comprehensive results...")
@@ -368,6 +554,7 @@ def main():
     parser.add_argument('--clustering-results', required=True, help='Path to clustering results CSV')
     parser.add_argument('--output-dir', default='diagnostic_analysis_results', help='Output directory')
     parser.add_argument('--alpha', type=float, default=0.05, help='Significance level (default: 0.05)')
+    parser.add_argument('--cluster-samples-dir', help='Path to cluster samples directory (auto-detected if not specified)')
     
     args = parser.parse_args()
     
@@ -390,6 +577,9 @@ def main():
     
     # Create visualizations
     create_comprehensive_visualizations(df, contingency_table, proportions, results_df, args.output_dir)
+    
+    # Create cluster sample visualizations
+    create_cluster_sample_visualizations(results_df, args.output_dir, args.cluster_samples_dir)
     
     # Save results
     save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, args.output_dir)
