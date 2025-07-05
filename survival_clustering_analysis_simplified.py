@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""
+Simplified Survival and Clustering Analysis Script
+Focus on Good vs Bad Survival Analysis (excluding non-cancers)
+
+Usage:
+    python survival_clustering_analysis_simplified.py
+
+Features:
+    - Automatically detects clustering results and survival data
+    - Excludes non-cancer cases
+    - Splits into good vs bad survival based on follow-up time
+    - Analyzes cluster associations with survival outcomes
+    - Creates focused visualizations and statistical reports
+"""
+
+import sys
+import subprocess
+import os
+from pathlib import Path
+
+def install_package(package):
+    """Install a package using pip"""
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", package])
+        return True
+    except subprocess.CalledProcessError:
+        return False
+
+def check_and_install_dependencies():
+    """Check and install required dependencies"""
+    required_packages = [
+        "pandas>=1.5.0",
+        "numpy>=1.20.0", 
+        "matplotlib>=3.5.0",
+        "seaborn>=0.11.0",
+        "scipy>=1.8.0",
+        "lifelines>=0.27.0",
+        "openpyxl>=3.0.0"
+    ]
+    
+    print("🔍 Checking dependencies...")
+    
+    for package in required_packages:
+        package_name = package.split('>=')[0]
+        try:
+            __import__(package_name)
+            print(f"   ✅ {package_name} already installed")
+        except ImportError:
+            print(f"   📦 Installing {package}...")
+            if install_package(package):
+                print(f"   ✅ {package_name} installed successfully")
+            else:
+                print(f"   ❌ Failed to install {package_name}")
+                return False
+    
+    return True
+
+# Install dependencies first
+if not check_and_install_dependencies():
+    print("❌ Failed to install required dependencies")
+    sys.exit(1)
+
+# Now import the packages
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy.stats import chi2_contingency, fisher_exact, mannwhitneyu
+from lifelines import KaplanMeierFitter, logrank_test
+import argparse
+import warnings
+warnings.filterwarnings('ignore')
+
+def load_and_prepare_data(clustering_file, survival_file, survival_threshold_months=12):
+    """Load and prepare clustering and survival data with cancer filtering"""
+    print("📂 Loading clustering results...")
+    clustering_df = pd.read_csv(clustering_file)
+    
+    print("📂 Loading survival data...")
+    if survival_file.endswith('.xlsx'):
+        survival_df = pd.read_excel(survival_file)
+    else:
+        survival_df = pd.read_csv(survival_file)
+    
+    # Display initial data structure
+    print(f"\n📊 Clustering data shape: {clustering_df.shape}")
+    print(f"   Total cells: {len(clustering_df):,}")
+    print(f"   Unique clusters: {clustering_df['cluster'].nunique()}")
+    
+    # Check if diagnostic column exists, if not extract it
+    if 'diagnostic' not in clustering_df.columns:
+        print("   🔍 Extracting diagnostic from tile_filename...")
+        def extract_diagnostic_from_path(path):
+            """Extract diagnostic from tile filename path"""
+            path_str = str(path).lower()
+            
+            # Check for cancer indicators
+            cancer_indicators = ['cancer', 'adenocarcinoma', 'carcinoma', 'malignant', 'tumor']
+            no_cancer_indicators = ['no_cancer', 'nocancer', 'normal', 'benign', 'healthy']
+            
+            for indicator in cancer_indicators:
+                if indicator in path_str:
+                    return 'cancer'
+            
+            for indicator in no_cancer_indicators:
+                if indicator in path_str:
+                    return 'no_cancer'
+            
+            return 'unknown'
+        
+        clustering_df['diagnostic'] = clustering_df['tile_filename'].apply(extract_diagnostic_from_path)
+    
+    # Display diagnostic distribution
+    print(f"\n📊 Diagnostic distribution:")
+    for diag, count in clustering_df['diagnostic'].value_counts().items():
+        percentage = (count / len(clustering_df)) * 100
+        print(f"   {diag}: {count:,} cells ({percentage:.1f}%)")
+    
+    # FILTER OUT NON-CANCERS
+    print(f"\n🔥 FILTERING OUT NON-CANCERS...")
+    initial_count = len(clustering_df)
+    clustering_df = clustering_df[clustering_df['diagnostic'] == 'cancer'].copy()
+    final_count = len(clustering_df)
+    
+    print(f"   ✅ Filtered from {initial_count:,} to {final_count:,} cells")
+    print(f"   ✅ Removed {initial_count - final_count:,} non-cancer cells")
+    
+    if final_count == 0:
+        print("   ❌ No cancer cases found! Check diagnostic extraction.")
+        return None, None, None
+    
+    # Extract case ID from slide names for matching
+    print("\n🔗 Extracting case IDs...")
+    clustering_df['case_id'] = clustering_df['slide_name'].str.extract(r'(\d+HI\d+)', expand=False)
+    
+    # Prepare survival data
+    print(f"\n📊 Survival data shape: {survival_df.shape}")
+    print(f"   Columns: {list(survival_df.columns)}")
+    
+    # Use PATHID as case ID (format: 22HI049392)
+    if 'PATHID' in survival_df.columns:
+        survival_df['case_id'] = survival_df['PATHID']
+    else:
+        print("   ❌ PATHID column not found in survival data")
+        return None, None, None
+    
+    # Clean survival data
+    survival_df['death_event'] = survival_df['DEATH'].fillna(0).astype(int)
+    survival_df['follow_up_months'] = survival_df['MONTHS_FU'].fillna(0)
+    
+    # CREATE SURVIVAL GROUPS (Good vs Bad)
+    print(f"\n🎯 CREATING SURVIVAL GROUPS (threshold: {survival_threshold_months} months)...")
+    
+    # Define survival groups
+    def categorize_survival(row):
+        if row['death_event'] == 1:
+            # Patient died
+            if row['follow_up_months'] >= survival_threshold_months:
+                return 'good_survival'  # Lived >= threshold before death
+            else:
+                return 'bad_survival'   # Died < threshold
+        else:
+            # Patient alive at last follow-up
+            if row['follow_up_months'] >= survival_threshold_months:
+                return 'good_survival'  # Alive >= threshold
+            else:
+                return 'censored'       # Alive but < threshold (censored)
+    
+    survival_df['survival_group'] = survival_df.apply(categorize_survival, axis=1)
+    
+    # Display survival groups
+    print(f"   📊 Survival groups:")
+    for group, count in survival_df['survival_group'].value_counts().items():
+        percentage = (count / len(survival_df)) * 100
+        print(f"      {group}: {count} cases ({percentage:.1f}%)")
+    
+    # Match cases between clustering and survival data
+    print("\n🔗 Matching cases...")
+    clustering_cases = set(clustering_df['case_id'].dropna())
+    survival_cases = set(survival_df['case_id'].dropna())
+    
+    matched_cases = clustering_cases.intersection(survival_cases)
+    print(f"   Clustering cases: {len(clustering_cases)}")
+    print(f"   Survival cases: {len(survival_cases)}")
+    print(f"   Matched cases: {len(matched_cases)}")
+    
+    if len(matched_cases) == 0:
+        print("   ❌ No matched cases found!")
+        return None, None, None
+    
+    # Filter to matched cases only
+    clustering_matched = clustering_df[clustering_df['case_id'].isin(matched_cases)].copy()
+    survival_matched = survival_df[survival_df['case_id'].isin(matched_cases)].copy()
+    
+    print(f"   ✅ Final matched dataset: {len(clustering_matched):,} cells from {len(matched_cases)} cases")
+    
+    return clustering_matched, survival_matched, matched_cases
+
+def calculate_cluster_proportions(clustering_df):
+    """Calculate cluster proportions per case"""
+    print("\n📊 Calculating cluster proportions per case...")
+    
+    # Group by case and cluster
+    cluster_counts = clustering_df.groupby(['case_id', 'cluster']).size().reset_index(name='cell_count')
+    
+    # Calculate total cells per case
+    total_cells = clustering_df.groupby('case_id').size().reset_index(name='total_cells')
+    
+    # Merge and calculate proportions
+    cluster_proportions = cluster_counts.merge(total_cells, on='case_id')
+    cluster_proportions['proportion'] = cluster_proportions['cell_count'] / cluster_proportions['total_cells']
+    
+    # Pivot to get clusters as columns
+    proportions_wide = cluster_proportions.pivot(index='case_id', columns='cluster', values='proportion').fillna(0)
+    
+    print(f"   ✅ Calculated proportions for {len(proportions_wide)} cases")
+    print(f"   ✅ {len(proportions_wide.columns)} clusters analyzed")
+    
+    return proportions_wide
+
+def perform_survival_cluster_analysis(proportions_df, survival_df):
+    """Perform cluster analysis comparing good vs bad survival"""
+    print("\n🔬 Performing Survival-Cluster Analysis...")
+    
+    # Merge survival data with cluster proportions
+    analysis_df = proportions_df.merge(survival_df[['case_id', 'survival_group', 'follow_up_months', 'death_event']], on='case_id')
+    
+    # Filter out censored cases for main analysis
+    analysis_df_main = analysis_df[analysis_df['survival_group'] != 'censored'].copy()
+    
+    print(f"   📊 Cases for analysis: {len(analysis_df_main)}")
+    print(f"   📊 Good survival: {sum(analysis_df_main['survival_group'] == 'good_survival')}")
+    print(f"   📊 Bad survival: {sum(analysis_df_main['survival_group'] == 'bad_survival')}")
+    
+    # Get cluster columns
+    cluster_cols = [col for col in proportions_df.columns if str(col).isdigit()]
+    
+    results = []
+    
+    for cluster in cluster_cols:
+        print(f"\n   🔍 Analyzing Cluster {cluster}...")
+        
+        # Compare cluster proportions between good and bad survival
+        good_survival_props = analysis_df_main[analysis_df_main['survival_group'] == 'good_survival'][cluster]
+        bad_survival_props = analysis_df_main[analysis_df_main['survival_group'] == 'bad_survival'][cluster]
+        
+        if len(good_survival_props) == 0 or len(bad_survival_props) == 0:
+            print(f"      ⚠️ Skipping cluster {cluster} (empty groups)")
+            continue
+        
+        # Mann-Whitney U test (non-parametric)
+        try:
+            statistic, p_value = mannwhitneyu(good_survival_props, bad_survival_props, alternative='two-sided')
+            
+            # Calculate effect size (Cohen's d approximation)
+            mean_good = good_survival_props.mean()
+            mean_bad = bad_survival_props.mean()
+            pooled_std = np.sqrt(((good_survival_props.var() + bad_survival_props.var()) / 2))
+            effect_size = (mean_good - mean_bad) / pooled_std if pooled_std > 0 else 0
+            
+            # Median split analysis for chi-square
+            median_prop = analysis_df_main[cluster].median()
+            analysis_df_main[f'{cluster}_high'] = analysis_df_main[cluster] > median_prop
+            
+            # Chi-square test
+            contingency = pd.crosstab(analysis_df_main['survival_group'], analysis_df_main[f'{cluster}_high'])
+            chi2, chi2_p, dof, expected = chi2_contingency(contingency)
+            
+            # Effect size (Cramer's V)
+            n = contingency.sum().sum()
+            cramers_v = np.sqrt(chi2 / (n * (min(contingency.shape) - 1)))
+            
+            results.append({
+                'cluster': cluster,
+                'mann_whitney_u': statistic,
+                'mann_whitney_p': p_value,
+                'effect_size_d': effect_size,
+                'good_survival_mean': mean_good,
+                'bad_survival_mean': mean_bad,
+                'good_survival_median': good_survival_props.median(),
+                'bad_survival_median': bad_survival_props.median(),
+                'chi2_statistic': chi2,
+                'chi2_p_value': chi2_p,
+                'cramers_v': cramers_v,
+                'n_good_survival': len(good_survival_props),
+                'n_bad_survival': len(bad_survival_props),
+                'significant_mw': p_value < 0.05,
+                'significant_chi2': chi2_p < 0.05,
+                'favors': 'good_survival' if mean_good > mean_bad else 'bad_survival'
+            })
+            
+            print(f"      Mann-Whitney U p = {p_value:.3f}")
+            print(f"      Chi-square p = {chi2_p:.3f}")
+            print(f"      Effect size (d) = {effect_size:.3f}")
+            print(f"      Good survival mean: {mean_good:.3f}, Bad survival mean: {mean_bad:.3f}")
+            
+        except Exception as e:
+            print(f"      ❌ Error analyzing cluster {cluster}: {e}")
+            continue
+    
+    results_df = pd.DataFrame(results)
+    
+    if len(results_df) > 0:
+        # Multiple testing correction
+        results_df['mann_whitney_p_bonferroni'] = results_df['mann_whitney_p'] * len(results_df)
+        results_df['chi2_p_bonferroni'] = results_df['chi2_p_value'] * len(results_df)
+        results_df['significant_mw_bonferroni'] = results_df['mann_whitney_p_bonferroni'] < 0.05
+        results_df['significant_chi2_bonferroni'] = results_df['chi2_p_bonferroni'] < 0.05
+        
+        # Sort by p-value
+        results_df = results_df.sort_values('mann_whitney_p')
+        
+        print(f"\n   ✅ Significant Mann-Whitney associations (p < 0.05): {results_df['significant_mw'].sum()}")
+        print(f"   ✅ Significant Chi-square associations (p < 0.05): {results_df['significant_chi2'].sum()}")
+        print(f"   ✅ Significant after Bonferroni correction: {results_df['significant_mw_bonferroni'].sum()}")
+    
+    return results_df, analysis_df_main
+
+def create_survival_visualizations(analysis_df, results_df, output_dir):
+    """Create comprehensive survival-focused visualizations"""
+    print("\n🎨 Creating survival visualizations...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(exist_ok=True)
+    
+    # Set style
+    plt.style.use('seaborn-v0_8')
+    
+    # Get cluster columns
+    cluster_cols = [col for col in analysis_df.columns if str(col).isdigit()]
+    
+    # 1. Cluster proportions comparison (good vs bad survival)
+    plt.figure(figsize=(15, 8))
+    
+    # Calculate mean proportions by survival group
+    heatmap_data = analysis_df.groupby('survival_group')[cluster_cols].mean()
+    
+    sns.heatmap(heatmap_data.T, annot=True, fmt='.3f', cmap='RdYlBu_r', 
+                cbar_kws={'label': 'Mean Proportion'})
+    plt.title('Cluster Proportions: Good vs Bad Survival')
+    plt.xlabel('Survival Group')
+    plt.ylabel('Cluster')
+    plt.tight_layout()
+    plt.savefig(output_path / 'cluster_proportions_survival_heatmap.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    # 2. Statistical results visualization
+    if len(results_df) > 0:
+        fig, axes = plt.subplots(2, 2, figsize=(15, 10))
+        
+        # Mann-Whitney U results
+        colors = ['red' if sig else 'gray' for sig in results_df['significant_mw']]
+        bars = axes[0,0].bar(range(len(results_df)), -np.log10(results_df['mann_whitney_p']), color=colors)
+        axes[0,0].axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+        axes[0,0].set_xlabel('Cluster')
+        axes[0,0].set_ylabel('-log10(p-value)')
+        axes[0,0].set_title('Mann-Whitney U Test Results')
+        axes[0,0].set_xticks(range(len(results_df)))
+        axes[0,0].set_xticklabels([f"C{int(c)}" for c in results_df['cluster']], rotation=45)
+        axes[0,0].legend()
+        
+        # Effect sizes
+        colors = ['red' if sig else 'gray' for sig in results_df['significant_mw']]
+        bars = axes[0,1].bar(range(len(results_df)), results_df['effect_size_d'], color=colors)
+        axes[0,1].axhline(y=0, color='black', linestyle='-', alpha=0.7)
+        axes[0,1].set_xlabel('Cluster')
+        axes[0,1].set_ylabel('Effect Size (Cohen\'s d)')
+        axes[0,1].set_title('Effect Sizes')
+        axes[0,1].set_xticks(range(len(results_df)))
+        axes[0,1].set_xticklabels([f"C{int(c)}" for c in results_df['cluster']], rotation=45)
+        
+        # Mean proportions comparison
+        x_pos = np.arange(len(results_df))
+        width = 0.35
+        
+        axes[1,0].bar(x_pos - width/2, results_df['good_survival_mean'], width, 
+                     label='Good Survival', color='green', alpha=0.7)
+        axes[1,0].bar(x_pos + width/2, results_df['bad_survival_mean'], width, 
+                     label='Bad Survival', color='red', alpha=0.7)
+        axes[1,0].set_xlabel('Cluster')
+        axes[1,0].set_ylabel('Mean Proportion')
+        axes[1,0].set_title('Mean Cluster Proportions by Survival Group')
+        axes[1,0].set_xticks(x_pos)
+        axes[1,0].set_xticklabels([f"C{int(c)}" for c in results_df['cluster']], rotation=45)
+        axes[1,0].legend()
+        
+        # Survival group distribution
+        survival_counts = analysis_df['survival_group'].value_counts()
+        colors = ['green', 'red']
+        wedges, texts, autotexts = axes[1,1].pie(survival_counts.values, labels=survival_counts.index, 
+                                                autopct='%1.1f%%', colors=colors)
+        axes[1,1].set_title('Survival Group Distribution')
+        
+        plt.tight_layout()
+        plt.savefig(output_path / 'survival_statistical_analysis.png', dpi=300, bbox_inches='tight')
+        plt.close()
+    
+    # 3. Individual cluster distributions
+    if len(results_df) > 0:
+        # Show top 6 most significant clusters
+        top_clusters = results_df.head(6)
+        
+        fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+        axes = axes.flatten()
+        
+        for i, (_, row) in enumerate(top_clusters.iterrows()):
+            if i >= 6:
+                break
+                
+            cluster = int(row['cluster'])
+            
+            # Box plot for this cluster
+            good_data = analysis_df[analysis_df['survival_group'] == 'good_survival'][cluster]
+            bad_data = analysis_df[analysis_df['survival_group'] == 'bad_survival'][cluster]
+            
+            axes[i].boxplot([good_data, bad_data], labels=['Good Survival', 'Bad Survival'])
+            axes[i].set_title(f'Cluster {cluster} (p={row["mann_whitney_p"]:.3f})')
+            axes[i].set_ylabel('Proportion')
+            
+            # Add significance indicator
+            if row['significant_mw']:
+                axes[i].text(0.5, 0.95, '***' if row['mann_whitney_p'] < 0.001 else '**' if row['mann_whitney_p'] < 0.01 else '*',
+                           transform=axes[i].transAxes, ha='center', va='top', fontsize=16, color='red')
+        
+        plt.tight_layout()
+        plt.savefig(output_path / 'top_clusters_distributions.png', dpi=300, bbox_inches='tight')
+        plt.close()
+    
+    print(f"   ✅ Visualizations saved to {output_path}")
+
+def create_kaplan_meier_by_clusters(analysis_df, results_df, output_dir):
+    """Create Kaplan-Meier curves for top significant clusters"""
+    print("\n📈 Creating Kaplan-Meier curves for top clusters...")
+    
+    output_path = Path(output_dir)
+    
+    # Get top 5 significant clusters
+    significant_clusters = results_df[results_df['significant_mw']].head(5)
+    
+    if len(significant_clusters) == 0:
+        print("   ⚠️ No significant clusters for Kaplan-Meier analysis")
+        return
+    
+    for _, row in significant_clusters.iterrows():
+        cluster = int(row['cluster'])
+        
+        # Median split
+        median_prop = analysis_df[cluster].median()
+        analysis_df[f'cluster_{cluster}_high'] = analysis_df[cluster] > median_prop
+        
+        # Create survival groups
+        high_group = analysis_df[analysis_df[f'cluster_{cluster}_high']]
+        low_group = analysis_df[~analysis_df[f'cluster_{cluster}_high']]
+        
+        if len(high_group) == 0 or len(low_group) == 0:
+            continue
+        
+        # Create Kaplan-Meier plot
+        plt.figure(figsize=(10, 6))
+        
+        # High proportion group
+        kmf_high = KaplanMeierFitter()
+        kmf_high.fit(high_group['follow_up_months'], high_group['death_event'], 
+                     label=f'High Cluster {cluster} (n={len(high_group)})')
+        kmf_high.plot()
+        
+        # Low proportion group
+        kmf_low = KaplanMeierFitter()
+        kmf_low.fit(low_group['follow_up_months'], low_group['death_event'], 
+                    label=f'Low Cluster {cluster} (n={len(low_group)})')
+        kmf_low.plot()
+        
+        # Log-rank test
+        try:
+            logrank_result = logrank_test(high_group['follow_up_months'], low_group['follow_up_months'],
+                                        high_group['death_event'], low_group['death_event'])
+            p_value = logrank_result.p_value
+        except:
+            p_value = np.nan
+        
+        plt.title(f'Kaplan-Meier Survival Curves - Cluster {cluster}\n(Log-rank p={p_value:.3f})')
+        plt.xlabel('Follow-up Time (months)')
+        plt.ylabel('Survival Probability')
+        plt.legend()
+        plt.grid(True, alpha=0.3)
+        
+        plt.savefig(output_path / f'kaplan_meier_cluster_{cluster}.png', dpi=300, bbox_inches='tight')
+        plt.close()
+        
+        print(f"   ✅ Kaplan-Meier curve saved for Cluster {cluster}")
+
+def save_results(analysis_df, results_df, output_dir):
+    """Save all analysis results"""
+    print("\n💾 Saving results...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(exist_ok=True)
+    
+    # Save main results
+    results_df.to_csv(output_path / 'survival_cluster_analysis_results.csv', index=False)
+    
+    # Save analysis dataset
+    analysis_df.to_csv(output_path / 'analysis_dataset.csv', index=False)
+    
+    # Create summary report
+    summary = {
+        'analysis_date': pd.Timestamp.now().isoformat(),
+        'total_cases': len(analysis_df),
+        'good_survival_cases': int(sum(analysis_df['survival_group'] == 'good_survival')),
+        'bad_survival_cases': int(sum(analysis_df['survival_group'] == 'bad_survival')),
+        'total_clusters': len([col for col in analysis_df.columns if str(col).isdigit()]),
+        'significant_mann_whitney': int(results_df['significant_mw'].sum()) if len(results_df) > 0 else 0,
+        'significant_chi2': int(results_df['significant_chi2'].sum()) if len(results_df) > 0 else 0,
+        'significant_bonferroni': int(results_df['significant_mw_bonferroni'].sum()) if len(results_df) > 0 else 0,
+        'top_clusters_good_survival': results_df[results_df['favors'] == 'good_survival']['cluster'].tolist()[:5] if len(results_df) > 0 else [],
+        'top_clusters_bad_survival': results_df[results_df['favors'] == 'bad_survival']['cluster'].tolist()[:5] if len(results_df) > 0 else []
+    }
+    
+    import json
+    with open(output_path / 'analysis_summary.json', 'w') as f:
+        json.dump(summary, f, indent=2)
+    
+    print(f"   ✅ Results saved to {output_path}")
+    print(f"   📊 {summary['significant_mann_whitney']} significant cluster associations")
+    print(f"   📊 {summary['significant_bonferroni']} significant after Bonferroni correction")
+
+def find_clustering_results():
+    """Find clustering results CSV file automatically"""
+    possible_paths = [
+        'clustering_results.csv',
+        'output/clustering_results.csv',
+        'lambda_clustering_results/clustering_results.csv',
+        'output/lambda_clustering_results/clustering_results.csv',
+        'output/clustering_results_phase1/clustering_results.csv',
+        'lambda_clustering_results/umap_embedding.csv',
+        'output/lambda_clustering_results/umap_embedding.csv'
+    ]
+    
+    for path in possible_paths:
+        if Path(path).exists():
+            return path
+    
+    return None
+
+def find_survival_data():
+    """Find survival data file automatically"""
+    possible_paths = [
+        'data_clinical_outcomes.xlsx',
+        'data/data_clinical_outcomes.xlsx',
+        'survival_data.xlsx',
+        'clinical_outcomes.xlsx'
+    ]
+    
+    for path in possible_paths:
+        if Path(path).exists():
+            return path
+    
+    return None
+
+def main():
+    parser = argparse.ArgumentParser(description="Simplified Survival and Clustering Analysis")
+    parser.add_argument('--clustering-results', help='Path to clustering results CSV (auto-detected if not provided)')
+    parser.add_argument('--survival-data', help='Path to survival data (auto-detected if not provided)')
+    parser.add_argument('--survival-threshold', type=float, default=12, help='Survival threshold in months (default: 12)')
+    parser.add_argument('--output-dir', default='survival_analysis_results', help='Output directory')
+    
+    args = parser.parse_args()
+    
+    print("="*70)
+    print("🔬 SIMPLIFIED SURVIVAL AND CLUSTERING ANALYSIS")
+    print("   Focus: Good vs Bad Survival (Cancer Cases Only)")
+    print("="*70)
+    
+    # Auto-detect clustering results if not provided
+    clustering_file = args.clustering_results
+    if not clustering_file:
+        clustering_file = find_clustering_results()
+        if not clustering_file:
+            print("❌ Could not find clustering results CSV file")
+            print("   Searched for: clustering_results.csv, umap_embedding.csv")
+            print("   Please specify with --clustering-results")
+            return
+        print(f"✅ Auto-detected clustering results: {clustering_file}")
+    
+    # Auto-detect survival data if not provided  
+    survival_file = args.survival_data
+    if not survival_file:
+        survival_file = find_survival_data()
+        if not survival_file:
+            print("❌ Could not find survival data file")
+            print("   Searched for: data_clinical_outcomes.xlsx")
+            print("   Please specify with --survival-data")
+            return
+        print(f"✅ Auto-detected survival data: {survival_file}")
+    
+    print(f"Clustering results: {clustering_file}")
+    print(f"Survival data: {survival_file}")
+    print(f"Survival threshold: {args.survival_threshold} months")
+    print(f"Output directory: {args.output_dir}")
+    print("="*70)
+    
+    # Load and prepare data
+    clustering_df, survival_df, matched_cases = load_and_prepare_data(
+        clustering_file, survival_file, args.survival_threshold)
+    
+    if clustering_df is None:
+        print("❌ Failed to load and prepare data")
+        return
+    
+    # Calculate cluster proportions
+    proportions_df = calculate_cluster_proportions(clustering_df)
+    
+    # Perform survival-cluster analysis
+    results_df, analysis_df = perform_survival_cluster_analysis(proportions_df, survival_df)
+    
+    # Create visualizations
+    create_survival_visualizations(analysis_df, results_df, args.output_dir)
+    
+    # Create Kaplan-Meier curves
+    create_kaplan_meier_by_clusters(analysis_df, results_df, args.output_dir)
+    
+    # Save results
+    save_results(analysis_df, results_df, args.output_dir)
+    
+    print("\n" + "="*70)
+    print("✅ SIMPLIFIED SURVIVAL ANALYSIS COMPLETED!")
+    print("="*70)
+    
+    if len(results_df) > 0:
+        print(f"📊 Key findings:")
+        
+        # Top clusters associated with good survival
+        good_clusters = results_df[
+            (results_df['favors'] == 'good_survival') & results_df['significant_mw']
+        ]['cluster'].tolist()[:3]
+        
+        # Top clusters associated with bad survival
+        bad_clusters = results_df[
+            (results_df['favors'] == 'bad_survival') & results_df['significant_mw']
+        ]['cluster'].tolist()[:3]
+        
+        print(f"   🟢 Clusters associated with GOOD survival: {good_clusters}")
+        print(f"   🔴 Clusters associated with BAD survival: {bad_clusters}")
+        
+        if len(good_clusters) > 0 or len(bad_clusters) > 0:
+            print(f"   ⚡ These clusters show significant survival associations!")
+        else:
+            print(f"   ⚠️  No significant cluster-survival associations found")
+    
+    print("="*70)
+
+if __name__ == "__main__":
+    main() 
