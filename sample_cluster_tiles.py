@@ -23,27 +23,42 @@ import json
 from collections import defaultdict
 import random
 
-def find_tile_files(tiles_base_dir, tile_filename):
-    """Find a tile file across multiple tile directories"""
+def find_tile_files(tiles_base_dir, tile_filename, subdirectory=None):
+    """Find a tile file using subdirectory hint for speed"""
     tiles_base_path = Path(tiles_base_dir)
     
-    # Define tile directories to search (excluding delete_tiles)
-    tile_dirs = [
-        'tiles',
-        'tiles_Cancer100', 
-        'tiles_Cancer200',
-        'tiles_Cancer300',
-        'tiles_NoCancer100',
-        'tiles_NoCancer200'
-    ]
-    
-    for tile_dir in tile_dirs:
-        tile_dir_path = tiles_base_path / tile_dir
-        if tile_dir_path.exists():
-            # Search for the file in this directory and subdirectories
-            for root, dirs, files in os.walk(tile_dir_path):
+    # If we have subdirectory info, search there first (MUCH faster!)
+    if subdirectory and subdirectory != 'unknown':
+        target_dir = tiles_base_path / subdirectory
+        if target_dir.exists():
+            # Quick search in the specific subdirectory
+            for root, dirs, files in os.walk(target_dir):
                 if tile_filename in files:
                     return Path(root) / tile_filename
+    
+    # Fallback: quick check in common locations only (no deep search)
+    quick_dirs = [
+        tiles_base_path / 'tiles',
+        tiles_base_path / 'tiles_Cancer100',
+        tiles_base_path / 'tiles_Cancer200', 
+        tiles_base_path / 'tiles_Cancer300',
+        tiles_base_path / 'tiles_NoCancer100',
+        tiles_base_path / 'tiles_NoCancer200'
+    ]
+    
+    for dir_path in quick_dirs:
+        if dir_path.exists():
+            # Only check immediate subdirectories (2 levels max)
+            try:
+                for subdir in dir_path.iterdir():
+                    if subdir.is_dir():
+                        for subsubdir in subdir.iterdir():
+                            if subsubdir.is_dir():
+                                potential_file = subsubdir / tile_filename
+                                if potential_file.exists():
+                                    return potential_file
+            except (PermissionError, OSError):
+                continue
     
     return None
 
@@ -163,8 +178,14 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
     # Track statistics
     copy_stats = defaultdict(int)
     failed_copies = []
+    total_tiles = len(sampled_df)
+    
+    print(f"   🚀 Processing {total_tiles} tiles with subdirectory optimization...")
     
     for idx, row in sampled_df.iterrows():
+        # Progress indicator every 50 tiles
+        if (idx + 1) % 50 == 0 or idx == 0:
+            print(f"   📊 Progress: {idx + 1}/{total_tiles} tiles ({(idx + 1)/total_tiles*100:.1f}%)")
         cluster_id = row['cluster']
         
         # Get tile filename (handle different column names)
@@ -197,12 +218,17 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
             diag_col = [col for col in sampled_df.columns if 'diag' in col.lower()][0]
             diagnostic = row[diag_col]
         
+        # Get subdirectory info for fast search
+        subdirectory = None
+        if 'subdirectory' in row:
+            subdirectory = row['subdirectory']
+        
         # Create cluster directory
         cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
         cluster_dir.mkdir(exist_ok=True)
         
-        # Find the source tile file
-        source_file = find_tile_files(tiles_base_dir, tile_filename)
+        # Find the source tile file (using subdirectory hint for speed!)
+        source_file = find_tile_files(tiles_base_dir, tile_filename, subdirectory)
         
         if source_file and source_file.exists():
             # Create descriptive filename
@@ -214,8 +240,9 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
                 shutil.copy2(source_file, dest_file)
                 copy_stats[cluster_id] += 1
                 
-                if copy_stats[cluster_id] <= 3:  # Show first 3 copies per cluster
-                    print(f"   ✅ Cluster {cluster_id:2d}: {tile_filename} → {new_filename}")
+                # Only show first copy per cluster to reduce spam
+                if copy_stats[cluster_id] == 1:
+                    print(f"   ✅ Cluster {cluster_id:2d}: Found tiles in {subdirectory or 'multiple dirs'}")
                     
             except Exception as e:
                 failed_copies.append({
@@ -223,23 +250,36 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
                     'tile': tile_filename,
                     'error': str(e)
                 })
-                print(f"   ❌ Failed to copy {tile_filename}: {e}")
+                if len(failed_copies) <= 10:  # Only show first 10 errors
+                    print(f"   ❌ Failed to copy {tile_filename}: {e}")
         else:
             failed_copies.append({
                 'cluster': cluster_id,
                 'tile': tile_filename,
                 'error': 'File not found'
             })
-            print(f"   ❌ File not found: {tile_filename}")
+            if len(failed_copies) <= 10:  # Only show first 10 missing files
+                print(f"   ❌ File not found: {tile_filename}")
     
     # Print summary
     print(f"\n📊 Copy Summary:")
     total_copied = sum(copy_stats.values())
     print(f"   ✅ Successfully copied: {total_copied:,} tiles")
     print(f"   ❌ Failed copies: {len(failed_copies)}")
+    print(f"   🎯 Success rate: {total_copied/total_tiles*100:.1f}%")
     
+    if len(failed_copies) > 10:
+        print(f"   ⚠️  Only showing first 10 errors (total: {len(failed_copies)})")
+    
+    # Show cluster summary (only clusters with issues)
+    print(f"\n📊 Cluster Copy Status:")
     for cluster_id in sorted(copy_stats.keys()):
-        print(f"   Cluster {cluster_id:2d}: {copy_stats[cluster_id]:2d} tiles")
+        expected = len(sampled_df[sampled_df['cluster'] == cluster_id])
+        actual = copy_stats[cluster_id]
+        if actual != expected:
+            print(f"   Cluster {cluster_id:2d}: {actual:2d}/{expected:2d} tiles ({'⚠️ INCOMPLETE' if actual < expected else '✅'})")
+        elif cluster_id % 10 == 0:  # Show every 10th cluster if complete
+            print(f"   Cluster {cluster_id:2d}: {actual:2d}/{expected:2d} tiles ✅")
     
     return copy_stats, failed_copies
 
