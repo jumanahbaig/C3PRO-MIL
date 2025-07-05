@@ -629,6 +629,225 @@ def create_single_cluster_viz_only(clustering_file, cluster_id, output_dir, clus
     
     print(f"✅ Visualization created: {output_path}/cluster_{cluster_id:02d}_{diagnosis}_samples.png")
 
+def create_all_clusters_visualizations(clustering_file, output_dir, cluster_samples_dir=None):
+    """Create visualizations for ALL clusters"""
+    print("\n🖼️  Creating visualizations for ALL clusters...")
+    
+    # Load data
+    print("📂 Loading clustering results...")
+    df = pd.read_csv(clustering_file)
+    
+    # Extract diagnostic
+    print("🔍 Extracting diagnostic from tile_filename...")
+    df['diagnostic'] = df['tile_filename'].apply(extract_diagnostic_from_path)
+    df_filtered = df[df['diagnostic'] != 'unknown'].copy()
+    
+    print(f"   📊 Total cells: {len(df_filtered):,}")
+    print(f"   📊 Available clusters: {df_filtered['cluster'].nunique()}")
+    
+    # Auto-detect cluster samples directory
+    if cluster_samples_dir is None:
+        possible_dirs = [
+            Path.cwd() / 'output' / 'cluster_samples',
+            Path.cwd() / 'cluster_samples',
+            Path.cwd() / 'cluster_tile_samples', 
+            Path.cwd() / 'Downloads' / 'cluster_samples',
+            Path.cwd().parent / 'cluster_samples'
+        ]
+        
+        for dir_path in possible_dirs:
+            if dir_path.exists():
+                cluster_samples_dir = dir_path
+                break
+    
+    if cluster_samples_dir is None or not Path(cluster_samples_dir).exists():
+        print(f"   ⚠️  Cluster samples directory not found. Cannot create visualizations.")
+        return
+    
+    cluster_samples_path = Path(cluster_samples_dir)
+    print(f"   📁 Using cluster samples from: {cluster_samples_path}")
+    
+    # Create output directory
+    output_path = Path(output_dir)
+    all_clusters_dir = output_path / 'all_clusters_visualizations'
+    all_clusters_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Get all unique clusters
+    all_clusters = sorted(df_filtered['cluster'].unique())
+    print(f"   🎯 Processing {len(all_clusters)} clusters: {all_clusters}")
+    
+    # Create contingency table once
+    contingency_table = pd.crosstab(df_filtered['diagnostic'], df_filtered['cluster'])
+    
+    successful_viz = 0
+    failed_viz = 0
+    
+    # Process each cluster
+    for cluster_id in all_clusters:
+        print(f"\n   🔄 Processing Cluster {cluster_id}...")
+        
+        # Check if cluster samples exist
+        cluster_dir = cluster_samples_path / f"cluster_{cluster_id:02d}"
+        
+        if not cluster_dir.exists():
+            print(f"      ⚠️  No samples found for cluster {cluster_id}")
+            failed_viz += 1
+            continue
+        
+        # Get sample images
+        image_files = list(cluster_dir.glob("*.jpg")) + list(cluster_dir.glob("*.png"))
+        
+        if len(image_files) == 0:
+            print(f"      ⚠️  No images found for cluster {cluster_id}")
+            failed_viz += 1
+            continue
+        
+        # Calculate statistics for this cluster
+        try:
+            cluster_counts = contingency_table[cluster_id]
+            other_counts = contingency_table.drop(columns=[cluster_id]).sum(axis=1)
+            
+            # 2x2 contingency table
+            table_2x2 = pd.DataFrame({
+                'cluster': cluster_counts,
+                'other': other_counts
+            })
+            
+            from scipy.stats import chi2_contingency
+            chi2, p_value, dof, expected = chi2_contingency(table_2x2)
+            
+            # Effect size (Cramer's V)
+            n = table_2x2.sum().sum()
+            cramers_v = np.sqrt(chi2 / (n * (min(table_2x2.shape) - 1)))
+            
+            # Odds ratio for cancer vs no_cancer
+            if 'cancer' in table_2x2.index and 'no_cancer' in table_2x2.index:
+                a = table_2x2.loc['cancer', 'cluster']
+                b = table_2x2.loc['cancer', 'other']
+                c = table_2x2.loc['no_cancer', 'cluster']
+                d = table_2x2.loc['no_cancer', 'other']
+                
+                if b > 0 and d > 0:
+                    odds_ratio = (a * d) / (b * c) if c > 0 else float('inf')
+                else:
+                    odds_ratio = float('inf')
+            else:
+                odds_ratio = None
+            
+            # Calculate proportions
+            cancer_prop = table_2x2.loc['cancer', 'cluster'] / table_2x2.loc['cancer'].sum() if 'cancer' in table_2x2.index else 0
+            no_cancer_prop = table_2x2.loc['no_cancer', 'cluster'] / table_2x2.loc['no_cancer'].sum() if 'no_cancer' in table_2x2.index else 0
+            
+            # Create cluster row data
+            cluster_data = {
+                'cluster': cluster_id,
+                'chi2_statistic': chi2,
+                'p_value': p_value,
+                'cramers_v': cramers_v,
+                'odds_ratio': odds_ratio,
+                'cancer_proportion': cancer_prop,
+                'no_cancer_proportion': no_cancer_prop,
+                'enriched_in': 'cancer' if cancer_prop > no_cancer_prop else 'no_cancer',
+                'significant': p_value < 0.05,
+                'p_value_bonferroni': p_value * len(all_clusters),  # Bonferroni correction
+                'significant_bonferroni': (p_value * len(all_clusters)) < 0.05
+            }
+            
+            # Create visualization
+            diagnosis = cluster_data['enriched_in']
+            _create_single_cluster_visualization(
+                pd.Series(cluster_data), image_files, all_clusters_dir, diagnosis
+            )
+            
+            successful_viz += 1
+            
+            # Show stats for significant clusters
+            if cluster_data['significant']:
+                sig_symbol = "✅" if cluster_data['significant'] else "❌"
+                print(f"      {sig_symbol} p={p_value:.2e}, OR={odds_ratio:.2f}, enriched in {diagnosis}")
+            else:
+                print(f"      ❌ Not significant (p={p_value:.2e})")
+                
+        except Exception as e:
+            print(f"      ❌ Error processing cluster {cluster_id}: {e}")
+            failed_viz += 1
+            continue
+    
+    # Summary
+    print(f"\n   📊 SUMMARY:")
+    print(f"      ✅ Successful visualizations: {successful_viz}")
+    print(f"      ❌ Failed visualizations: {failed_viz}")
+    print(f"      📁 Output directory: {all_clusters_dir}")
+    
+    # Create index file
+    _create_cluster_index_html(all_clusters_dir, all_clusters, successful_viz)
+    
+    print(f"   ✅ All cluster visualizations completed!")
+
+def _create_cluster_index_html(output_dir, all_clusters, successful_count):
+    """Create an HTML index file to browse all cluster visualizations"""
+    
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>All Clusters Visualizations</title>
+        <style>
+            body {{ font-family: Arial, sans-serif; margin: 20px; }}
+            .cluster-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }}
+            .cluster-card {{ border: 1px solid #ddd; padding: 10px; border-radius: 8px; }}
+            .cluster-card img {{ max-width: 100%; height: auto; }}
+            .cancer {{ border-color: #ff6b6b; }}
+            .no_cancer {{ border-color: #4ecdc4; }}
+            h1 {{ text-align: center; color: #333; }}
+            .summary {{ text-align: center; margin-bottom: 30px; color: #666; }}
+        </style>
+    </head>
+    <body>
+        <h1>🔬 All Clusters Visualizations</h1>
+        <div class="summary">
+            <p>Total clusters processed: {successful_count} | Generated on: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
+        </div>
+        
+        <div class="cluster-grid">
+    """
+    
+    # Add each cluster
+    for cluster_id in all_clusters:
+        # Find the image files for this cluster
+        cancer_file = output_dir / f"cluster_{cluster_id:02d}_cancer_samples.png"
+        no_cancer_file = output_dir / f"cluster_{cluster_id:02d}_no_cancer_samples.png"
+        
+        if cancer_file.exists():
+            diagnosis = "cancer"
+            image_file = cancer_file.name
+            card_class = "cancer"
+        elif no_cancer_file.exists():
+            diagnosis = "no_cancer"
+            image_file = no_cancer_file.name
+            card_class = "no_cancer"
+        else:
+            continue
+        
+        html_content += f"""
+            <div class="cluster-card {card_class}">
+                <h3>Cluster {cluster_id:02d} - {diagnosis.replace('_', ' ').title()}</h3>
+                <img src="{image_file}" alt="Cluster {cluster_id} samples">
+            </div>
+        """
+    
+    html_content += """
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Save HTML file
+    with open(output_dir / 'index.html', 'w') as f:
+        f.write(html_content)
+    
+    print(f"      📄 Created index.html for easy browsing")
+
 def save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, output_dir):
     """Save all analysis results"""
     print("\n💾 Saving comprehensive results...")
@@ -693,6 +912,7 @@ def main():
     parser.add_argument('--alpha', type=float, default=0.05, help='Significance level (default: 0.05)')
     parser.add_argument('--cluster-samples-dir', help='Path to cluster samples directory (auto-detected if not specified)')
     parser.add_argument('--single-cluster', type=int, help='Create visualization for a single specific cluster only')
+    parser.add_argument('--all-clusters', action='store_true', help='Create visualizations for ALL clusters (not just significant ones)')
     
     args = parser.parse_args()
     
@@ -715,6 +935,30 @@ def main():
         
         print("\n" + "="*70)
         print("✅ SINGLE CLUSTER VISUALIZATION COMPLETED!")
+        print("="*70)
+        return
+    
+    # Check if all clusters mode
+    if args.all_clusters:
+        print("="*70)
+        print("🖼️  ALL CLUSTERS VISUALIZATION MODE")
+        print("="*70)
+        print(f"Clustering results: {args.clustering_results}")
+        print(f"Output directory: {args.output_dir}")
+        print("="*70)
+        
+        # Create visualizations for all clusters
+        create_all_clusters_visualizations(
+            args.clustering_results,
+            args.output_dir,
+            args.cluster_samples_dir
+        )
+        
+        print("\n" + "="*70)
+        print("✅ ALL CLUSTERS VISUALIZATIONS COMPLETED!")
+        print("="*70)
+        print(f"📁 Check: {args.output_dir}/all_clusters_visualizations/")
+        print(f"🌐 Open: {args.output_dir}/all_clusters_visualizations/index.html")
         print("="*70)
         return
     
