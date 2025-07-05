@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""
+Sample Cluster Tiles Script
+Select representative tiles from each cluster for visual inspection
+
+Usage:
+    python sample_cluster_tiles.py --clustering-results clustering_results.csv --tiles-base-dir /path/to/tiles --output-dir cluster_samples
+
+Features:
+    - Samples 10 tiles per cluster (configurable)
+    - Searches across multiple tile directories
+    - Creates organized directory structure
+    - Generates summary report with cluster statistics
+"""
+
+import pandas as pd
+import numpy as np
+import shutil
+import os
+from pathlib import Path
+import argparse
+import json
+from collections import defaultdict
+import random
+
+def find_tile_files(tiles_base_dir, tile_filename):
+    """Find a tile file across multiple tile directories"""
+    tiles_base_path = Path(tiles_base_dir)
+    
+    # Define tile directories to search (excluding delete_tiles)
+    tile_dirs = [
+        'tiles',
+        'tiles_Cancer100', 
+        'tiles_Cancer200',
+        'tiles_Cancer300',
+        'tiles_NoCancer100',
+        'tiles_NoCancer200'
+    ]
+    
+    for tile_dir in tile_dirs:
+        tile_dir_path = tiles_base_path / tile_dir
+        if tile_dir_path.exists():
+            # Search for the file in this directory and subdirectories
+            for root, dirs, files in os.walk(tile_dir_path):
+                if tile_filename in files:
+                    return Path(root) / tile_filename
+    
+    return None
+
+def load_clustering_results(clustering_file):
+    """Load clustering results and prepare for sampling"""
+    print(f"📂 Loading clustering results from {clustering_file}...")
+    
+    df = pd.read_csv(clustering_file)
+    
+    print(f"   📊 Total cells: {len(df):,}")
+    print(f"   📊 Unique clusters: {df['cluster'].nunique()}")
+    print(f"   📊 Unique slides: {df['slide_name'].nunique()}")
+    
+    # Group by cluster
+    cluster_groups = df.groupby('cluster')
+    
+    cluster_stats = []
+    for cluster_id, group in cluster_groups:
+        cluster_stats.append({
+            'cluster': cluster_id,
+            'total_cells': len(group),
+            'unique_slides': group['slide_name'].nunique(),
+            'diagnostics': group['diagnostic'].unique().tolist()
+        })
+    
+    cluster_stats_df = pd.DataFrame(cluster_stats)
+    cluster_stats_df = cluster_stats_df.sort_values('total_cells', ascending=False)
+    
+    print(f"\n📊 Cluster Statistics:")
+    for _, row in cluster_stats_df.head(10).iterrows():
+        print(f"   Cluster {row['cluster']:2d}: {row['total_cells']:6,} cells, {row['unique_slides']:2d} slides, {row['diagnostics']}")
+    
+    return df, cluster_stats_df
+
+def sample_tiles_per_cluster(df, n_samples=10, random_seed=42):
+    """Sample n tiles from each cluster"""
+    print(f"\n🎯 Sampling {n_samples} tiles per cluster...")
+    
+    random.seed(random_seed)
+    np.random.seed(random_seed)
+    
+    sampled_tiles = []
+    
+    for cluster_id in sorted(df['cluster'].unique()):
+        cluster_data = df[df['cluster'] == cluster_id]
+        
+        # Sample tiles (with replacement if cluster has fewer than n_samples)
+        if len(cluster_data) >= n_samples:
+            sampled = cluster_data.sample(n=n_samples, random_state=random_seed)
+        else:
+            # If cluster has fewer tiles, take all of them
+            sampled = cluster_data.copy()
+            print(f"   ⚠️  Cluster {cluster_id} has only {len(cluster_data)} tiles (taking all)")
+        
+        sampled_tiles.append(sampled)
+        print(f"   ✅ Cluster {cluster_id:2d}: sampled {len(sampled):2d} tiles")
+    
+    sampled_df = pd.concat(sampled_tiles, ignore_index=True)
+    
+    print(f"\n📊 Total sampled tiles: {len(sampled_df):,}")
+    return sampled_df
+
+def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
+    """Copy sampled tiles to organized directory structure"""
+    print(f"\n📁 Copying tiles to {output_dir}...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create directory structure
+    clusters_dir = output_path / "clusters"
+    clusters_dir.mkdir(exist_ok=True)
+    
+    # Track statistics
+    copy_stats = defaultdict(int)
+    failed_copies = []
+    
+    for idx, row in sampled_df.iterrows():
+        cluster_id = row['cluster']
+        tile_filename = row['tile_filename']
+        slide_name = row['slide_name']
+        diagnostic = row['diagnostic']
+        
+        # Create cluster directory
+        cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
+        cluster_dir.mkdir(exist_ok=True)
+        
+        # Find the source tile file
+        source_file = find_tile_files(tiles_base_dir, tile_filename)
+        
+        if source_file and source_file.exists():
+            # Create descriptive filename
+            new_filename = f"{slide_name}_{diagnostic}_{tile_filename}"
+            dest_file = cluster_dir / new_filename
+            
+            # Copy the file
+            try:
+                shutil.copy2(source_file, dest_file)
+                copy_stats[cluster_id] += 1
+                
+                if copy_stats[cluster_id] <= 3:  # Show first 3 copies per cluster
+                    print(f"   ✅ Cluster {cluster_id:2d}: {tile_filename} → {new_filename}")
+                    
+            except Exception as e:
+                failed_copies.append({
+                    'cluster': cluster_id,
+                    'tile': tile_filename,
+                    'error': str(e)
+                })
+                print(f"   ❌ Failed to copy {tile_filename}: {e}")
+        else:
+            failed_copies.append({
+                'cluster': cluster_id,
+                'tile': tile_filename,
+                'error': 'File not found'
+            })
+            print(f"   ❌ File not found: {tile_filename}")
+    
+    # Print summary
+    print(f"\n📊 Copy Summary:")
+    total_copied = sum(copy_stats.values())
+    print(f"   ✅ Successfully copied: {total_copied:,} tiles")
+    print(f"   ❌ Failed copies: {len(failed_copies)}")
+    
+    for cluster_id in sorted(copy_stats.keys()):
+        print(f"   Cluster {cluster_id:2d}: {copy_stats[cluster_id]:2d} tiles")
+    
+    return copy_stats, failed_copies
+
+def create_cluster_overview(sampled_df, output_dir, copy_stats):
+    """Create an overview of sampled clusters"""
+    print(f"\n📋 Creating cluster overview...")
+    
+    output_path = Path(output_dir)
+    
+    # Create overview CSV
+    overview_data = []
+    for cluster_id in sorted(sampled_df['cluster'].unique()):
+        cluster_data = sampled_df[sampled_df['cluster'] == cluster_id]
+        
+        overview_data.append({
+            'cluster': cluster_id,
+            'sampled_tiles': len(cluster_data),
+            'copied_tiles': copy_stats.get(cluster_id, 0),
+            'unique_slides': cluster_data['slide_name'].nunique(),
+            'diagnostics': ', '.join(cluster_data['diagnostic'].unique()),
+            'slides': ', '.join(cluster_data['slide_name'].unique()[:3])  # First 3 slides
+        })
+    
+    overview_df = pd.DataFrame(overview_data)
+    overview_df.to_csv(output_path / 'cluster_overview.csv', index=False)
+    
+    # Create detailed sample list
+    sampled_df.to_csv(output_path / 'sampled_tiles_detailed.csv', index=False)
+    
+    # Create summary report
+    summary = {
+        'analysis_date': pd.Timestamp.now().isoformat(),
+        'total_clusters': len(overview_df),
+        'total_sampled_tiles': len(sampled_df),
+        'total_copied_tiles': sum(copy_stats.values()),
+        'clusters_with_samples': len([c for c in copy_stats.values() if c > 0]),
+        'directory_structure': 'clusters/cluster_XX/',
+        'files_generated': [
+            'cluster_overview.csv',
+            'sampled_tiles_detailed.csv',
+            'clusters/ (directory with tile images)'
+        ]
+    }
+    
+    with open(output_path / 'sampling_summary.json', 'w') as f:
+        json.dump(summary, f, indent=2)
+    
+    print(f"   ✅ Overview saved to {output_path}")
+    print(f"   📊 {len(overview_df)} clusters processed")
+    print(f"   📊 {summary['total_copied_tiles']} tiles copied")
+
+def main():
+    parser = argparse.ArgumentParser(description="Sample representative tiles from each cluster")
+    parser.add_argument('--clustering-results', required=True, help='Path to clustering results CSV')
+    parser.add_argument('--tiles-base-dir', required=True, help='Base directory containing tile folders')
+    parser.add_argument('--output-dir', default='cluster_tile_samples', help='Output directory for sampled tiles')
+    parser.add_argument('--n-samples', type=int, default=10, help='Number of tiles to sample per cluster')
+    parser.add_argument('--random-seed', type=int, default=42, help='Random seed for reproducible sampling')
+    
+    args = parser.parse_args()
+    
+    print("="*70)
+    print("🎯 CLUSTER TILE SAMPLING")
+    print("="*70)
+    print(f"Clustering results: {args.clustering_results}")
+    print(f"Tiles base directory: {args.tiles_base_dir}")
+    print(f"Output directory: {args.output_dir}")
+    print(f"Samples per cluster: {args.n_samples}")
+    print("="*70)
+    
+    # Load clustering results
+    df, cluster_stats = load_clustering_results(args.clustering_results)
+    
+    # Sample tiles per cluster
+    sampled_df = sample_tiles_per_cluster(df, args.n_samples, args.random_seed)
+    
+    # Copy sampled tiles
+    copy_stats, failed_copies = copy_sampled_tiles(sampled_df, args.tiles_base_dir, args.output_dir)
+    
+    # Create overview
+    create_cluster_overview(sampled_df, args.output_dir, copy_stats)
+    
+    print("\n" + "="*70)
+    print("✅ CLUSTER TILE SAMPLING COMPLETED!")
+    print("="*70)
+    print(f"📁 Results saved to: {args.output_dir}")
+    print(f"📊 Directory structure:")
+    print(f"   {args.output_dir}/")
+    print(f"   ├── clusters/")
+    print(f"   │   ├── cluster_00/")
+    print(f"   │   ├── cluster_01/")
+    print(f"   │   └── ...")
+    print(f"   ├── cluster_overview.csv")
+    print(f"   ├── sampled_tiles_detailed.csv")
+    print(f"   └── sampling_summary.json")
+    print("="*70)
+
+if __name__ == "__main__":
+    main() 
