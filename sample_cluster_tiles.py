@@ -313,9 +313,14 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
             print(f"   🔧 === END DEBUG FILE {idx+1} ===\n")
         
         if source_file and source_file.exists():
-            # Create descriptive filename
-            new_filename = f"{slide_name}_{diagnostic}_{tile_filename}"
+            # Create descriptive filename using ONLY the actual filename, not the full path
+            actual_filename = Path(tile_filename).name  # Extract just "cell_xxx.jpg"
+            new_filename = f"{slide_name}_{diagnostic}_{actual_filename}"
             dest_file = cluster_dir / new_filename
+            
+            if idx < 3:
+                print(f"   📝 Creating: {new_filename}")
+                print(f"   📁 Destination: {dest_file}")
             
             # Copy the file
             try:
