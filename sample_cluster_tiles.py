@@ -55,26 +55,69 @@ def load_clustering_results(clustering_file):
     
     print(f"   📊 Total cells: {len(df):,}")
     print(f"   📊 Unique clusters: {df['cluster'].nunique()}")
-    print(f"   📊 Unique slides: {df['slide_name'].nunique()}")
+    
+    # Check available columns
+    print(f"   📋 Available columns: {list(df.columns)}")
+    
+    # Handle different column names for slide identification
+    slide_col = None
+    if 'slide_name' in df.columns:
+        slide_col = 'slide_name'
+    elif 'slide' in df.columns:
+        slide_col = 'slide'
+    elif any('slide' in col.lower() for col in df.columns):
+        slide_col = [col for col in df.columns if 'slide' in col.lower()][0]
+    
+    if slide_col:
+        print(f"   📊 Unique slides: {df[slide_col].nunique()}")
+    else:
+        print(f"   ⚠️  No slide column found")
+    
+    # Check for diagnostic column
+    diagnostic_col = None
+    if 'diagnostic' in df.columns:
+        diagnostic_col = 'diagnostic'
+    elif 'diagnosis' in df.columns:
+        diagnostic_col = 'diagnosis'
+    elif any('diag' in col.lower() for col in df.columns):
+        diagnostic_col = [col for col in df.columns if 'diag' in col.lower()][0]
+    
+    if diagnostic_col:
+        print(f"   📊 Diagnostic column: {diagnostic_col}")
+        print(f"   📊 Unique diagnostics: {df[diagnostic_col].unique().tolist()}")
+    else:
+        print(f"   ⚠️  No diagnostic column found - will use placeholder")
     
     # Group by cluster
     cluster_groups = df.groupby('cluster')
     
     cluster_stats = []
     for cluster_id, group in cluster_groups:
-        cluster_stats.append({
+        stats = {
             'cluster': cluster_id,
             'total_cells': len(group),
-            'unique_slides': group['slide_name'].nunique(),
-            'diagnostics': group['diagnostic'].unique().tolist()
-        })
+        }
+        
+        # Add slide info if available
+        if slide_col:
+            stats['unique_slides'] = group[slide_col].nunique()
+        else:
+            stats['unique_slides'] = 'N/A'
+        
+        # Add diagnostic info if available
+        if diagnostic_col:
+            stats['diagnostics'] = group[diagnostic_col].unique().tolist()
+        else:
+            stats['diagnostics'] = ['Unknown']
+        
+        cluster_stats.append(stats)
     
     cluster_stats_df = pd.DataFrame(cluster_stats)
     cluster_stats_df = cluster_stats_df.sort_values('total_cells', ascending=False)
     
     print(f"\n📊 Cluster Statistics:")
     for _, row in cluster_stats_df.head(10).iterrows():
-        print(f"   Cluster {row['cluster']:2d}: {row['total_cells']:6,} cells, {row['unique_slides']:2d} slides, {row['diagnostics']}")
+        print(f"   Cluster {row['cluster']:2d}: {row['total_cells']:6,} cells, {row['unique_slides']} slides, {row['diagnostics']}")
     
     return df, cluster_stats_df
 
@@ -123,9 +166,36 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
     
     for idx, row in sampled_df.iterrows():
         cluster_id = row['cluster']
-        tile_filename = row['tile_filename']
-        slide_name = row['slide_name']
-        diagnostic = row['diagnostic']
+        
+        # Get tile filename (handle different column names)
+        tile_filename = 'unknown.jpg'
+        if 'tile_filename' in row:
+            tile_filename = row['tile_filename']
+        elif 'filename' in row:
+            tile_filename = row['filename']
+        elif any('filename' in col.lower() for col in sampled_df.columns):
+            filename_col = [col for col in sampled_df.columns if 'filename' in col.lower()][0]
+            tile_filename = row[filename_col]
+        
+        # Get slide name (handle different column names)
+        slide_name = 'unknown'
+        if 'slide_name' in row:
+            slide_name = row['slide_name']
+        elif 'slide' in row:
+            slide_name = row['slide']
+        elif any('slide' in col.lower() for col in sampled_df.columns):
+            slide_col = [col for col in sampled_df.columns if 'slide' in col.lower()][0]
+            slide_name = row[slide_col]
+        
+        # Get diagnostic (handle missing column)
+        diagnostic = 'unknown'
+        if 'diagnostic' in row:
+            diagnostic = row['diagnostic']
+        elif 'diagnosis' in row:
+            diagnostic = row['diagnosis']
+        elif any('diag' in col.lower() for col in sampled_df.columns):
+            diag_col = [col for col in sampled_df.columns if 'diag' in col.lower()][0]
+            diagnostic = row[diag_col]
         
         # Create cluster directory
         cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
@@ -184,13 +254,31 @@ def create_cluster_overview(sampled_df, output_dir, copy_stats):
     for cluster_id in sorted(sampled_df['cluster'].unique()):
         cluster_data = sampled_df[sampled_df['cluster'] == cluster_id]
         
+        # Handle slide column
+        slide_col = None
+        if 'slide_name' in cluster_data.columns:
+            slide_col = 'slide_name'
+        elif 'slide' in cluster_data.columns:
+            slide_col = 'slide'
+        elif any('slide' in col.lower() for col in cluster_data.columns):
+            slide_col = [col for col in cluster_data.columns if 'slide' in col.lower()][0]
+        
+        # Handle diagnostic column
+        diagnostic_col = None
+        if 'diagnostic' in cluster_data.columns:
+            diagnostic_col = 'diagnostic'
+        elif 'diagnosis' in cluster_data.columns:
+            diagnostic_col = 'diagnosis'
+        elif any('diag' in col.lower() for col in cluster_data.columns):
+            diagnostic_col = [col for col in cluster_data.columns if 'diag' in col.lower()][0]
+        
         overview_data.append({
             'cluster': cluster_id,
             'sampled_tiles': len(cluster_data),
             'copied_tiles': copy_stats.get(cluster_id, 0),
-            'unique_slides': cluster_data['slide_name'].nunique(),
-            'diagnostics': ', '.join(cluster_data['diagnostic'].unique()),
-            'slides': ', '.join(cluster_data['slide_name'].unique()[:3])  # First 3 slides
+            'unique_slides': cluster_data[slide_col].nunique() if slide_col else 'N/A',
+            'diagnostics': ', '.join(cluster_data[diagnostic_col].unique()) if diagnostic_col else 'Unknown',
+            'slides': ', '.join(cluster_data[slide_col].unique()[:3]) if slide_col else 'N/A'  # First 3 slides
         })
     
     overview_df = pd.DataFrame(overview_data)
