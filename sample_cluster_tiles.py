@@ -243,19 +243,39 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         # Construct direct path based on what we see in the data!
         source_file = None
         
+        # Debug: show what we're trying for first few files
+        if idx < 3:
+            print(f"   🔧 Debug {idx+1}: Looking for {tile_filename}")
+            print(f"       Current working dir: {Path.cwd()}")
+        
         # From the examples, tile_filename contains full path: "output/tiles_Cancer200/slide/all_cells/file.jpg"
         if tile_filename.startswith('output/'):
             # tile_filename already has the full path from project root
             direct_path = Path('.') / tile_filename  # ./output/tiles_Cancer200/...
+            if idx < 3:
+                print(f"       Method 1 trying: {direct_path.absolute()}")
+                print(f"       Exists: {direct_path.exists()}")
+                if direct_path.parent.exists():
+                    print(f"       Parent dir exists, checking files...")
+                    try:
+                        files_in_dir = list(direct_path.parent.iterdir())[:5]  # First 5 files
+                        print(f"       Files in parent: {[f.name for f in files_in_dir]}")
+                    except:
+                        print(f"       Cannot list parent directory")
+            
             if direct_path.exists():
                 source_file = direct_path
-                if idx < 3:  # Show first 3 for debugging
+                if idx < 3:
                     print(f"   ✅ Method 1: Found {tile_filename}")
         
         # If that doesn't work, try removing 'output/' prefix and using tiles_base_dir
         if source_file is None and tile_filename.startswith('output/'):
             relative_path = tile_filename[7:]  # Remove 'output/' prefix
             direct_path = Path(tiles_base_dir) / relative_path
+            if idx < 3:
+                print(f"       Method 2 trying: {direct_path.absolute()}")
+                print(f"       Exists: {direct_path.exists()}")
+            
             if direct_path.exists():
                 source_file = direct_path
                 if idx < 3:
@@ -264,6 +284,10 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         # Try the tile_filename as-is (maybe it's relative to tiles_base_dir)
         if source_file is None:
             direct_path = Path(tiles_base_dir) / tile_filename
+            if idx < 3:
+                print(f"       Method 3 trying: {direct_path.absolute()}")
+                print(f"       Exists: {direct_path.exists()}")
+            
             if direct_path.exists():
                 source_file = direct_path
                 if idx < 3:
@@ -274,6 +298,10 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
             source_file = find_tile_files(tiles_base_dir, Path(tile_filename).name, subdirectory)
             if source_file and idx < 3:
                 print(f"   ✅ Method 4: Found via search")
+        
+        # Final debug for first few files
+        if idx < 3 and source_file is None:
+            print(f"   ❌ Debug {idx+1}: All methods failed for {Path(tile_filename).name}")
         
         if source_file and source_file.exists():
             # Create descriptive filename
