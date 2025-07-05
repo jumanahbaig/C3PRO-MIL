@@ -397,9 +397,15 @@ def perform_multi_gpu_clustering(embedding, client, k=40):
     
     clustering_time = time.time() - start_time
     
-    # Calculate metrics
+    # Calculate metrics (SKIP silhouette for large datasets)
     print("   📊 Calculating metrics...")
-    silhouette_avg = silhouette_score(embedding, labels)
+    if len(embedding) > 1000000:  # More than 1M points
+        print(f"   ⚠️  Skipping silhouette score (dataset too large: {len(embedding):,} points)")
+        silhouette_avg = -1.0  # Placeholder
+    else:
+        print(f"   📊 Computing silhouette score for {len(embedding):,} points...")
+        silhouette_avg = silhouette_score(embedding, labels)
+    
     unique_clusters, counts = np.unique(labels, return_counts=True)
     
     print(f"   ✅ Multi-GPU clustering completed in {clustering_time:.1f}s ({clustering_time/60:.1f}min)")
@@ -668,12 +674,20 @@ def perform_single_gpu_fallback(features, sample_info, max_samples=None, k=40, c
     clustering_time = time.time() - start_time
     print(f"   ✅ Clustering completed in {clustering_time:.1f}s")
     
-    # Metrics
-    silhouette_avg = silhouette_score(embedding, labels)
-    unique_clusters, counts = np.unique(labels, return_counts=True)
+    # Metrics (SKIP silhouette score for large datasets - too expensive!)
+    if len(embedding) > 1000000:  # More than 1M points
+        print(f"   ⚠️  Skipping silhouette score (dataset too large: {len(embedding):,} points)")
+        print(f"   💡 Silhouette score computation would take hours/days with {len(embedding):,} points")
+        silhouette_avg = -1.0  # Placeholder value
+    else:
+        print(f"   📊 Computing silhouette score for {len(embedding):,} points...")
+        silhouette_avg = silhouette_score(embedding, labels)
+        print(f"   📊 Silhouette score: {silhouette_avg:.3f}")
     
-    print(f"   📊 Silhouette score: {silhouette_avg:.3f}")
+    unique_clusters, counts = np.unique(labels, return_counts=True)
     print(f"   📊 Clusters found: {len(unique_clusters)}")
+    print(f"   📊 Largest cluster: {max(counts):,} cells")
+    print(f"   📊 Smallest cluster: {min(counts):,} cells")
     
     metrics = {
         'silhouette_score': silhouette_avg,
