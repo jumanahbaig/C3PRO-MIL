@@ -199,6 +199,11 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         # Progress indicator every 50 tiles
         if (idx + 1) % 50 == 0 or idx == 0:
             print(f"   📊 Progress: {idx + 1}/{total_tiles} tiles ({(idx + 1)/total_tiles*100:.1f}%)")
+        
+        # Always debug first 3 files
+        if idx < 3:
+            print(f"\n   🔧 === DEBUGGING FILE {idx+1} ===")
+        
         cluster_id = row['cluster']
         
         # Get tile filename (handle different column names)
@@ -210,6 +215,10 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         elif any('filename' in col.lower() for col in sampled_df.columns):
             filename_col = [col for col in sampled_df.columns if 'filename' in col.lower()][0]
             tile_filename = row[filename_col]
+        
+        if idx < 3:
+            print(f"   📄 Tile filename: {tile_filename}")
+            print(f"   📁 Working dir: {Path.cwd()}")
         
         # Get slide name (handle different column names)
         slide_name = 'unknown'
@@ -240,68 +249,68 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
         cluster_dir.mkdir(exist_ok=True)
         
-        # Construct direct path based on what we see in the data!
+        # Try to find the file - simple and clear approach
         source_file = None
         
-        # Debug: show what we're trying for first few files
         if idx < 3:
-            print(f"   🔧 Debug {idx+1}: Looking for {tile_filename}")
-            print(f"       Current working dir: {Path.cwd()}")
+            print(f"   🔍 Trying to find file...")
         
-        # From the examples, tile_filename contains full path: "output/tiles_Cancer200/slide/all_cells/file.jpg"
-        if tile_filename.startswith('output/'):
-            # tile_filename already has the full path from project root
-            direct_path = Path('.') / tile_filename  # ./output/tiles_Cancer200/...
+        # Method 1: Direct path from current directory
+        path1 = Path(tile_filename)
+        if idx < 3:
+            print(f"   📍 Method 1: {path1.absolute()}")
+            print(f"      Exists: {path1.exists()}")
+        
+        if path1.exists():
+            source_file = path1
             if idx < 3:
-                print(f"       Method 1 trying: {direct_path.absolute()}")
-                print(f"       Exists: {direct_path.exists()}")
-                if direct_path.parent.exists():
-                    print(f"       Parent dir exists, checking files...")
-                    try:
-                        files_in_dir = list(direct_path.parent.iterdir())[:5]  # First 5 files
-                        print(f"       Files in parent: {[f.name for f in files_in_dir]}")
-                    except:
-                        print(f"       Cannot list parent directory")
-            
-            if direct_path.exists():
-                source_file = direct_path
-                if idx < 3:
-                    print(f"   ✅ Method 1: Found {tile_filename}")
+                print(f"   ✅ SUCCESS with Method 1!")
         
-        # If that doesn't work, try removing 'output/' prefix and using tiles_base_dir
+        # Method 2: Remove 'output/' prefix if present
         if source_file is None and tile_filename.startswith('output/'):
-            relative_path = tile_filename[7:]  # Remove 'output/' prefix
-            direct_path = Path(tiles_base_dir) / relative_path
+            path2 = Path(tile_filename[7:])  # Remove 'output/' 
             if idx < 3:
-                print(f"       Method 2 trying: {direct_path.absolute()}")
-                print(f"       Exists: {direct_path.exists()}")
+                print(f"   📍 Method 2: {path2.absolute()}")
+                print(f"      Exists: {path2.exists()}")
             
-            if direct_path.exists():
-                source_file = direct_path
+            if path2.exists():
+                source_file = path2
                 if idx < 3:
-                    print(f"   ✅ Method 2: Found {relative_path}")
+                    print(f"   ✅ SUCCESS with Method 2!")
         
-        # Try the tile_filename as-is (maybe it's relative to tiles_base_dir)
+        # Method 3: Use tiles_base_dir
         if source_file is None:
-            direct_path = Path(tiles_base_dir) / tile_filename
+            if tile_filename.startswith('output/'):
+                relative_path = tile_filename[7:]  # Remove 'output/'
+            else:
+                relative_path = tile_filename
+            
+            path3 = Path(tiles_base_dir) / relative_path
             if idx < 3:
-                print(f"       Method 3 trying: {direct_path.absolute()}")
-                print(f"       Exists: {direct_path.exists()}")
+                print(f"   📍 Method 3: {path3.absolute()}")
+                print(f"      Exists: {path3.exists()}")
+                # Check if parent directory exists
+                if path3.parent.exists():
+                    print(f"      Parent dir exists!")
+                    try:
+                        files = list(path3.parent.glob("*.jpg"))[:3]
+                        print(f"      Sample files in parent: {[f.name for f in files]}")
+                    except Exception as e:
+                        print(f"      Error listing files: {e}")
+                else:
+                    print(f"      Parent dir does not exist: {path3.parent}")
             
-            if direct_path.exists():
-                source_file = direct_path
+            if path3.exists():
+                source_file = path3
                 if idx < 3:
-                    print(f"   ✅ Method 3: Found with base path")
+                    print(f"   ✅ SUCCESS with Method 3!")
         
-        # Last resort: use old search method
-        if source_file is None:
-            source_file = find_tile_files(tiles_base_dir, Path(tile_filename).name, subdirectory)
-            if source_file and idx < 3:
-                print(f"   ✅ Method 4: Found via search")
-        
-        # Final debug for first few files
-        if idx < 3 and source_file is None:
-            print(f"   ❌ Debug {idx+1}: All methods failed for {Path(tile_filename).name}")
+        if idx < 3:
+            if source_file:
+                print(f"   🎉 FOUND FILE: {source_file}")
+            else:
+                print(f"   ❌ FILE NOT FOUND: {tile_filename}")
+            print(f"   🔧 === END DEBUG FILE {idx+1} ===\n")
         
         if source_file and source_file.exists():
             # Create descriptive filename
