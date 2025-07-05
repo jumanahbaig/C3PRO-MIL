@@ -168,6 +168,19 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
     """Copy sampled tiles to organized directory structure"""
     print(f"\n📁 Copying tiles to {output_dir}...")
     
+    # First, let's examine what's in the columns to understand the path structure
+    print(f"   🔍 Examining path structure...")
+    sample_rows = sampled_df.head(3)
+    for idx, row in sample_rows.iterrows():
+        print(f"   📋 Sample {idx+1}:")
+        if 'tile_filename' in row:
+            print(f"      tile_filename: {row['tile_filename']}")
+        if 'subdirectory' in row:
+            print(f"      subdirectory: {row['subdirectory']}")
+        if 'slide_name' in row:
+            print(f"      slide_name: {row['slide_name']}")
+        print()
+    
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
@@ -180,7 +193,7 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
     failed_copies = []
     total_tiles = len(sampled_df)
     
-    print(f"   🚀 Processing {total_tiles} tiles with subdirectory optimization...")
+    print(f"   🚀 Processing {total_tiles} tiles with direct path construction...")
     
     for idx, row in sampled_df.iterrows():
         # Progress indicator every 50 tiles
@@ -218,7 +231,7 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
             diag_col = [col for col in sampled_df.columns if 'diag' in col.lower()][0]
             diagnostic = row[diag_col]
         
-        # Get subdirectory info for fast search
+        # Get subdirectory info
         subdirectory = None
         if 'subdirectory' in row:
             subdirectory = row['subdirectory']
@@ -227,8 +240,31 @@ def copy_sampled_tiles(sampled_df, tiles_base_dir, output_dir):
         cluster_dir = clusters_dir / f"cluster_{cluster_id:02d}"
         cluster_dir.mkdir(exist_ok=True)
         
-        # Find the source tile file (using subdirectory hint for speed!)
-        source_file = find_tile_files(tiles_base_dir, tile_filename, subdirectory)
+        # Construct direct path instead of searching!
+        source_file = None
+        tiles_base_path = Path(tiles_base_dir)
+        
+        # Try direct path construction methods
+        if subdirectory:
+            # Method 1: subdirectory + tile_filename
+            direct_path = tiles_base_path / subdirectory / tile_filename
+            if direct_path.exists():
+                source_file = direct_path
+            else:
+                # Method 2: Maybe tile_filename already contains the full relative path
+                if '/' in tile_filename or '\\' in tile_filename:
+                    direct_path = tiles_base_path / tile_filename
+                    if direct_path.exists():
+                        source_file = direct_path
+                else:
+                    # Method 3: subdirectory might be the full path from base
+                    direct_path = Path(subdirectory) / tile_filename
+                    if direct_path.exists():
+                        source_file = direct_path
+        
+        # Fallback: use old search method
+        if source_file is None:
+            source_file = find_tile_files(tiles_base_dir, tile_filename, subdirectory)
         
         if source_file and source_file.exists():
             # Create descriptive filename
