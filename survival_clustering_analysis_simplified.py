@@ -67,7 +67,8 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 from scipy.stats import chi2_contingency, fisher_exact, mannwhitneyu
-from lifelines import KaplanMeierFitter, logrank_test
+from lifelines import KaplanMeierFitter
+from lifelines.statistics import logrank_test
 import argparse
 import warnings
 warnings.filterwarnings('ignore')
