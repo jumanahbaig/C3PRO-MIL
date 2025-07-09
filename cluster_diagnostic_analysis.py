@@ -384,8 +384,11 @@ def create_cluster_sample_visualizations(results_df, output_dir, cluster_samples
                 print(f"   ⚠️  No images found for cluster {cluster_id}")
                 continue
             
-            # Create visualization
+            # Create visualization (both PNG and interactive HTML)
             _create_single_cluster_visualization(
+                cluster_row, image_files, cluster_viz_dir, diagnosis
+            )
+            _create_interactive_cluster_html(
                 cluster_row, image_files, cluster_viz_dir, diagnosis
             )
     
@@ -396,20 +399,24 @@ def _create_single_cluster_visualization(cluster_row, image_files, output_dir, d
     
     cluster_id = cluster_row['cluster']
     
-    # Limit to max 9 images for display
-    display_images = image_files[:9]
+    # Limit to max 50 images for display (increased from 9)
+    display_images = image_files[:50]
     
-    # Calculate grid size
+    # Calculate grid size for 50 images (10x5 grid)
     n_images = len(display_images)
-    if n_images <= 3:
+    if n_images <= 10:
         grid_rows, grid_cols = 1, n_images
-    elif n_images <= 6:
-        grid_rows, grid_cols = 2, 3
+    elif n_images <= 20:
+        grid_rows, grid_cols = 2, 10
+    elif n_images <= 30:
+        grid_rows, grid_cols = 3, 10
+    elif n_images <= 40:
+        grid_rows, grid_cols = 4, 10
     else:
-        grid_rows, grid_cols = 3, 3
+        grid_rows, grid_cols = 5, 10
     
-    # Create figure
-    fig = plt.figure(figsize=(15, 10))
+    # Create figure (larger for 50 images)
+    fig = plt.figure(figsize=(25, 15))
     
     # Title with statistics
     title = f"Cluster {cluster_id:02d} - {diagnosis.upper()} Enriched"
@@ -492,6 +499,204 @@ def _create_single_cluster_visualization(cluster_row, image_files, output_dir, d
     plt.close()
     
     print(f"   🎨 Created visualization for Cluster {cluster_id} ({diagnosis})")
+
+def _create_interactive_cluster_html(cluster_row, image_files, output_dir, diagnosis):
+    """Create an interactive HTML page for a single cluster with 50 tiles"""
+    
+    cluster_id = cluster_row['cluster']
+    
+    # Limit to max 50 images for display
+    display_images = image_files[:50]
+    
+    # Create HTML content
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Cluster {cluster_id:02d} - {diagnosis.title()} Enriched</title>
+        <style>
+            body {{
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 20px;
+                background-color: #f5f5f5;
+            }}
+            .header {{
+                text-align: center;
+                margin-bottom: 30px;
+                padding: 20px;
+                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                color: white;
+                border-radius: 10px;
+            }}
+            .stats-panel {{
+                background: white;
+                padding: 15px;
+                margin-bottom: 20px;
+                border-radius: 8px;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+                display: flex;
+                justify-content: space-around;
+                flex-wrap: wrap;
+            }}
+            .stat-item {{
+                text-align: center;
+                margin: 5px;
+            }}
+            .stat-value {{
+                font-size: 18px;
+                font-weight: bold;
+                color: #333;
+            }}
+            .stat-label {{
+                font-size: 12px;
+                color: #666;
+                margin-top: 5px;
+            }}
+            .tiles-container {{
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+                gap: 10px;
+                margin-bottom: 30px;
+            }}
+            .tile {{
+                background: white;
+                border-radius: 8px;
+                overflow: hidden;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+                transition: transform 0.2s, box-shadow 0.2s;
+            }}
+            .tile:hover {{
+                transform: translateY(-2px);
+                box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            }}
+            .tile img {{
+                width: 100%;
+                height: 120px;
+                object-fit: cover;
+                display: block;
+            }}
+            .tile-info {{
+                padding: 8px;
+                text-align: center;
+                font-size: 10px;
+                color: #666;
+                background: #fafafa;
+            }}
+            .significance-badge {{
+                display: inline-block;
+                padding: 4px 12px;
+                border-radius: 20px;
+                font-size: 12px;
+                font-weight: bold;
+                margin: 5px;
+            }}
+            .significant {{ background: #e8f5e8; color: #4a8a4a; }}
+            .not-significant {{ background: #ffeaea; color: #d64545; }}
+            .{'cancer' if diagnosis == 'cancer' else 'no-cancer'} {{
+                border-left: 5px solid {'#ff6b6b' if diagnosis == 'cancer' else '#4ecdc4'};
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="header {'cancer' if diagnosis == 'cancer' else 'no-cancer'}">
+            <h1>🔬 Cluster {cluster_id:02d} - {diagnosis.replace('_', ' ').title()} Enriched</h1>
+            <p>Histopathology Cell Analysis - {len(display_images)} Representative Tiles</p>
+        </div>
+        
+        <div class="stats-panel">"""
+    
+    # Add statistics
+    if not pd.isna(cluster_row['p_value']):
+        significance = "✅ SIGNIFICANT" if cluster_row['significant'] else "❌ Not significant"
+        significance_class = "significant" if cluster_row['significant'] else "not-significant"
+        html_content += f"""
+            <div class="stat-item">
+                <div class="stat-value">{cluster_row['p_value']:.2e}</div>
+                <div class="stat-label">p-value</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['odds_ratio']) and cluster_row['odds_ratio'] != np.inf:
+        html_content += f"""
+            <div class="stat-item">
+                <div class="stat-value">{cluster_row['odds_ratio']:.2f}</div>
+                <div class="stat-label">Odds Ratio</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['cancer_proportion']):
+        html_content += f"""
+            <div class="stat-item">
+                <div class="stat-value">{cluster_row['cancer_proportion']:.1%}</div>
+                <div class="stat-label">Cancer Cases</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value">{cluster_row['no_cancer_proportion']:.1%}</div>
+                <div class="stat-label">No Cancer Cases</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['cramers_v']):
+        html_content += f"""
+            <div class="stat-item">
+                <div class="stat-value">{cluster_row['cramers_v']:.3f}</div>
+                <div class="stat-label">Cramer's V</div>
+            </div>"""
+    
+    # Add significance badge
+    if not pd.isna(cluster_row['p_value']):
+        significance = "✅ SIGNIFICANT" if cluster_row['significant'] else "❌ Not significant"
+        significance_class = "significant" if cluster_row['significant'] else "not-significant"
+        html_content += f"""
+        </div>
+        <div style="text-align: center; margin-bottom: 20px;">
+            <span class="significance-badge {significance_class}">{significance}</span>"""
+        
+        if 'significant_bonferroni' in cluster_row and cluster_row['significant_bonferroni']:
+            html_content += f"""<span class="significance-badge significant">Bonferroni Corrected</span>"""
+    
+    html_content += """
+        </div>
+        
+        <div class="tiles-container">"""
+    
+    # Add tiles
+    for i, img_path in enumerate(display_images):
+        filename = img_path.name
+        # Extract potential diagnostic info from filename
+        tile_type = "Cancer" if "cancer" in filename.lower() else "Unknown"
+        if "nocancer" in filename.lower():
+            tile_type = "No Cancer"
+        
+        html_content += f"""
+            <div class="tile">
+                <img src="{img_path.name}" alt="Tile {i+1}" loading="lazy">
+                <div class="tile-info">
+                    Tile {i+1:02d}<br>
+                    <small>{tile_type}</small>
+                </div>
+            </div>"""
+    
+    html_content += """
+        </div>
+        
+        <div style="text-align: center; margin-top: 30px; padding: 20px; background: white; border-radius: 8px;">
+            <p><strong>Analysis Details:</strong></p>
+            <p style="font-size: 12px; color: #666;">
+                This cluster shows enrichment in <strong>""" + diagnosis.replace('_', ' ') + """</strong> cases. 
+                Statistical significance was determined using Chi-square tests with multiple testing correction.
+                Tiles are representative samples from this cluster's cell population.
+            </p>
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Save HTML file
+    output_file = output_dir / f"cluster_{cluster_id:02d}_{diagnosis}_interactive.html"
+    with open(output_file, 'w') as f:
+        f.write(html_content)
+    
+    print(f"   🌐 Created interactive HTML for Cluster {cluster_id} ({diagnosis})")
+    return output_file
 
 def create_single_cluster_viz_only(clustering_file, cluster_id, output_dir, cluster_samples_dir=None):
     """Create visualization for a single specific cluster only"""
@@ -621,13 +826,16 @@ def create_single_cluster_viz_only(clustering_file, cluster_id, output_dir, clus
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    # Create visualization
+    # Create visualization (both PNG and interactive HTML)
     diagnosis = cluster_data['enriched_in']
     _create_single_cluster_visualization(
         pd.Series(cluster_data), image_files, output_path, diagnosis
     )
+    _create_interactive_cluster_html(
+        pd.Series(cluster_data), image_files, output_path, diagnosis
+    )
     
-    print(f"✅ Visualization created: {output_path}/cluster_{cluster_id:02d}_{diagnosis}_samples.png")
+    print(f"✅ Visualizations created: {output_path}/cluster_{cluster_id:02d}_{diagnosis}_samples.png and .html")
 
 def create_all_clusters_visualizations(clustering_file, output_dir, cluster_samples_dir=None):
     """Create visualizations for ALL clusters"""
@@ -753,9 +961,12 @@ def create_all_clusters_visualizations(clustering_file, output_dir, cluster_samp
                 'significant_bonferroni': (p_value * len(all_clusters)) < 0.05
             }
             
-            # Create visualization
+            # Create visualization (both PNG and interactive HTML)
             diagnosis = cluster_data['enriched_in']
             _create_single_cluster_visualization(
+                pd.Series(cluster_data), image_files, all_clusters_dir, diagnosis
+            )
+            _create_interactive_cluster_html(
                 pd.Series(cluster_data), image_files, all_clusters_dir, diagnosis
             )
             
@@ -785,59 +996,235 @@ def create_all_clusters_visualizations(clustering_file, output_dir, cluster_samp
     print(f"   ✅ All cluster visualizations completed!")
 
 def _create_cluster_index_html(output_dir, all_clusters, successful_count):
-    """Create an HTML index file to browse all cluster visualizations"""
+    """Create an interactive HTML index file with navigation to browse all cluster visualizations"""
+    
+    # Find available HTML files and collect cluster info
+    cluster_info = []
+    for cluster_id in all_clusters:
+        cancer_html = output_dir / f"cluster_{cluster_id:02d}_cancer_interactive.html"
+        no_cancer_html = output_dir / f"cluster_{cluster_id:02d}_no_cancer_interactive.html"
+        
+        if cancer_html.exists():
+            cluster_info.append({
+                'id': cluster_id,
+                'diagnosis': 'cancer',
+                'file': cancer_html.name,
+                'class': 'cancer'
+            })
+        elif no_cancer_html.exists():
+            cluster_info.append({
+                'id': cluster_id,
+                'diagnosis': 'no_cancer', 
+                'file': no_cancer_html.name,
+                'class': 'no_cancer'
+            })
     
     html_content = f"""
     <!DOCTYPE html>
     <html>
     <head>
-        <title>All Clusters Visualizations</title>
+        <title>🔬 Interactive Cluster Visualizations</title>
         <style>
-            body {{ font-family: Arial, sans-serif; margin: 20px; }}
-            .cluster-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }}
-            .cluster-card {{ border: 1px solid #ddd; padding: 10px; border-radius: 8px; }}
-            .cluster-card img {{ max-width: 100%; height: auto; }}
-            .cancer {{ border-color: #ff6b6b; }}
-            .no_cancer {{ border-color: #4ecdc4; }}
-            h1 {{ text-align: center; color: #333; }}
-            .summary {{ text-align: center; margin-bottom: 30px; color: #666; }}
+            body {{
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 0;
+                background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                min-height: 100vh;
+            }}
+            .header {{
+                text-align: center;
+                padding: 30px 20px;
+                color: white;
+            }}
+            .main-container {{
+                max-width: 1200px;
+                margin: 0 auto;
+                background: white;
+                border-radius: 15px 15px 0 0;
+                min-height: calc(100vh - 120px);
+            }}
+            .navigation {{
+                position: sticky;
+                top: 0;
+                background: #2c3e50;
+                color: white;
+                padding: 15px;
+                border-radius: 15px 15px 0 0;
+                z-index: 100;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            }}
+            .nav-title {{
+                text-align: center;
+                margin-bottom: 15px;
+                font-size: 18px;
+                font-weight: bold;
+            }}
+            .cluster-nav {{
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 8px;
+                max-height: 200px;
+                overflow-y: auto;
+                padding: 10px;
+                background: rgba(255,255,255,0.1);
+                border-radius: 8px;
+            }}
+            .cluster-button {{
+                padding: 8px 12px;
+                border: none;
+                border-radius: 20px;
+                cursor: pointer;
+                font-size: 12px;
+                font-weight: bold;
+                transition: all 0.3s;
+                text-decoration: none;
+                color: white;
+                min-width: 60px;
+                text-align: center;
+            }}
+            .cluster-button.cancer {{
+                background: #e74c3c;
+            }}
+            .cluster-button.no_cancer {{
+                background: #1abc9c;
+            }}
+            .cluster-button:hover {{
+                transform: translateY(-2px);
+                box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            }}
+            .content-frame {{
+                width: 100%;
+                height: calc(100vh - 200px);
+                border: none;
+                background: white;
+            }}
+            .welcome-screen {{
+                padding: 50px;
+                text-align: center;
+                color: #666;
+            }}
+            .stats-summary {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+                gap: 20px;
+                padding: 20px;
+                background: #f8f9fa;
+            }}
+            .stat-card {{
+                background: white;
+                padding: 20px;
+                border-radius: 8px;
+                text-align: center;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            }}
+            .stat-number {{
+                font-size: 24px;
+                font-weight: bold;
+                color: #2c3e50;
+            }}
+            .stat-label {{
+                color: #666;
+                margin-top: 5px;
+            }}
         </style>
+        <script>
+            function loadCluster(file) {{
+                document.getElementById('contentFrame').src = file;
+                
+                // Update button states
+                document.querySelectorAll('.cluster-button').forEach(btn => {{
+                    btn.style.opacity = '0.7';
+                    btn.style.transform = 'scale(0.95)';
+                }});
+                
+                // Highlight current button
+                const currentBtn = document.querySelector(`[onclick="loadCluster('${{file}}')"]`);
+                if (currentBtn) {{
+                    currentBtn.style.opacity = '1';
+                    currentBtn.style.transform = 'scale(1.05)';
+                }}
+            }}
+            
+            function loadFirstCluster() {{
+                const firstButton = document.querySelector('.cluster-button');
+                if (firstButton) {{
+                    firstButton.click();
+                }}
+            }}
+            
+            // Keyboard navigation
+            document.addEventListener('keydown', function(e) {{
+                const buttons = Array.from(document.querySelectorAll('.cluster-button'));
+                const currentIndex = buttons.findIndex(btn => btn.style.transform === 'scale(1.05)');
+                
+                if (e.key === 'ArrowLeft' && currentIndex > 0) {{
+                    buttons[currentIndex - 1].click();
+                }} else if (e.key === 'ArrowRight' && currentIndex < buttons.length - 1) {{
+                    buttons[currentIndex + 1].click();
+                }}
+            }});
+        </script>
     </head>
     <body>
-        <h1>🔬 All Clusters Visualizations</h1>
-        <div class="summary">
-            <p>Total clusters processed: {successful_count} | Generated on: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M:%S')}</p>
+        <div class="header">
+            <h1>🔬 Interactive Cluster Visualizations</h1>
+            <p>Pancreatic Cancer Histopathology Analysis - Cell Clustering Results</p>
         </div>
         
-        <div class="cluster-grid">
-    """
+        <div class="main-container">
+            <div class="navigation">
+                <div class="nav-title">🧬 Navigate Clusters (Use ← → arrows or click)</div>
+                <div class="cluster-nav">"""
     
-    # Add each cluster
-    for cluster_id in all_clusters:
-        # Find the image files for this cluster
-        cancer_file = output_dir / f"cluster_{cluster_id:02d}_cancer_samples.png"
-        no_cancer_file = output_dir / f"cluster_{cluster_id:02d}_no_cancer_samples.png"
-        
-        if cancer_file.exists():
-            diagnosis = "cancer"
-            image_file = cancer_file.name
-            card_class = "cancer"
-        elif no_cancer_file.exists():
-            diagnosis = "no_cancer"
-            image_file = no_cancer_file.name
-            card_class = "no_cancer"
-        else:
-            continue
+    # Add navigation buttons
+    cancer_count = sum(1 for c in cluster_info if c['diagnosis'] == 'cancer')
+    no_cancer_count = sum(1 for c in cluster_info if c['diagnosis'] == 'no_cancer')
+    
+    for cluster in sorted(cluster_info, key=lambda x: x['id']):
+        emoji = "🔴" if cluster['diagnosis'] == 'cancer' else "🔵"
+        label = "Cancer" if cluster['diagnosis'] == 'cancer' else "No Cancer"
         
         html_content += f"""
-            <div class="cluster-card {card_class}">
-                <h3>Cluster {cluster_id:02d} - {diagnosis.replace('_', ' ').title()}</h3>
-                <img src="{image_file}" alt="Cluster {cluster_id} samples">
-            </div>
-        """
+                    <button class="cluster-button {cluster['class']}" 
+                            onclick="loadCluster('{cluster['file']}')"
+                            title="Cluster {cluster['id']:02d} - {label} Enriched">
+                        {emoji} C{cluster['id']:02d}
+                    </button>"""
     
-    html_content += """
+    html_content += f"""
+                </div>
+            </div>
+            
+            <iframe id="contentFrame" class="content-frame" src="about:blank"></iframe>
+            
+            <div class="stats-summary">
+                <div class="stat-card">
+                    <div class="stat-number">{len(cluster_info)}</div>
+                    <div class="stat-label">Total Clusters</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{cancer_count}</div>
+                    <div class="stat-label">Cancer Enriched</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{no_cancer_count}</div>
+                    <div class="stat-label">No Cancer Enriched</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{pd.Timestamp.now().strftime('%Y-%m-%d')}</div>
+                    <div class="stat-label">Analysis Date</div>
+                </div>
+            </div>
         </div>
+        
+        <script>
+            // Load first cluster automatically
+            window.onload = function() {{
+                setTimeout(loadFirstCluster, 500);
+            }}
+        </script>
     </body>
     </html>
     """
@@ -846,7 +1233,7 @@ def _create_cluster_index_html(output_dir, all_clusters, successful_count):
     with open(output_dir / 'index.html', 'w') as f:
         f.write(html_content)
     
-    print(f"      📄 Created index.html for easy browsing")
+    print(f"      📄 Created interactive index.html with navigation for {len(cluster_info)} clusters")
 
 def save_comprehensive_results(df, contingency_table, proportions, results_df, chi2_overall, p_overall, output_dir):
     """Save all analysis results"""
