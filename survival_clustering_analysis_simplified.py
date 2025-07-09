@@ -71,6 +71,7 @@ from lifelines import KaplanMeierFitter
 from lifelines.statistics import logrank_test
 from PIL import Image
 from pathlib import Path
+import shutil
 import argparse
 import warnings
 warnings.filterwarnings('ignore')
@@ -440,6 +441,21 @@ def _create_interactive_survival_cluster_html(cluster_row, image_files, output_d
     # Limit to max 50 images for display
     display_images = image_files[:50]
     
+    # Create images directory for this cluster
+    images_dir = output_dir / 'images' / f'cluster_{cluster_id:02d}'
+    images_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Copy images to the HTML directory
+    copied_images = []
+    for img_path in display_images:
+        dest_path = images_dir / img_path.name
+        try:
+            shutil.copy2(img_path, dest_path)
+            copied_images.append(dest_path)
+        except Exception as e:
+            print(f"   ⚠️  Failed to copy {img_path.name}: {e}")
+            continue
+    
     # Create HTML content
     html_content = f"""
     <!DOCTYPE html>
@@ -549,7 +565,7 @@ def _create_interactive_survival_cluster_html(cluster_row, image_files, output_d
     <body>
         <div class="header {'good-survival' if survival_type == 'good_survival' else 'bad-survival'}">
             <h1>🔬 Cluster {cluster_id:02d} - {survival_type.replace('_', ' ').title()} Associated</h1>
-            <p>Survival Analysis - {len(display_images)} Representative Cell Tiles</p>
+            <p>Survival Analysis - {len(copied_images)} Representative Cell Tiles</p>
         </div>
         
         <div class="survival-metrics">"""
@@ -609,15 +625,18 @@ def _create_interactive_survival_cluster_html(cluster_row, image_files, output_d
         
         <div class="tiles-container">"""
     
-    # Add tiles
-    for i, img_path in enumerate(display_images):
+    # Add tiles using copied images
+    for i, img_path in enumerate(copied_images):
         filename = img_path.name
         # Extract potential diagnostic info from filename
         tile_type = "Cancer" if "cancer" in filename.lower() else "Cell"
         
+        # Use relative path to image
+        relative_img_path = f"images/cluster_{cluster_id:02d}/{img_path.name}"
+        
         html_content += f"""
             <div class="tile">
-                <img src="{img_path.name}" alt="Tile {i+1}" loading="lazy">
+                <img src="{relative_img_path}" alt="Tile {i+1}" loading="lazy">
                 <div class="tile-info">
                     Tile {i+1:02d}<br>
                     <small>{tile_type}</small>
