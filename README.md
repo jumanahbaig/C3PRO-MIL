@@ -244,22 +244,32 @@ python cluster_diagnostic_analysis.py \
     --output-dir ./single_cluster_analysis
 ```
 
-#### 5c. Survival Analysis
+#### 5c. Interactive Survival Analysis (NEW! 💊)
 ```bash
 python survival_clustering_analysis_simplified.py \
     --clustering-results ./output/clustering_results.csv \
     --survival-data ./data_clinical_outcomes.xlsx \
     --survival-threshold 12 \
-    --output-dir ./survival_analysis_results
+    --output-dir ./survival_analysis_results \
+    --cluster-samples-dir ./cluster_samples
 ```
+
+**Features**:
+- **Interactive HTML Interface**: Navigate survival-associated clusters with 50 tiles each
+- **Good vs Bad Survival Analysis**: Automatic threshold-based survival grouping  
+- **Mann-Whitney Statistics**: Non-parametric survival association testing
+- **Kaplan-Meier Curves**: Survival curve generation for significant clusters
+- **Color-coded Navigation**: 🟢 Good survival, 🔴 Bad survival associations
+- **Auto-detection**: Finds clustering results and survival data automatically
 
 **Prerequisites**: 
 - Clustering results available
 - Cluster sample tiles directory (auto-detected)
-- Clinical outcomes data (for survival analysis)
+- Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
 
 ### ✨ Interactive Visualization Features
 
+#### Diagnostic Analysis Features
 | Feature | Description |
 |---------|-------------|
 | **50 Tiles per Cluster** | Display up to 50 representative cell tiles (increased from 9) |
@@ -270,6 +280,18 @@ python survival_clustering_analysis_simplified.py \
 | **Lazy Loading** | Optimized performance for large tile collections |
 | **Color Coding** | 🔴 Cancer-enriched, 🔵 No-cancer-enriched clusters |
 | **Auto-detection** | Automatically finds cluster samples directory |
+
+#### Survival Analysis Features (NEW! 💊)
+| Feature | Description |
+|---------|-------------|
+| **50 Tiles per Cluster** | Display up to 50 representative cell tiles per survival-associated cluster |
+| **Survival Navigation** | Navigate between good/bad survival clusters with color coding |
+| **Mann-Whitney Statistics** | Real-time display of survival association p-values and effect sizes |
+| **Survival Metrics** | Good vs bad survival means, medians, and case counts |
+| **Gradient Design** | Green-to-red gradient reflecting survival outcomes |
+| **Kaplan-Meier Integration** | Links to survival curves for significant clusters |
+| **Auto-threshold** | Automatic survival grouping based on configurable threshold |
+| **Bonferroni Correction** | Multiple testing correction indicators |
 
 ### 📊 Generated Visualizations
 
@@ -283,11 +305,16 @@ diagnostic_analysis_results/
 └── analysis_summary.json                # Comprehensive results
 ```
 
-**Usage**: Open `index.html` in your browser for the interactive interface with:
-- Navigation bar at the top with all cluster buttons
+**Usage**: 
+- **Diagnostic Analysis**: Open `index.html` in your browser for cancer vs no-cancer cluster analysis
+- **Survival Analysis**: Open `interactive_survival_clusters/survival_index.html` for survival outcome associations
+
+**Interactive Features**:
+- Navigation bar at the top with all cluster buttons (color-coded by outcome)
 - iframe displaying cluster details with 50 representative tiles
-- Statistics panel showing significance and enrichment metrics
-- Keyboard navigation for quick cluster browsing
+- Statistics panel showing significance and enrichment/survival metrics
+- Keyboard navigation (← →) for quick cluster browsing
+- Real-time metrics display (p-values, effect sizes, proportions/survival data)
 
 ## 🌩️ Lambda Labs Cloud GPU Files (NEW!)
 
@@ -360,7 +387,12 @@ output/
 │   ├── survival_cluster_analysis_results.csv
 │   ├── kaplan_meier_cluster_XX.png # Survival curves by cluster
 │   ├── survival_statistical_analysis.png
-│   └── analysis_dataset.csv       # Processed survival data
+│   ├── analysis_dataset.csv       # Processed survival data
+│   └── interactive_survival_clusters/  # Interactive HTML survival interface
+│       ├── survival_index.html    # 🌐 Main survival navigation interface
+│       ├── cluster_XX_good_survival_survival_interactive.html  # Good survival clusters
+│       ├── cluster_XX_bad_survival_survival_interactive.html   # Bad survival clusters
+│       └── [50 tiles per significant cluster with survival metrics]
 └── qc_thumbnails/                  # Quality control images
     ├── [slide_name]_qc_thumbnail.jpg
     └── qc_summary.txt
@@ -431,8 +463,12 @@ For questions and support:
 
 **⚡ Quick Start**: 
 1. **Basic Pipeline**: Follow Steps 0-4 for core analysis
-2. **Interactive Visualizations**: Run Step 5 for modern HTML interface with 50 tiles per cluster
-3. **Survival Analysis**: Use `survival_clustering_analysis_simplified.py` for clinical outcomes
+2. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
+3. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
 4. **Cloud GPU**: See `README_LAMBDA.md` for Lambda Labs clustering
+
+**🌐 Interactive Interfaces**:
+- **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations
+- **Survival**: `survival_analysis_results/interactive_survival_clusters/survival_index.html` - Survival outcome associations
 
 For detailed examples, see [examples/quickstart.md](examples/quickstart.md)
