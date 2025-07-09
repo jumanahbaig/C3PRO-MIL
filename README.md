@@ -42,6 +42,14 @@ matplotlib>=3.5.0
 seaborn>=0.11.0
 plotly>=5.10.0
 
+# Interactive visualization (NEW!)
+Pillow>=8.0.0
+scipy>=1.8.0
+
+# Survival analysis (NEW!)
+lifelines>=0.27.0
+openpyxl>=3.0.0
+
 # GPU acceleration (optional)
 cuml>=22.0.0
 cudf>=22.0.0
@@ -216,6 +224,71 @@ python 05_clustering_analysis_cherry_picked.py
 - GPU recommended for large datasets
 - For Lambda Labs: Account and credits
 
+### Step 5: Interactive Cluster Visualization (NEW! 🎨)
+
+Analyze and visualize clustering results with interactive HTML interface:
+
+#### 5a. Full Diagnostic Analysis
+```bash
+python cluster_diagnostic_analysis.py \
+    --clustering-results ./output/clustering_results.csv \
+    --output-dir ./diagnostic_analysis_results \
+    --all-clusters
+```
+
+#### 5b. Single Cluster Analysis
+```bash
+python cluster_diagnostic_analysis.py \
+    --clustering-results ./output/clustering_results.csv \
+    --single-cluster 15 \
+    --output-dir ./single_cluster_analysis
+```
+
+#### 5c. Survival Analysis
+```bash
+python survival_clustering_analysis_simplified.py \
+    --clustering-results ./output/clustering_results.csv \
+    --survival-data ./data_clinical_outcomes.xlsx \
+    --survival-threshold 12 \
+    --output-dir ./survival_analysis_results
+```
+
+**Prerequisites**: 
+- Clustering results available
+- Cluster sample tiles directory (auto-detected)
+- Clinical outcomes data (for survival analysis)
+
+### ✨ Interactive Visualization Features
+
+| Feature | Description |
+|---------|-------------|
+| **50 Tiles per Cluster** | Display up to 50 representative cell tiles (increased from 9) |
+| **Interactive Navigation** | Sticky navigation bar with cluster selection buttons |
+| **Keyboard Navigation** | Use ← → arrow keys to navigate between clusters |
+| **Real-time Statistics** | p-values, odds ratios, cancer/no-cancer proportions |
+| **Responsive Design** | Modern CSS with hover effects and animations |
+| **Lazy Loading** | Optimized performance for large tile collections |
+| **Color Coding** | 🔴 Cancer-enriched, 🔵 No-cancer-enriched clusters |
+| **Auto-detection** | Automatically finds cluster samples directory |
+
+### 📊 Generated Visualizations
+
+```
+diagnostic_analysis_results/
+├── index.html                           # 🌐 Interactive main interface
+├── cluster_XX_cancer_interactive.html   # Individual cluster pages (50 tiles)
+├── cluster_XX_cancer_samples.png        # Static PNG versions
+├── cluster_proportions_heatmap.png      # Statistical heatmaps
+├── volcano_plot.png                     # Significance volcano plot
+└── analysis_summary.json                # Comprehensive results
+```
+
+**Usage**: Open `index.html` in your browser for the interactive interface with:
+- Navigation bar at the top with all cluster buttons
+- iframe displaying cluster details with 50 representative tiles
+- Statistics panel showing significance and enrichment metrics
+- Keyboard navigation for quick cluster browsing
+
 ## 🌩️ Lambda Labs Cloud GPU Files (NEW!)
 
 The following files enable GPU clustering on Lambda Labs cloud instances:
@@ -275,6 +348,19 @@ output/
 │   ├── clustering_metadata.json   # Performance metrics
 │   ├── umap_3d_clusters.png      # 3D visualization
 │   └── cluster_distribution.png   # Cluster size analysis
+├── diagnostic_analysis_results/    # Interactive cluster visualizations
+│   ├── index.html                 # 🌐 Main interactive interface
+│   ├── cluster_XX_cancer_interactive.html  # Cluster pages (50 tiles)
+│   ├── cluster_XX_cancer_samples.png       # Static PNG versions
+│   ├── cluster_proportions_heatmap.png     # Statistical analysis
+│   ├── volcano_plot.png           # Significance volcano plot
+│   ├── comprehensive_analysis.png # Multi-panel analysis
+│   └── analysis_summary.json      # Complete statistical results
+├── survival_analysis_results/      # Survival clustering analysis
+│   ├── survival_cluster_analysis_results.csv
+│   ├── kaplan_meier_cluster_XX.png # Survival curves by cluster
+│   ├── survival_statistical_analysis.png
+│   └── analysis_dataset.csv       # Processed survival data
 └── qc_thumbnails/                  # Quality control images
     ├── [slide_name]_qc_thumbnail.jpg
     └── qc_summary.txt
@@ -343,4 +429,10 @@ For questions and support:
 
 ---
 
-**⚡ Quick Start**: For a minimal working example, see [examples/quickstart.md](examples/quickstart.md)
+**⚡ Quick Start**: 
+1. **Basic Pipeline**: Follow Steps 0-4 for core analysis
+2. **Interactive Visualizations**: Run Step 5 for modern HTML interface with 50 tiles per cluster
+3. **Survival Analysis**: Use `survival_clustering_analysis_simplified.py` for clinical outcomes
+4. **Cloud GPU**: See `README_LAMBDA.md` for Lambda Labs clustering
+
+For detailed examples, see [examples/quickstart.md](examples/quickstart.md)
