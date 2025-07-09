@@ -69,6 +69,8 @@ import seaborn as sns
 from scipy.stats import chi2_contingency, fisher_exact, mannwhitneyu
 from lifelines import KaplanMeierFitter
 from lifelines.statistics import logrank_test
+from PIL import Image
+from pathlib import Path
 import argparse
 import warnings
 warnings.filterwarnings('ignore')
@@ -430,6 +432,523 @@ def create_survival_visualizations(analysis_df, results_df, output_dir):
     
     print(f"   ✅ Visualizations saved to {output_path}")
 
+def _create_interactive_survival_cluster_html(cluster_row, image_files, output_dir, survival_type):
+    """Create an interactive HTML page for a single cluster with 50 tiles and survival data"""
+    
+    cluster_id = cluster_row['cluster']
+    
+    # Limit to max 50 images for display
+    display_images = image_files[:50]
+    
+    # Create HTML content
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Cluster {cluster_id:02d} - {survival_type.replace('_', ' ').title()} Associated</title>
+        <style>
+            body {{
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 20px;
+                background-color: #f5f5f5;
+            }}
+            .header {{
+                text-align: center;
+                margin-bottom: 30px;
+                padding: 20px;
+                background: linear-gradient(135deg, {'#28a745 0%, #20c997 100%' if survival_type == 'good_survival' else '#dc3545 0%, #fd7e14 100%'});
+                color: white;
+                border-radius: 10px;
+            }}
+            .stats-panel {{
+                background: white;
+                padding: 15px;
+                margin-bottom: 20px;
+                border-radius: 8px;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+                display: flex;
+                justify-content: space-around;
+                flex-wrap: wrap;
+            }}
+            .stat-item {{
+                text-align: center;
+                margin: 5px;
+            }}
+            .stat-value {{
+                font-size: 18px;
+                font-weight: bold;
+                color: #333;
+            }}
+            .stat-label {{
+                font-size: 12px;
+                color: #666;
+                margin-top: 5px;
+            }}
+            .tiles-container {{
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+                gap: 10px;
+                margin-bottom: 30px;
+            }}
+            .tile {{
+                background: white;
+                border-radius: 8px;
+                overflow: hidden;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+                transition: transform 0.2s, box-shadow 0.2s;
+            }}
+            .tile:hover {{
+                transform: translateY(-2px);
+                box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            }}
+            .tile img {{
+                width: 100%;
+                height: 120px;
+                object-fit: cover;
+                display: block;
+            }}
+            .tile-info {{
+                padding: 8px;
+                text-align: center;
+                font-size: 10px;
+                color: #666;
+                background: #fafafa;
+            }}
+            .significance-badge {{
+                display: inline-block;
+                padding: 4px 12px;
+                border-radius: 20px;
+                font-size: 12px;
+                font-weight: bold;
+                margin: 5px;
+            }}
+            .significant {{ background: #e8f5e8; color: #4a8a4a; }}
+            .not-significant {{ background: #ffeaea; color: #d64545; }}
+            .{'good-survival' if survival_type == 'good_survival' else 'bad-survival'} {{
+                border-left: 5px solid {'#28a745' if survival_type == 'good_survival' else '#dc3545'};
+            }}
+            .survival-metrics {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+                gap: 15px;
+                margin-bottom: 20px;
+            }}
+            .metric-card {{
+                background: white;
+                padding: 15px;
+                border-radius: 8px;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+                text-align: center;
+            }}
+            .metric-card.{'good' if survival_type == 'good_survival' else 'bad'} {{
+                border-top: 3px solid {'#28a745' if survival_type == 'good_survival' else '#dc3545'};
+            }}
+        </style>
+    </head>
+    <body>
+        <div class="header {'good-survival' if survival_type == 'good_survival' else 'bad-survival'}">
+            <h1>🔬 Cluster {cluster_id:02d} - {survival_type.replace('_', ' ').title()} Associated</h1>
+            <p>Survival Analysis - {len(display_images)} Representative Cell Tiles</p>
+        </div>
+        
+        <div class="survival-metrics">"""
+    
+    # Add survival-specific statistics
+    if not pd.isna(cluster_row['mann_whitney_p']):
+        html_content += f"""
+            <div class="metric-card {'good' if survival_type == 'good_survival' else 'bad'}">
+                <div class="stat-value">{cluster_row['mann_whitney_p']:.2e}</div>
+                <div class="stat-label">Mann-Whitney p-value</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['effect_size_d']):
+        effect_direction = "↑" if cluster_row['effect_size_d'] > 0 else "↓"
+        html_content += f"""
+            <div class="metric-card {'good' if survival_type == 'good_survival' else 'bad'}">
+                <div class="stat-value">{effect_direction} {abs(cluster_row['effect_size_d']):.3f}</div>
+                <div class="stat-label">Effect Size (Cohen's d)</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['good_survival_mean']):
+        html_content += f"""
+            <div class="metric-card good">
+                <div class="stat-value">{cluster_row['good_survival_mean']:.3f}</div>
+                <div class="stat-label">Good Survival Mean</div>
+            </div>
+            <div class="metric-card bad">
+                <div class="stat-value">{cluster_row['bad_survival_mean']:.3f}</div>
+                <div class="stat-label">Bad Survival Mean</div>
+            </div>"""
+    
+    if not pd.isna(cluster_row['good_survival_median']):
+        html_content += f"""
+            <div class="metric-card good">
+                <div class="stat-value">{cluster_row['good_survival_median']:.3f}</div>
+                <div class="stat-label">Good Survival Median</div>
+            </div>
+            <div class="metric-card bad">
+                <div class="stat-value">{cluster_row['bad_survival_median']:.3f}</div>
+                <div class="stat-label">Bad Survival Median</div>
+            </div>"""
+    
+    # Add significance badge
+    if not pd.isna(cluster_row['mann_whitney_p']):
+        significance = "✅ SIGNIFICANT" if cluster_row['significant_mw'] else "❌ Not significant"
+        significance_class = "significant" if cluster_row['significant_mw'] else "not-significant"
+        html_content += f"""
+        </div>
+        <div style="text-align: center; margin-bottom: 20px;">
+            <span class="significance-badge {significance_class}">{significance}</span>"""
+        
+        if 'significant_mw_bonferroni' in cluster_row and cluster_row['significant_mw_bonferroni']:
+            html_content += f"""<span class="significance-badge significant">Bonferroni Corrected</span>"""
+    
+    html_content += """
+        </div>
+        
+        <div class="tiles-container">"""
+    
+    # Add tiles
+    for i, img_path in enumerate(display_images):
+        filename = img_path.name
+        # Extract potential diagnostic info from filename
+        tile_type = "Cancer" if "cancer" in filename.lower() else "Cell"
+        
+        html_content += f"""
+            <div class="tile">
+                <img src="{img_path.name}" alt="Tile {i+1}" loading="lazy">
+                <div class="tile-info">
+                    Tile {i+1:02d}<br>
+                    <small>{tile_type}</small>
+                </div>
+            </div>"""
+    
+    html_content += f"""
+        </div>
+        
+        <div style="text-align: center; margin-top: 30px; padding: 20px; background: white; border-radius: 8px;">
+            <p><strong>Survival Analysis Details:</strong></p>
+            <p style="font-size: 12px; color: #666;">
+                This cluster shows association with <strong>{survival_type.replace('_', ' ')}</strong>. 
+                Statistical significance was determined using Mann-Whitney U tests with multiple testing correction.
+                Tiles are representative samples from this cluster's cell population in cancer tissues.
+            </p>
+        </div>
+    </body>
+    </html>
+    """
+    
+    # Save HTML file
+    output_file = output_dir / f"cluster_{cluster_id:02d}_{survival_type}_survival_interactive.html"
+    with open(output_file, 'w') as f:
+        f.write(html_content)
+    
+    print(f"   🌐 Created interactive survival HTML for Cluster {cluster_id} ({survival_type})")
+    return output_file
+
+def _create_survival_cluster_index_html(output_dir, cluster_info, total_cases, good_cases, bad_cases):
+    """Create an interactive HTML index file with navigation for survival cluster visualizations"""
+    
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>🔬 Interactive Survival Cluster Analysis</title>
+        <style>
+            body {{
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 0;
+                background: linear-gradient(135deg, #28a745 0%, #20c997 50%, #dc3545 100%);
+                min-height: 100vh;
+            }}
+            .header {{
+                text-align: center;
+                padding: 30px 20px;
+                color: white;
+            }}
+            .main-container {{
+                max-width: 1200px;
+                margin: 0 auto;
+                background: white;
+                border-radius: 15px 15px 0 0;
+                min-height: calc(100vh - 120px);
+            }}
+            .navigation {{
+                position: sticky;
+                top: 0;
+                background: #2c3e50;
+                color: white;
+                padding: 15px;
+                border-radius: 15px 15px 0 0;
+                z-index: 100;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            }}
+            .nav-title {{
+                text-align: center;
+                margin-bottom: 15px;
+                font-size: 18px;
+                font-weight: bold;
+            }}
+            .cluster-nav {{
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 8px;
+                max-height: 200px;
+                overflow-y: auto;
+                padding: 10px;
+                background: rgba(255,255,255,0.1);
+                border-radius: 8px;
+            }}
+            .cluster-button {{
+                padding: 8px 12px;
+                border: none;
+                border-radius: 20px;
+                cursor: pointer;
+                font-size: 12px;
+                font-weight: bold;
+                transition: all 0.3s;
+                text-decoration: none;
+                color: white;
+                min-width: 60px;
+                text-align: center;
+            }}
+            .cluster-button.good_survival {{
+                background: #28a745;
+            }}
+            .cluster-button.bad_survival {{
+                background: #dc3545;
+            }}
+            .cluster-button:hover {{
+                transform: translateY(-2px);
+                box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+            }}
+            .content-frame {{
+                width: 100%;
+                height: calc(100vh - 200px);
+                border: none;
+                background: white;
+            }}
+            .stats-summary {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+                gap: 20px;
+                padding: 20px;
+                background: #f8f9fa;
+            }}
+            .stat-card {{
+                background: white;
+                padding: 20px;
+                border-radius: 8px;
+                text-align: center;
+                box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            }}
+            .stat-number {{
+                font-size: 24px;
+                font-weight: bold;
+                color: #2c3e50;
+            }}
+            .stat-label {{
+                color: #666;
+                margin-top: 5px;
+            }}
+        </style>
+        <script>
+            function loadCluster(file) {{
+                document.getElementById('contentFrame').src = file;
+                
+                // Update button states
+                document.querySelectorAll('.cluster-button').forEach(btn => {{
+                    btn.style.opacity = '0.7';
+                    btn.style.transform = 'scale(0.95)';
+                }});
+                
+                // Highlight current button
+                const currentBtn = document.querySelector(`[onclick="loadCluster('${{file}}')"]`);
+                if (currentBtn) {{
+                    currentBtn.style.opacity = '1';
+                    currentBtn.style.transform = 'scale(1.05)';
+                }}
+            }}
+            
+            function loadFirstCluster() {{
+                const firstButton = document.querySelector('.cluster-button');
+                if (firstButton) {{
+                    firstButton.click();
+                }}
+            }}
+            
+            // Keyboard navigation
+            document.addEventListener('keydown', function(e) {{
+                const buttons = Array.from(document.querySelectorAll('.cluster-button'));
+                const currentIndex = buttons.findIndex(btn => btn.style.transform === 'scale(1.05)');
+                
+                if (e.key === 'ArrowLeft' && currentIndex > 0) {{
+                    buttons[currentIndex - 1].click();
+                }} else if (e.key === 'ArrowRight' && currentIndex < buttons.length - 1) {{
+                    buttons[currentIndex + 1].click();
+                }}
+            }});
+        </script>
+    </head>
+    <body>
+        <div class="header">
+            <h1>🔬 Interactive Survival Cluster Analysis</h1>
+            <p>Pancreatic Cancer Histopathology - Survival Outcome Associations</p>
+        </div>
+        
+        <div class="main-container">
+            <div class="navigation">
+                <div class="nav-title">💊 Navigate Survival Clusters (Use ← → arrows or click)</div>
+                <div class="cluster-nav">"""
+    
+    # Add navigation buttons
+    good_count = sum(1 for c in cluster_info if c['survival_type'] == 'good_survival')
+    bad_count = sum(1 for c in cluster_info if c['survival_type'] == 'bad_survival')
+    
+    for cluster in sorted(cluster_info, key=lambda x: x['id']):
+        emoji = "🟢" if cluster['survival_type'] == 'good_survival' else "🔴"
+        label = "Good Survival" if cluster['survival_type'] == 'good_survival' else "Bad Survival"
+        
+        html_content += f"""
+                    <button class="cluster-button {cluster['survival_type']}" 
+                            onclick="loadCluster('{cluster['file']}')"
+                            title="Cluster {cluster['id']:02d} - {label} Associated">
+                        {emoji} C{cluster['id']:02d}
+                    </button>"""
+    
+    html_content += f"""
+                </div>
+            </div>
+            
+            <iframe id="contentFrame" class="content-frame" src="about:blank"></iframe>
+            
+            <div class="stats-summary">
+                <div class="stat-card">
+                    <div class="stat-number">{len(cluster_info)}</div>
+                    <div class="stat-label">Analyzed Clusters</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{good_count}</div>
+                    <div class="stat-label">Good Survival Associated</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{bad_count}</div>
+                    <div class="stat-label">Bad Survival Associated</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{total_cases}</div>
+                    <div class="stat-label">Total Cases</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{good_cases}</div>
+                    <div class="stat-label">Good Survival Cases</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">{bad_cases}</div>
+                    <div class="stat-label">Bad Survival Cases</div>
+                </div>
+            </div>
+        </div>
+        
+        <script>
+            // Load first cluster automatically
+            window.onload = function() {{
+                setTimeout(loadFirstCluster, 500);
+            }}
+        </script>
+    </body>
+    </html>
+    """
+    
+    # Save HTML file
+    with open(output_dir / 'survival_index.html', 'w') as f:
+        f.write(html_content)
+    
+    print(f"      📄 Created interactive survival index.html with navigation for {len(cluster_info)} clusters")
+
+def create_interactive_survival_visualizations(analysis_df, results_df, output_dir, cluster_samples_dir=None):
+    """Create interactive HTML visualizations for survival cluster analysis"""
+    print("\n🌐 Creating interactive survival visualizations...")
+    
+    output_path = Path(output_dir)
+    interactive_dir = output_path / 'interactive_survival_clusters'
+    interactive_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Auto-detect cluster samples directory
+    if cluster_samples_dir is None:
+        possible_dirs = [
+            Path.cwd() / 'output' / 'cluster_samples',
+            Path.cwd() / 'cluster_samples',
+            Path.cwd() / 'cluster_tile_samples', 
+            Path.cwd() / 'Downloads' / 'cluster_samples',
+            Path.cwd().parent / 'cluster_samples'
+        ]
+        
+        for dir_path in possible_dirs:
+            if dir_path.exists():
+                cluster_samples_dir = dir_path
+                break
+    
+    if cluster_samples_dir is None or not Path(cluster_samples_dir).exists():
+        print(f"   ⚠️  Cluster samples directory not found. Skipping interactive visualizations.")
+        return
+    
+    cluster_samples_path = Path(cluster_samples_dir)
+    print(f"   📁 Using cluster samples from: {cluster_samples_path}")
+    
+    cluster_info = []
+    successful_viz = 0
+    
+    # Process all clusters from results
+    for _, cluster_row in results_df.iterrows():
+        cluster_id = int(cluster_row['cluster'])
+        survival_type = cluster_row['favors']  # 'good_survival' or 'bad_survival'
+        
+        # Find cluster directory
+        cluster_dir = cluster_samples_path / f"cluster_{cluster_id:02d}"
+        
+        if not cluster_dir.exists():
+            print(f"   ⚠️  Cluster {cluster_id} samples not found in {cluster_dir}")
+            continue
+        
+        # Get sample images
+        image_files = list(cluster_dir.glob("*.jpg")) + list(cluster_dir.glob("*.png"))
+        
+        if len(image_files) == 0:
+            print(f"   ⚠️  No images found for cluster {cluster_id}")
+            continue
+        
+        # Create interactive HTML page
+        html_file = _create_interactive_survival_cluster_html(
+            cluster_row, image_files, interactive_dir, survival_type
+        )
+        
+        cluster_info.append({
+            'id': cluster_id,
+            'survival_type': survival_type,
+            'file': html_file.name,
+            'significant': cluster_row['significant_mw']
+        })
+        
+        successful_viz += 1
+    
+    # Create index page with navigation
+    if cluster_info:
+        total_cases = len(analysis_df)
+        good_cases = sum(analysis_df['survival_group'] == 'good_survival')
+        bad_cases = sum(analysis_df['survival_group'] == 'bad_survival')
+        
+        _create_survival_cluster_index_html(
+            interactive_dir, cluster_info, total_cases, good_cases, bad_cases
+        )
+    
+    print(f"   ✅ Interactive survival visualizations completed!")
+    print(f"   📊 Created {successful_viz} cluster visualizations")
+    print(f"   🌐 Open: {interactive_dir}/survival_index.html")
+
 def create_kaplan_meier_by_clusters(analysis_df, results_df, output_dir):
     """Create Kaplan-Meier curves for top significant clusters"""
     print("\n📈 Creating Kaplan-Meier curves for top clusters...")
@@ -565,6 +1084,7 @@ def main():
     parser.add_argument('--survival-data', help='Path to survival data (auto-detected if not provided)')
     parser.add_argument('--survival-threshold', type=float, default=12, help='Survival threshold in months (default: 12)')
     parser.add_argument('--output-dir', default='survival_analysis_results', help='Output directory')
+    parser.add_argument('--cluster-samples-dir', help='Path to cluster samples directory (auto-detected if not specified)')
     
     args = parser.parse_args()
     
@@ -618,6 +1138,9 @@ def main():
     # Create visualizations
     create_survival_visualizations(analysis_df, results_df, args.output_dir)
     
+    # Create interactive HTML visualizations (NEW!)
+    create_interactive_survival_visualizations(analysis_df, results_df, args.output_dir, args.cluster_samples_dir)
+    
     # Create Kaplan-Meier curves
     create_kaplan_meier_by_clusters(analysis_df, results_df, args.output_dir)
     
@@ -649,6 +1172,11 @@ def main():
         else:
             print(f"   ⚠️  No significant cluster-survival associations found")
     
+    print("="*70)
+    print(f"📁 Results saved to: {args.output_dir}")
+    print(f"🌐 Interactive HTML visualization: {args.output_dir}/interactive_survival_clusters/survival_index.html")
+    print(f"📊 Statistical plots: {args.output_dir}/survival_statistical_analysis.png")
+    print(f"📈 Kaplan-Meier curves: {args.output_dir}/kaplan_meier_cluster_XX.png")
     print("="*70)
 
 if __name__ == "__main__":
