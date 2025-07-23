@@ -9,6 +9,7 @@ This pipeline processes whole slide images (WSI) through:
 - **Cell Segmentation**: StarDist for nucleus detection
 - **Feature Extraction**: UNI2 foundation model for cell-level features
 - **Clustering Analysis**: UMAP + K-means for cell phenotype discovery
+- **🆕 Clinical K Optimization**: Choose optimal k based on clinical significance (NEW!)
 
 ## 📋 Prerequisites
 
@@ -472,3 +473,235 @@ For questions and support:
 - **Survival**: `survival_analysis_results/interactive_survival_clusters/survival_index.html` - Survival outcome associations
 
 For detailed examples, see [examples/quickstart.md](examples/quickstart.md)
+
+### Step 5: Clinical Significance-Based K Optimization (NEW! 🎯)
+
+**Revolutionary Approach**: Instead of using elbow method (which optimizes clustering geometry), optimize the number of clusters based on clinical statistical significance for survival outcomes.
+
+#### 5a. Clinical K Optimization (Supervisor's Idea)
+```bash
+# Test k values from 20 to 60 and choose based on survival associations
+./run_clinical_k_optimization.sh
+
+# Custom k range and parameters
+./run_clinical_k_optimization.sh \
+    -k 15 50 5 \
+    -t 18 \
+    -f your_features.npz \
+    -s your_survival_data.xlsx
+
+# Manual execution
+python optimize_clusters_for_clinical_significance.py \
+    --features-npz combined_features.npz \
+    --survival-data data_clinical_outcomes.xlsx \
+    --k-range 20 60 5 \
+    --survival-threshold 12 \
+    --output-dir clinical_optimization_results
+```
+
+**Key Innovation**: 
+- **Traditional Elbow Method**: Optimizes intra/inter-cluster variance (geometric quality)
+- **Clinical Optimization**: Optimizes statistical significance for survival associations
+- **Result**: "Breaks apart" cancer clusters that were grouped together but have different survival profiles
+
+**Prerequisites**: 
+- Feature extraction completed (combined_features.npz)
+- Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
+- Previous clustering results for comparison
+
+#### 5b. Understanding Clinical K Optimization Results
+
+```bash
+clinical_optimization_results/
+├── clinical_k_optimization.png         # 📊 Optimization curves (4-panel plot)
+├── k_optimization_metrics.csv          # 📈 Detailed metrics for all k values
+├── optimization_summary.json           # 🏆 Summary with optimal k
+├── optimal_clustering_k{K}.csv         # 🔬 Final clustering with optimal k
+└── survival_statistics_k{K}.csv        # 💊 Survival associations per cluster
+```
+
+**Optimization Metrics**:
+| Metric | Description | 
+|--------|-------------|
+| **Clinical Significance Score** | Combined score (higher = better k) |
+| **Significant Clusters** | Number of clusters with p < 0.05 for survival |
+| **Mean Effect Size** | Average Cohen's d for survival associations |
+| **Proportion Significant** | Percentage of clusters that are clinically relevant |
+
+**Example Results**:
+- Traditional elbow method might choose k=40
+- Clinical optimization might choose k=52 because it better separates cancer subtypes with different survival outcomes
+- You get more clusters that are statistically significant for survival prediction
+
+#### 5c. Compare Clinical vs Traditional K
+
+```bash
+# After clinical optimization, compare with traditional k=40
+python survival_clustering_analysis_simplified.py \
+    --clustering-results clinical_optimization_results/optimal_clustering_k52.csv \
+    --survival-data data_clinical_outcomes.xlsx \
+    --output-dir clinical_k52_survival_analysis
+
+# Compare with traditional k=40 results
+python survival_clustering_analysis_simplified.py \
+    --clustering-results output/clustering_results.csv \
+    --survival-data data_clinical_outcomes.xlsx \
+    --output-dir traditional_k40_survival_analysis
+```
+
+### Step 6: Interactive Cluster Visualization (Enhanced with Clinical K)
+
+Analyze and visualize clustering results with interactive HTML interface:
+
+#### 5a. Full Diagnostic Analysis
+```bash
+python cluster_diagnostic_analysis.py \
+    --clustering-results ./output/clustering_results.csv \
+    --output-dir ./diagnostic_analysis_results \
+    --all-clusters
+```
+
+#### 5b. Single Cluster Analysis
+```bash
+python cluster_diagnostic_analysis.py \
+    --clustering-results ./output/clustering_results.csv \
+    --single-cluster 15 \
+    --output-dir ./single_cluster_analysis
+```
+
+#### 5c. Interactive Survival Analysis (NEW! 💊)
+```bash
+python survival_clustering_analysis_simplified.py \
+    --clustering-results ./output/clustering_results.csv \
+    --survival-data ./data_clinical_outcomes.xlsx \
+    --survival-threshold 12 \
+    --output-dir ./survival_analysis_results \
+    --cluster-samples-dir ./cluster_samples
+```
+
+**Features**:
+- **Interactive HTML Interface**: Navigate survival-associated clusters with 50 tiles each
+- **Good vs Bad Survival Analysis**: Automatic threshold-based survival grouping  
+- **Mann-Whitney Statistics**: Non-parametric survival association testing
+- **Kaplan-Meier Curves**: Survival curve generation for significant clusters
+- **Color-coded Navigation**: 🟢 Good survival, 🔴 Bad survival associations
+- **Auto-detection**: Finds clustering results and survival data automatically
+
+**Prerequisites**: 
+- Clustering results available
+- Cluster sample tiles directory (auto-detected)
+- Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
+
+### ✨ Clinical K Optimization Features (NEW! 🎯)
+
+#### Supervisor's Innovation Implementation
+| Feature | Description |
+|---------|-------------|
+| **Clinical Significance Score** | Combines p-values, effect sizes, and proportion of significant clusters |
+| **K Range Testing** | Tests multiple k values (e.g., 20-60) systematically |
+| **Mann-Whitney Optimization** | Chooses k that maximizes survival association significance |
+| **Cancer Subtype Discovery** | "Breaks apart" merged cancer clusters with different survival profiles |
+| **Comparative Analysis** | Compare clinical-optimized k vs traditional elbow method k |
+| **Statistical Validation** | Multiple testing correction and effect size calculations |
+
+#### Why This Matters Clinically
+- **Problem**: Elbow method k=40 might merge cancer clusters with different survival
+- **Solution**: Clinical optimization might choose k=52 to separate these survival-distinct subtypes
+- **Benefit**: Better survival prediction and biological insight into cancer heterogeneity
+- **Example**: Traditional clustering might group "aggressive cancer" and "slow-growing cancer" together, while clinical optimization separates them
+
+#### Generated Visualizations
+
+```
+clinical_optimization_results/
+├── clinical_k_optimization.png         # 4-panel optimization plot:
+│   ├── Panel 1: Clinical Significance Score vs k (main optimization criterion)  
+│   ├── Panel 2: Number of Significant Clusters vs k
+│   ├── Panel 3: Mean Effect Size vs k
+│   └── Panel 4: Proportion of Significant Clusters vs k
+├── k_optimization_metrics.csv          # Tabular results for all k values
+├── optimization_summary.json           # Machine-readable summary
+└── [survival analysis results for optimal k]
+```
+
+**Interpretation Guide**:
+- **Peak in Clinical Significance Score** = Optimal k for your clinical question
+- **Higher Significant Clusters** = More biologically relevant clusters  
+- **Larger Effect Sizes** = Stronger survival associations
+- **Red dashed line** = Selected optimal k across all plots
+
+## 🌩️ Advanced Features
+
+### Clinical K Optimization Files (NEW!)
+
+| File | Description |
+|------|-------------|
+| `optimize_clusters_for_clinical_significance.py` | Main clinical optimization script |
+| `run_clinical_k_optimization.sh` | Automated runner with parameter validation |
+| Clinical optimization implementation of supervisor's idea |
+
+### Benefits of Clinical K Optimization
+- **Precision**: Choose k based on your specific clinical question (survival)
+- **Discovery**: Identify cancer subtypes with distinct survival profiles  
+- **Validation**: Statistical validation of clinical relevance
+- **Innovation**: Go beyond geometric clustering to clinically-informed clustering
+
+## 🎯 Quick Start Enhanced
+
+**Enhanced Pipeline**:
+1. **Steps 0-4**: Run traditional pipeline (elbow method k=40)
+2. **Step 5a**: Run clinical k optimization to find clinically-optimal k
+3. **Step 5b**: Compare clinical-optimal vs traditional k
+4. **Step 5c**: Use optimal k for final survival analysis
+
+**🚀 Super Quick Start**:
+```bash
+# 1. Traditional clustering
+./run_pipeline_05_clustering_analysis.sh
+
+# 2. NEW! Clinical k optimization  
+./run_clinical_k_optimization.sh
+
+# 3. Compare results
+# Traditional: survival_analysis_results/ (k=40)
+# Clinical: clinical_optimization_results/ (k=optimal)
+```
+
+## 💡 Supervisor's Innovation Explained
+
+**The Problem**: 
+- Elbow method optimizes clustering based on feature variance
+- But our goal is clinical significance (survival prediction)
+- k=40 might be geometrically optimal but clinically suboptimal
+
+**The Solution**:
+- Test multiple k values (20, 25, 30, 35, 40, 45, 50, 55, 60...)
+- For each k, calculate survival associations (Mann-Whitney U tests)
+- Choose k that maximizes clinical statistical significance
+- "Cumulate average scores" across all clusters
+
+**The Benefit**:
+- "Break apart" cancer clusters that were merged due to geometric similarity
+- But have different survival profiles (biological reality)
+- Better survival prediction and biological insight
+
+**Example**:
+```
+Traditional k=40: 
+  - Cluster 15: Mixed cancer (good + bad survival, p=0.3)
+  
+Clinical k=52:
+  - Cluster 15a: Aggressive cancer subtype (bad survival, p=0.001)  
+  - Cluster 15b: Indolent cancer subtype (good survival, p=0.002)
+```
+
+**Usage**:
+```bash
+# Quick test
+./run_clinical_k_optimization.sh -k 20 50 5
+
+# Full optimization
+./run_clinical_k_optimization.sh
+```
+
+**🎯 This implements your supervisor's brilliant idea of optimizing clustering for clinical relevance rather than just mathematical optimality!**

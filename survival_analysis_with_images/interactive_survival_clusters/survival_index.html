@@ -1,0 +1,419 @@
+
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>🔬 Interactive Survival Cluster Analysis</title>
+        <style>
+            body {
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 0;
+                background: linear-gradient(135deg, #28a745 0%, #20c997 50%, #dc3545 100%);
+                min-height: 100vh;
+                font-size: 13px;
+            }
+            .header {
+                text-align: center;
+                padding: 15px 10px;
+                color: white;
+            }
+            .header h1 {
+                margin: 0;
+                font-size: 22px;
+            }
+            .header p {
+                margin: 5px 0 0 0;
+                font-size: 14px;
+            }
+            .main-container {
+                max-width: 1400px;
+                margin: 0 auto;
+                background: white;
+                border-radius: 10px 10px 0 0;
+                min-height: calc(100vh - 80px);
+            }
+            .navigation {
+                position: sticky;
+                top: 0;
+                background: #2c3e50;
+                color: white;
+                padding: 8px;
+                border-radius: 10px 10px 0 0;
+                z-index: 100;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            }
+            .nav-title {
+                text-align: center;
+                margin-bottom: 8px;
+                font-size: 14px;
+                font-weight: bold;
+            }
+            .cluster-nav {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 4px;
+                max-height: 120px;
+                overflow-y: auto;
+                padding: 8px;
+                background: rgba(255,255,255,0.1);
+                border-radius: 6px;
+            }
+            .cluster-button {
+                padding: 4px 8px;
+                border: none;
+                border-radius: 15px;
+                cursor: pointer;
+                font-size: 11px;
+                font-weight: bold;
+                transition: all 0.3s;
+                text-decoration: none;
+                color: white;
+                min-width: 45px;
+                text-align: center;
+                position: relative;
+            }
+            .cluster-button.good_survival {
+                background: #28a745;
+            }
+            .cluster-button.bad_survival {
+                background: #dc3545;
+            }
+            .cluster-button.significant {
+                box-shadow: 0 0 8px rgba(255,255,0,0.6);
+                border: 2px solid #ffd700;
+            }
+            .cluster-button.significant::after {
+                content: '★';
+                position: absolute;
+                top: -3px;
+                right: -3px;
+                font-size: 8px;
+                color: #ffd700;
+            }
+            .cluster-button:hover {
+                transform: translateY(-1px);
+                box-shadow: 0 3px 8px rgba(0,0,0,0.3);
+            }
+            .content-frame {
+                width: 100%;
+                height: calc(100vh - 160px);
+                border: none;
+                background: white;
+            }
+            .stats-summary {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                gap: 10px;
+                padding: 10px;
+                background: #f8f9fa;
+                font-size: 12px;
+            }
+            .stat-card {
+                background: white;
+                padding: 12px;
+                border-radius: 6px;
+                text-align: center;
+                box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+            }
+            .stat-number {
+                font-size: 18px;
+                font-weight: bold;
+                color: #2c3e50;
+            }
+            .stat-label {
+                color: #666;
+                margin-top: 3px;
+                font-size: 11px;
+            }
+        </style>
+        <script>
+            function loadCluster(file) {
+                document.getElementById('contentFrame').src = file;
+                
+                // Update button states
+                document.querySelectorAll('.cluster-button').forEach(btn => {
+                    btn.style.opacity = '0.7';
+                    btn.style.transform = 'scale(0.95)';
+                });
+                
+                // Highlight current button
+                const currentBtn = document.querySelector(`[onclick="loadCluster('${file}')"]`);
+                if (currentBtn) {
+                    currentBtn.style.opacity = '1';
+                    currentBtn.style.transform = 'scale(1.05)';
+                }
+            }
+            
+            function loadFirstCluster() {
+                const firstButton = document.querySelector('.cluster-button');
+                if (firstButton) {
+                    firstButton.click();
+                }
+            }
+            
+            // Keyboard navigation
+            document.addEventListener('keydown', function(e) {
+                const buttons = Array.from(document.querySelectorAll('.cluster-button'));
+                const currentIndex = buttons.findIndex(btn => btn.style.transform === 'scale(1.05)');
+                
+                if (e.key === 'ArrowLeft' && currentIndex > 0) {
+                    buttons[currentIndex - 1].click();
+                } else if (e.key === 'ArrowRight' && currentIndex < buttons.length - 1) {
+                    buttons[currentIndex + 1].click();
+                }
+            });
+        </script>
+    </head>
+    <body>
+        <div class="header">
+            <h1>🔬 Interactive Survival Cluster Analysis</h1>
+            <p>Pancreatic Cancer Histopathology - Survival Outcome Associations</p>
+        </div>
+        
+        <div class="main-container">
+            <div class="navigation">
+                <div class="nav-title">💊 Navigate Survival Clusters (Use ← → arrows or click)</div>
+                <div class="cluster-nav">
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_00_bad_survival_survival_interactive.html')"
+                            title="Cluster 00 - Bad Survival Associated">
+                        🔴 C00
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_01_bad_survival_survival_interactive.html')"
+                            title="Cluster 01 - Bad Survival Associated">
+                        🔴 C01
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_02_bad_survival_survival_interactive.html')"
+                            title="Cluster 02 - Bad Survival Associated">
+                        🔴 C02
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_03_bad_survival_survival_interactive.html')"
+                            title="Cluster 03 - Bad Survival Associated">
+                        🔴 C03
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_04_bad_survival_survival_interactive.html')"
+                            title="Cluster 04 - Bad Survival Associated">
+                        🔴 C04
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_05_good_survival_survival_interactive.html')"
+                            title="Cluster 05 - Good Survival Associated">
+                        🟢 C05
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_06_good_survival_survival_interactive.html')"
+                            title="Cluster 06 - Good Survival Associated">
+                        🟢 C06
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_07_good_survival_survival_interactive.html')"
+                            title="Cluster 07 - Good Survival Associated">
+                        🟢 C07
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_08_good_survival_survival_interactive.html')"
+                            title="Cluster 08 - Good Survival Associated">
+                        🟢 C08
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_09_bad_survival_survival_interactive.html')"
+                            title="Cluster 09 - Bad Survival Associated">
+                        🔴 C09
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_10_good_survival_survival_interactive.html')"
+                            title="Cluster 10 - Good Survival Associated">
+                        🟢 C10
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_11_bad_survival_survival_interactive.html')"
+                            title="Cluster 11 - Bad Survival Associated">
+                        🔴 C11
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_12_good_survival_survival_interactive.html')"
+                            title="Cluster 12 - Good Survival Associated">
+                        🟢 C12
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_13_bad_survival_survival_interactive.html')"
+                            title="Cluster 13 - Bad Survival Associated">
+                        🔴 C13
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_14_bad_survival_survival_interactive.html')"
+                            title="Cluster 14 - Bad Survival Associated">
+                        🔴 C14
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_15_bad_survival_survival_interactive.html')"
+                            title="Cluster 15 - Bad Survival Associated">
+                        🔴 C15
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_16_good_survival_survival_interactive.html')"
+                            title="Cluster 16 - Good Survival Associated">
+                        🟢 C16
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_17_good_survival_survival_interactive.html')"
+                            title="Cluster 17 - Good Survival Associated">
+                        🟢 C17
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_18_good_survival_survival_interactive.html')"
+                            title="Cluster 18 - Good Survival Associated">
+                        🟢 C18
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_19_bad_survival_survival_interactive.html')"
+                            title="Cluster 19 - Bad Survival Associated">
+                        🔴 C19
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_20_good_survival_survival_interactive.html')"
+                            title="Cluster 20 - Good Survival Associated">
+                        🟢 C20
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_21_good_survival_survival_interactive.html')"
+                            title="Cluster 21 - Good Survival Associated">
+                        🟢 C21
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_22_good_survival_survival_interactive.html')"
+                            title="Cluster 22 - Good Survival Associated">
+                        🟢 C22
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_23_bad_survival_survival_interactive.html')"
+                            title="Cluster 23 - Bad Survival Associated">
+                        🔴 C23
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_24_bad_survival_survival_interactive.html')"
+                            title="Cluster 24 - Bad Survival Associated">
+                        🔴 C24
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_25_bad_survival_survival_interactive.html')"
+                            title="Cluster 25 - Bad Survival Associated">
+                        🔴 C25
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_26_bad_survival_survival_interactive.html')"
+                            title="Cluster 26 - Bad Survival Associated">
+                        🔴 C26
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_27_bad_survival_survival_interactive.html')"
+                            title="Cluster 27 - Bad Survival Associated">
+                        🔴 C27
+                    </button>
+                    <button class="cluster-button good_survival significant" 
+                            onclick="loadCluster('cluster_28_good_survival_survival_interactive.html')"
+                            title="Cluster 28 - Good Survival Associated (Significant)">
+                        🟢 C28
+                    </button>
+                    <button class="cluster-button good_survival significant" 
+                            onclick="loadCluster('cluster_29_good_survival_survival_interactive.html')"
+                            title="Cluster 29 - Good Survival Associated (Significant)">
+                        🟢 C29
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_30_good_survival_survival_interactive.html')"
+                            title="Cluster 30 - Good Survival Associated">
+                        🟢 C30
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_31_bad_survival_survival_interactive.html')"
+                            title="Cluster 31 - Bad Survival Associated">
+                        🔴 C31
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_32_bad_survival_survival_interactive.html')"
+                            title="Cluster 32 - Bad Survival Associated">
+                        🔴 C32
+                    </button>
+                    <button class="cluster-button good_survival significant" 
+                            onclick="loadCluster('cluster_33_good_survival_survival_interactive.html')"
+                            title="Cluster 33 - Good Survival Associated (Significant)">
+                        🟢 C33
+                    </button>
+                    <button class="cluster-button bad_survival significant" 
+                            onclick="loadCluster('cluster_34_bad_survival_survival_interactive.html')"
+                            title="Cluster 34 - Bad Survival Associated (Significant)">
+                        🔴 C34
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_35_bad_survival_survival_interactive.html')"
+                            title="Cluster 35 - Bad Survival Associated">
+                        🔴 C35
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_36_good_survival_survival_interactive.html')"
+                            title="Cluster 36 - Good Survival Associated">
+                        🟢 C36
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_37_bad_survival_survival_interactive.html')"
+                            title="Cluster 37 - Bad Survival Associated">
+                        🔴 C37
+                    </button>
+                    <button class="cluster-button bad_survival" 
+                            onclick="loadCluster('cluster_38_bad_survival_survival_interactive.html')"
+                            title="Cluster 38 - Bad Survival Associated">
+                        🔴 C38
+                    </button>
+                    <button class="cluster-button good_survival" 
+                            onclick="loadCluster('cluster_39_good_survival_survival_interactive.html')"
+                            title="Cluster 39 - Good Survival Associated">
+                        🟢 C39
+                    </button>
+                </div>
+            </div>
+            
+            <iframe id="contentFrame" class="content-frame" src="about:blank"></iframe>
+            
+            <div class="stats-summary">
+                <div class="stat-card">
+                    <div class="stat-number">40</div>
+                    <div class="stat-label">Analyzed Clusters</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">18</div>
+                    <div class="stat-label">Good Survival Associated</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">22</div>
+                    <div class="stat-label">Bad Survival Associated</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">138</div>
+                    <div class="stat-label">Total Cases</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">61</div>
+                    <div class="stat-label">Good Survival Cases</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-number">77</div>
+                    <div class="stat-label">Bad Survival Cases</div>
+                </div>
+            </div>
+        </div>
+        
+        <script>
+            // Load first cluster automatically
+            window.onload = function() {
+                setTimeout(loadFirstCluster, 500);
+            }
+        </script>
+    </body>
+    </html>
+    

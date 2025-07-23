@@ -1,0 +1,24 @@
+{
+  "analysis_date": "2025-07-09T22:44:28.565020",
+  "total_cases": 138,
+  "good_survival_cases": 61,
+  "bad_survival_cases": 77,
+  "total_clusters": 40,
+  "significant_mann_whitney": 4,
+  "significant_chi2": 3,
+  "significant_bonferroni": 0,
+  "top_clusters_good_survival": [
+    28,
+    29,
+    33,
+    22,
+    8
+  ],
+  "top_clusters_bad_survival": [
+    34,
+    37,
+    26,
+    25,
+    1
+  ]
+}
