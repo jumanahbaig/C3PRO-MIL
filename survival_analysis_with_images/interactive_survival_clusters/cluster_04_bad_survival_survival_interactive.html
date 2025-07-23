@@ -1,0 +1,480 @@
+
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Cluster 04 - Bad Survival Associated</title>
+        <style>
+            body {
+                font-family: Arial, sans-serif;
+                margin: 0;
+                padding: 10px;
+                background-color: #f5f5f5;
+                font-size: 13px;
+            }
+            .header {
+                text-align: center;
+                margin-bottom: 15px;
+                padding: 12px;
+                background: linear-gradient(135deg, #dc3545 0%, #fd7e14 100%);
+                color: white;
+                border-radius: 8px;
+            }
+            .header h1 {
+                margin: 0;
+                font-size: 20px;
+            }
+            .header p {
+                margin: 5px 0 0 0;
+                font-size: 12px;
+            }
+            .content-grid {
+                display: grid;
+                grid-template-columns: 1fr 350px;
+                gap: 15px;
+                margin-bottom: 15px;
+            }
+            .left-panel {
+                min-height: 400px;
+            }
+            .right-panel {
+                background: white;
+                border-radius: 8px;
+                padding: 15px;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            }
+            .survival-plot {
+                width: 100%;
+                max-width: 320px;
+                border-radius: 5px;
+                margin-bottom: 15px;
+            }
+            .survival-metrics {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 8px;
+                margin-bottom: 15px;
+            }
+            .metric-card {
+                background: white;
+                padding: 8px;
+                border-radius: 5px;
+                box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+                text-align: center;
+            }
+            .metric-card.bad {
+                border-top: 2px solid #dc3545;
+            }
+            .stat-value {
+                font-size: 14px;
+                font-weight: bold;
+                color: #333;
+            }
+            .stat-label {
+                font-size: 10px;
+                color: #666;
+                margin-top: 3px;
+            }
+            .tiles-container {
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+                gap: 6px;
+            }
+            .tile {
+                background: white;
+                border-radius: 5px;
+                overflow: hidden;
+                box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+                transition: transform 0.2s, box-shadow 0.2s;
+            }
+            .tile:hover {
+                transform: translateY(-1px);
+                box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+            }
+            .tile img {
+                width: 100%;
+                height: 80px;
+                object-fit: cover;
+                display: block;
+            }
+            .tile-info {
+                padding: 4px;
+                text-align: center;
+                font-size: 8px;
+                color: #666;
+                background: #fafafa;
+            }
+            .significance-badge {
+                display: inline-block;
+                padding: 3px 8px;
+                border-radius: 12px;
+                font-size: 10px;
+                font-weight: bold;
+                margin: 3px;
+            }
+            .significant { background: #e8f5e8; color: #4a8a4a; }
+            .not-significant { background: #ffeaea; color: #d64545; }
+            .bad-survival {
+                border-left: 3px solid #dc3545;
+            }
+            @media (max-width: 1000px) {
+                .content-grid {
+                    grid-template-columns: 1fr;
+                }
+                .right-panel {
+                    order: -1;
+                }
+            }
+        </style>
+    </head>
+    <body>
+        <div class="header bad-survival">
+            <h1>🔬 Cluster 04 - Bad Survival Associated</h1>
+            <p>Survival Analysis - 50 Representative Cell Tiles</p>
+        </div>
+        
+        <div class="content-grid">
+            <div class="left-panel">
+                <div class="tiles-container">
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_29035_31933_057893.jpg" alt="Tile 1" loading="lazy">
+                        <div class="tile-info">
+                            T01
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_19724_11001_022187.jpg" alt="Tile 2" loading="lazy">
+                        <div class="tile-info">
+                            T02
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_20717_29337_123804.jpg" alt="Tile 3" loading="lazy">
+                        <div class="tile-info">
+                            T03
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_9839_47971_524993.jpg" alt="Tile 4" loading="lazy">
+                        <div class="tile-info">
+                            T04
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_6880_28778_040387.jpg" alt="Tile 5" loading="lazy">
+                        <div class="tile-info">
+                            T05
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_16192_26866_033521.jpg" alt="Tile 6" loading="lazy">
+                        <div class="tile-info">
+                            T06
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_34243_40733_009790.jpg" alt="Tile 7" loading="lazy">
+                        <div class="tile-info">
+                            T07
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_26009_24539_322479.jpg" alt="Tile 8" loading="lazy">
+                        <div class="tile-info">
+                            T08
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_17262_16606_044230.jpg" alt="Tile 9" loading="lazy">
+                        <div class="tile-info">
+                            T09
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_27877_23692_275309.jpg" alt="Tile 10" loading="lazy">
+                        <div class="tile-info">
+                            T10
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_18682_8525_094835.jpg" alt="Tile 11" loading="lazy">
+                        <div class="tile-info">
+                            T11
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_17574_28961_020802.jpg" alt="Tile 12" loading="lazy">
+                        <div class="tile-info">
+                            T12
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_11546_39988_001115.jpg" alt="Tile 13" loading="lazy">
+                        <div class="tile-info">
+                            T13
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_39302_38629_086914.jpg" alt="Tile 14" loading="lazy">
+                        <div class="tile-info">
+                            T14
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_27256_34627_593984.jpg" alt="Tile 15" loading="lazy">
+                        <div class="tile-info">
+                            T15
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_6267_23474_032983.jpg" alt="Tile 16" loading="lazy">
+                        <div class="tile-info">
+                            T16
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_21552_13870_044583.jpg" alt="Tile 17" loading="lazy">
+                        <div class="tile-info">
+                            T17
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_10564_35797_096527.jpg" alt="Tile 18" loading="lazy">
+                        <div class="tile-info">
+                            T18
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_28590_20768_277219.jpg" alt="Tile 19" loading="lazy">
+                        <div class="tile-info">
+                            T19
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_22396_18024_081192.jpg" alt="Tile 20" loading="lazy">
+                        <div class="tile-info">
+                            T20
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_16757_38075_023455.jpg" alt="Tile 21" loading="lazy">
+                        <div class="tile-info">
+                            T21
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_65034_23586_449019.jpg" alt="Tile 22" loading="lazy">
+                        <div class="tile-info">
+                            T22
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_15883_50920_222532.jpg" alt="Tile 23" loading="lazy">
+                        <div class="tile-info">
+                            T23
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_35737_37695_005812.jpg" alt="Tile 24" loading="lazy">
+                        <div class="tile-info">
+                            T24
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_34504_29293_019190.jpg" alt="Tile 25" loading="lazy">
+                        <div class="tile-info">
+                            T25
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_20966_15486_048537.jpg" alt="Tile 26" loading="lazy">
+                        <div class="tile-info">
+                            T26
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_24608_16451_105816.jpg" alt="Tile 27" loading="lazy">
+                        <div class="tile-info">
+                            T27
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_28279_43798_444710.jpg" alt="Tile 28" loading="lazy">
+                        <div class="tile-info">
+                            T28
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_25359_18615_075386.jpg" alt="Tile 29" loading="lazy">
+                        <div class="tile-info">
+                            T29
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_55579_14842_035973.jpg" alt="Tile 30" loading="lazy">
+                        <div class="tile-info">
+                            T30
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_50266_7791_188713.jpg" alt="Tile 31" loading="lazy">
+                        <div class="tile-info">
+                            T31
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_11328_21439_014874.jpg" alt="Tile 32" loading="lazy">
+                        <div class="tile-info">
+                            T32
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_32080_31120_021564.jpg" alt="Tile 33" loading="lazy">
+                        <div class="tile-info">
+                            T33
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_11302_35405_024577.jpg" alt="Tile 34" loading="lazy">
+                        <div class="tile-info">
+                            T34
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_12302_27363_005579.jpg" alt="Tile 35" loading="lazy">
+                        <div class="tile-info">
+                            T35
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_7035_49636_278871.jpg" alt="Tile 36" loading="lazy">
+                        <div class="tile-info">
+                            T36
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_38013_32949_144399.jpg" alt="Tile 37" loading="lazy">
+                        <div class="tile-info">
+                            T37
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_25473_43803_359998.jpg" alt="Tile 38" loading="lazy">
+                        <div class="tile-info">
+                            T38
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_32344_23412_275336.jpg" alt="Tile 39" loading="lazy">
+                        <div class="tile-info">
+                            T39
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_35181_12078_077629.jpg" alt="Tile 40" loading="lazy">
+                        <div class="tile-info">
+                            T40
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_36506_39623_024178.jpg" alt="Tile 41" loading="lazy">
+                        <div class="tile-info">
+                            T41
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_12861_29707_039014.jpg" alt="Tile 42" loading="lazy">
+                        <div class="tile-info">
+                            T42
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_36558_38681_273021.jpg" alt="Tile 43" loading="lazy">
+                        <div class="tile-info">
+                            T43
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_46627_39974_073724.jpg" alt="Tile 44" loading="lazy">
+                        <div class="tile-info">
+                            T44
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_20319_24594_020726.jpg" alt="Tile 45" loading="lazy">
+                        <div class="tile-info">
+                            T45
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_24680_25950_054488.jpg" alt="Tile 46" loading="lazy">
+                        <div class="tile-info">
+                            T46
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_39050_36057_526117.jpg" alt="Tile 47" loading="lazy">
+                        <div class="tile-info">
+                            T47
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_32599_30793_031105.jpg" alt="Tile 48" loading="lazy">
+                        <div class="tile-info">
+                            T48
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_29466_37824_417341.jpg" alt="Tile 49" loading="lazy">
+                        <div class="tile-info">
+                            T49
+                        </div>
+                    </div>
+                    <div class="tile">
+                        <img src="images/cluster_04/cluster_04_cell_48711_32206_244888.jpg" alt="Tile 50" loading="lazy">
+                        <div class="tile-info">
+                            T50
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="right-panel">
+                <img src="survival_curve_cluster_04.png" alt="Survival Curve" class="survival-plot">
+                <div class="survival-metrics">
+                    <div class="metric-card bad">
+                        <div class="stat-value">6.87e-01</div>
+                        <div class="stat-label">Mann-Whitney p</div>
+                    </div>
+                    <div class="metric-card bad">
+                        <div class="stat-value">↓ 0.042</div>
+                        <div class="stat-label">Effect Size</div>
+                    </div>
+                    <div class="metric-card good">
+                        <div class="stat-value">0.001</div>
+                        <div class="stat-label">Good Surv Mean</div>
+                    </div>
+                    <div class="metric-card bad">
+                        <div class="stat-value">0.001</div>
+                        <div class="stat-label">Bad Surv Mean</div>
+                    </div>
+                    <div class="metric-card good">
+                        <div class="stat-value">0.000</div>
+                        <div class="stat-label">Good Surv Med</div>
+                    </div>
+                    <div class="metric-card bad">
+                        <div class="stat-value">0.000</div>
+                        <div class="stat-label">Bad Surv Med</div>
+                    </div>
+                </div>
+                <div style="text-align: center; margin-bottom: 10px;">
+                    <span class="significance-badge not-significant">❌ Not significant</span>
+                </div>
+                <div style="text-align: center; padding: 10px; background: #f9f9f9; border-radius: 5px; font-size: 11px; color: #666;">
+                    <strong>Cluster 04</strong> shows association with <strong>bad survival</strong>.<br>
+                    50 representative cell tiles from cancer tissues.
+                </div>
+            </div>
+        </div>
+    </body>
+    </html>
+    
