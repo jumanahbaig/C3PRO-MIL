@@ -111,9 +111,59 @@ class GPUMemoryManager:
             except:
                 pass
 
-def load_npz_data(npz_path):
-    """Load features from .npz file with structure validation"""
-    print(f"📂 Loading data from {npz_path}")
+def save_data_cache(features, sample_info, cache_file="data_cache.pkl"):
+    """Save loaded data to cache for faster subsequent runs"""
+    print(f"💾 Saving data cache to {cache_file}...")
+    start_time = time.time()
+    
+    cache_data = {
+        'features': features,
+        'sample_info': sample_info,
+        'timestamp': time.time(),
+        'shape': features.shape,
+        'size_gb': features.nbytes / 1e9
+    }
+    
+    with open(cache_file, 'wb') as f:
+        pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
+    
+    cache_time = time.time() - start_time
+    print(f"✅ Data cache saved in {cache_time:.1f}s")
+    print(f"   📁 Cache file size: {Path(cache_file).stat().st_size / 1e9:.1f} GB")
+
+def load_data_cache(cache_file="data_cache.pkl"):
+    """Load data from cache (much faster than reloading NPZ)"""
+    if not Path(cache_file).exists():
+        return None
+    
+    print(f"📂 Loading data from cache: {cache_file}")
+    start_time = time.time()
+    
+    with open(cache_file, 'rb') as f:
+        cache_data = pickle.load(f)
+    
+    load_time = time.time() - start_time
+    
+    print(f"✅ Data loaded from cache in {load_time:.1f}s (vs ~15min from NPZ!)")
+    print(f"   📊 Shape: {cache_data['shape']}")
+    print(f"   📊 Total cells: {cache_data['shape'][0]:,}")
+    print(f"   📊 Features: {cache_data['shape'][1]}")
+    print(f"   📊 Data size: {cache_data['size_gb']:.1f} GB")
+    print(f"   📊 Cache created: {time.ctime(cache_data['timestamp'])}")
+    
+    return cache_data['features'], cache_data['sample_info']
+
+def load_npz_data(npz_path, use_cache=True, cache_file="data_cache.pkl"):
+    """Load features from .npz file with structure validation and caching"""
+    
+    # Try loading from cache first
+    if use_cache:
+        cache_result = load_data_cache(cache_file)
+        if cache_result is not None:
+            return cache_result
+        print(f"📂 No cache found, loading from NPZ: {npz_path}")
+    else:
+        print(f"📂 Loading data from {npz_path} (cache disabled)")
     
     if not Path(npz_path).exists():
         print(f"❌ File not found: {npz_path}")
@@ -163,6 +213,10 @@ def load_npz_data(npz_path):
         print(f"   {slide}: {count:,} cells")
     if len(slide_counts) > 10:
         print(f"   ... and {len(slide_counts) - 10} more slides")
+    
+    # Save to cache for next time (if enabled)
+    if use_cache:
+        save_data_cache(features, sample_info, cache_file)
     
     return features, sample_info
 
@@ -640,6 +694,9 @@ def main():
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
     parser.add_argument('--slides-subset', nargs='+', help='Process only specific slides (by name)')
+    parser.add_argument('--use-cache', action='store_true', help='Use cached data if available (default: True)')
+    parser.add_argument('--no-cache', action='store_true', help='Disable caching and reload from NPZ')
+    parser.add_argument('--cache-file', default='data_cache.pkl', help='Cache file path (default: data_cache.pkl)')
     
     args = parser.parse_args()
     
@@ -653,6 +710,8 @@ def main():
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Chunk size: {args.chunk_size_gb}GB")
+    print(f"Use cache: {not args.no_cache}")
+    print(f"Cache file: {args.cache_file}")
     print("="*70)
     
     total_start_time = time.time()
@@ -661,8 +720,9 @@ def main():
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # Load data
-    features, sample_info = load_npz_data(args.npz_file)
+    # Load data with caching
+    use_cache = not args.no_cache  # Use cache by default unless --no-cache specified
+    features, sample_info = load_npz_data(args.npz_file, use_cache=use_cache, cache_file=args.cache_file)
     
     # Get unique slides
     unique_slides = sample_info['slide_name'].unique()
