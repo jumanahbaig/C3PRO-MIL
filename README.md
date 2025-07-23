@@ -604,7 +604,7 @@ For detailed examples and troubleshooting, see the comprehensive guides above.
 
 **Revolutionary Approach**: Instead of using elbow method (which optimizes clustering geometry), optimize the number of clusters based on clinical statistical significance for survival outcomes.
 
-#### 5a. Clinical K Optimization (Supervisor's Idea)
+#### 5a. Clinical K Optimization
 ```bash
 # Test k values from 20 to 60 and choose based on survival associations
 ./run_clinical_k_optimization.sh
@@ -720,7 +720,7 @@ python survival_clustering_analysis_simplified.py \
 
 ### ✨ Clinical K Optimization Features (NEW! 🎯)
 
-#### Supervisor's Innovation Implementation
+#### Clinical K Optimization Features
 | Feature | Description |
 |---------|-------------|
 | **Clinical Significance Score** | Combines p-values, effect sizes, and proportion of significant clusters |
@@ -764,7 +764,7 @@ clinical_optimization_results/
 |------|-------------|
 | `optimize_clusters_for_clinical_significance.py` | Main clinical optimization script |
 | `run_clinical_k_optimization.sh` | Automated runner with parameter validation |
-| Clinical optimization implementation of supervisor's idea |
+| Clinical significance-based clustering optimization |
 
 ### Benefits of Clinical K Optimization
 - **Precision**: Choose k based on your specific clinical question (survival)
@@ -793,7 +793,7 @@ clinical_optimization_results/
 # Clinical: clinical_optimization_results/ (k=optimal)
 ```
 
-## 💡 Supervisor's Innovation Explained
+## 💡 Clinical K Optimization Methodology
 
 **The Problem**: 
 - Elbow method optimizes clustering based on feature variance
@@ -830,5 +830,5 @@ Clinical k=52:
 ./run_clinical_k_optimization.sh
 ```
 
-**🎯 This implements your supervisor's brilliant idea of optimizing clustering for clinical relevance rather than just mathematical optimality!**
+**🎯 This innovative approach optimizes clustering for clinical relevance rather than just mathematical optimality!**
 
