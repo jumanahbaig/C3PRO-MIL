@@ -567,7 +567,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True)
             rsc.pp.neighbors(
                 adata,
                 n_neighbors=k_neighbors,
-                method='umap',
                 metric='euclidean'
             )
             method = "GPU"
