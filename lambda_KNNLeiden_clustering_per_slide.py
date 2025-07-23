@@ -577,43 +577,32 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     """Perform Leiden clustering with GPU acceleration if available"""
     n_cells = adata.n_obs
     
-    # Adaptive parameters for large datasets without GPU Leiden
-    if n_cells > 50000 and not (use_gpu and GPU_LEIDEN_AVAILABLE):
-        # Optimize for large CPU clustering
-        adaptive_resolution = max(0.5, resolution * 0.8)  # Reduce resolution for speed
-        max_iterations = 5  # Reduce iterations for speed
-        print(f"   ⚡ Large dataset detected ({n_cells:,} cells) - optimizing for CPU")
-        print(f"   📊 Adaptive resolution: {resolution:.1f} → {adaptive_resolution:.1f}")
-    else:
-        adaptive_resolution = resolution
-        max_iterations = 10
-    
-    print(f"   🚀 Running Leiden clustering (resolution={adaptive_resolution:.1f})")
+    print(f"   🚀 Running Leiden clustering (resolution={resolution:.1f})")
     start_time = time.time()
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"   🚀 Using GPU Leiden clustering...")
             # GPU Leiden using rapids-singlecell
-            rsc.tl.leiden(adata, resolution=adaptive_resolution, key_added='leiden')
+            rsc.tl.leiden(adata, resolution=resolution, key_added='leiden')
             leiden_labels = adata.obs['leiden'].astype(int).values
             method = "GPU"
         else:
             if n_cells > 50000:
-                print(f"   💾 Using optimized CPU Leiden clustering (large dataset)...")
+                print(f"   💾 Using CPU Leiden clustering (large dataset)...")
             else:
                 print(f"   💾 Using CPU Leiden clustering...")
             
-            # CPU Leiden using scanpy with optimizations
+            # CPU Leiden using scanpy
             sc.tl.leiden(
                 adata, 
-                resolution=adaptive_resolution, 
+                resolution=resolution, 
                 key_added='leiden',
-                n_iterations=max_iterations,
+                n_iterations=10,
                 use_weights=True  # Use edge weights for better clustering
             )
             leiden_labels = adata.obs['leiden'].astype(int).values
-            method = f"CPU_optimized" if n_cells > 50000 else "CPU"
+            method = f"CPU_large" if n_cells > 50000 else "CPU"
         
         clustering_time = time.time() - start_time
         
@@ -754,7 +743,7 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
         'total_cells': slide_metrics['total_cells'],
         'n_clusters': slide_metrics['n_clusters'],
         'clustering_time': slide_metrics['clustering_time'],
-        'knn_build_time': slide_metrics['knn_build_time'],
+        'neighbors_build_time': slide_metrics.get('neighbors_build_time', 0),
         'method': slide_metrics['method'],
         'resolution': slide_metrics['resolution'],
         'k_neighbors': slide_metrics['k_neighbors'],
@@ -995,6 +984,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'subsample_ratio': subsample_ratio,
             'subsampling_used': subsample_ratio < 1.0,
             'k_neighbors': adjusted_k,
+            'neighbors_build_time': clustering_metrics.get('clustering_time', 0),  # Use clustering time as neighbors time
             **clustering_metrics
         }
         
