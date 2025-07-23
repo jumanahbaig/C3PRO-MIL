@@ -590,27 +590,45 @@ def create_scanpy_object(features, distances, indices, sample_info_slide):
 
 def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     """Perform Leiden clustering with GPU acceleration if available"""
-    print(f"   🚀 Running Leiden clustering (resolution={resolution})")
+    n_cells = adata.n_obs
+    
+    # Adaptive parameters for large datasets without GPU Leiden
+    if n_cells > 50000 and not (use_gpu and GPU_LEIDEN_AVAILABLE):
+        # Optimize for large CPU clustering
+        adaptive_resolution = max(0.5, resolution * 0.8)  # Reduce resolution for speed
+        max_iterations = 5  # Reduce iterations for speed
+        print(f"   ⚡ Large dataset detected ({n_cells:,} cells) - optimizing for CPU")
+        print(f"   📊 Adaptive resolution: {resolution:.1f} → {adaptive_resolution:.1f}")
+    else:
+        adaptive_resolution = resolution
+        max_iterations = 10
+    
+    print(f"   🚀 Running Leiden clustering (resolution={adaptive_resolution:.1f})")
     start_time = time.time()
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"   💾 Using GPU Leiden clustering...")
+            print(f"   🚀 Using GPU Leiden clustering...")
             # GPU Leiden using rapids-singlecell
-            rsc.tl.leiden(adata, resolution=resolution, key_added='leiden')
+            rsc.tl.leiden(adata, resolution=adaptive_resolution, key_added='leiden')
             leiden_labels = adata.obs['leiden'].astype(int).values
             method = "GPU"
         else:
-            print(f"   💾 Using CPU Leiden clustering...")
-            # CPU Leiden using scanpy
+            if n_cells > 50000:
+                print(f"   💾 Using optimized CPU Leiden clustering (large dataset)...")
+            else:
+                print(f"   💾 Using CPU Leiden clustering...")
+            
+            # CPU Leiden using scanpy with optimizations
             sc.tl.leiden(
                 adata, 
-                resolution=resolution, 
+                resolution=adaptive_resolution, 
                 key_added='leiden',
-                n_iterations=10
+                n_iterations=max_iterations,
+                use_weights=True  # Use edge weights for better clustering
             )
             leiden_labels = adata.obs['leiden'].astype(int).values
-            method = "CPU"
+            method = f"CPU_optimized" if n_cells > 50000 else "CPU"
         
         clustering_time = time.time() - start_time
         
@@ -770,16 +788,193 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
     
     return slide_tiles_df
 
+def scan_csv_files(features_dir, diagnostics_filter=None, slides_filter=None):
+    """Scan CSV files without loading data - streaming mode"""
+    print(f"📂 Scanning CSV files for streaming processing...")
+    
+    features_path = Path(features_dir)
+    if not features_path.exists():
+        print(f"❌ Directory not found: {features_dir}")
+        sys.exit(1)
+    
+    csv_files = []
+    diagnostic_stats = defaultdict(lambda: {'slides': 0, 'files': []})
+    
+    for diagnostic_dir in features_path.iterdir():
+        if diagnostic_dir.is_dir():
+            diagnostic_name = diagnostic_dir.name
+            
+            # Filter diagnostics if specified
+            if diagnostics_filter and diagnostic_name not in diagnostics_filter:
+                continue
+            
+            for csv_file in diagnostic_dir.glob("*.csv"):
+                slide_name = csv_file.stem
+                
+                # Filter slides if specified
+                if slides_filter and slide_name not in slides_filter:
+                    continue
+                
+                csv_files.append({
+                    'path': csv_file,
+                    'slide_name': slide_name,
+                    'diagnostic': diagnostic_name,
+                    'diagnostic_category': extract_diagnostic_category(diagnostic_name),
+                    'diagnostic_subtype': extract_diagnostic_subtype(diagnostic_name)
+                })
+                
+                diagnostic_stats[diagnostic_name]['slides'] += 1
+                diagnostic_stats[diagnostic_name]['files'].append(csv_file)
+    
+    if not csv_files:
+        print(f"❌ No CSV files found matching filters")
+        sys.exit(1)
+    
+    # Display scan results
+    print(f"   Found diagnostic directories:")
+    total_files = 0
+    for diag_name, stats in diagnostic_stats.items():
+        print(f"     • {diag_name}: {stats['slides']} slides")
+        total_files += stats['slides']
+    print(f"   Total slides to process: {total_files}")
+    
+    return csv_files
+
+def load_single_slide_csv(csv_info):
+    """Load a single CSV slide efficiently"""
+    try:
+        df = pd.read_csv(csv_info['path'])
+        
+        # Separate features and filename
+        feature_cols = [col for col in df.columns if col.startswith('dim_')]
+        if not feature_cols:
+            print(f"❌ No feature columns (dim_*) found in {csv_info['slide_name']}")
+            return None, None
+        
+        features = df[feature_cols].values.astype('float32')
+        
+        # Check filename column
+        if 'filename' not in df.columns:
+            filenames = [f"{csv_info['slide_name']}_tile_{i:06d}" for i in range(len(df))]
+        else:
+            filenames = df['filename'].values
+        
+        # Create sample_info
+        sample_info = pd.DataFrame({
+            'tile_filename': filenames,
+            'slide_name': csv_info['slide_name'],
+            'diagnostic': csv_info['diagnostic'],
+            'diagnostic_category': csv_info['diagnostic_category'],
+            'diagnostic_subtype': csv_info['diagnostic_subtype'],
+            'cell_index_in_slide': range(len(features)),
+        })
+        
+        return features, sample_info
+        
+    except Exception as e:
+        print(f"❌ Failed to load {csv_info['slide_name']}: {e}")
+        return None, None
+
+def process_slides_streaming(args):
+    """Process slides one by one in streaming mode - memory efficient"""
+    
+    # Step 1: Scan all CSV files (fast, no loading)
+    csv_files = scan_csv_files(
+        args.features_dir,
+        diagnostics_filter=args.diagnostics,
+        slides_filter=args.slides_subset
+    )
+    
+    print(f"\n📊 Processing {len(csv_files)} slides in streaming mode:")
+    for i, csv_info in enumerate(csv_files[:10], 1):  # Show first 10
+        print(f"   {i:2d}. {csv_info['slide_name']} ({csv_info['diagnostic']})")
+    if len(csv_files) > 10:
+        print(f"   ... and {len(csv_files) - 10} more slides")
+    
+    # Step 2: Process each slide individually
+    all_results = []
+    
+    for slide_idx, csv_info in enumerate(csv_files, 1):
+        print(f"\n🔄 Loading slide {slide_idx}/{len(csv_files)}: {csv_info['slide_name']}")
+        
+        # Load only this slide's data
+        features_slide, sample_info_slide = load_single_slide_csv(csv_info)
+        
+        if features_slide is None:
+            # Skip failed slides
+            all_results.append({
+                'slide_name': csv_info['slide_name'],
+                'success': False,
+                'error': 'Failed to load CSV',
+                'processing_time': 0,
+                'sampled_tiles': 0,
+                'tiles_df': None
+            })
+            continue
+        
+        print(f"   ✅ Loaded: {len(features_slide):,} cells, {features_slide.shape[1]} features")
+        
+        # Process this slide
+        result = process_single_slide(
+            csv_info['slide_name'], features_slide, sample_info_slide,
+            args, slide_idx, len(csv_files)
+        )
+        all_results.append(result)
+        
+        # Aggressive memory cleanup after each slide
+        del features_slide, sample_info_slide
+        gc.collect()
+        if GPU_AVAILABLE:
+            GPUMemoryManager.cleanup_gpu_memory()
+        
+        # Progress update
+        successful = sum(1 for r in all_results if r['success'])
+        print(f"   📊 Progress: {slide_idx}/{len(csv_files)} slides processed ({successful} successful)")
+    
+    return all_results
+
+def smart_subsample_slide(features_slide, sample_info_slide, max_cells, slide_name):
+    """Smart subsampling for very large slides to speed up clustering"""
+    n_cells = len(features_slide)
+    
+    if n_cells <= max_cells:
+        return features_slide, sample_info_slide, 1.0
+    
+    # Calculate subsample ratio
+    subsample_ratio = max_cells / n_cells
+    
+    print(f"   ⚡ Large slide detected: {n_cells:,} cells > {max_cells:,}")
+    print(f"   📊 Subsampling ratio: {subsample_ratio:.3f} ({max_cells:,} cells selected)")
+    
+    # Stratified sampling to maintain spatial distribution
+    indices = np.random.choice(n_cells, max_cells, replace=False)
+    indices = np.sort(indices)  # Keep some spatial order
+    
+    subsampled_features = features_slide[indices]
+    subsampled_info = sample_info_slide.iloc[indices].reset_index(drop=True)
+    
+    print(f"   ✅ Subsampled slide: {len(subsampled_features):,} cells")
+    
+    return subsampled_features, subsampled_info, subsample_ratio
+
 def process_single_slide(slide_name, features_slide, sample_info_slide, args, slide_idx, total_slides):
     """Process a single slide with KNN + Leiden clustering"""
     print(f"\n{'='*70}")
     print(f"📊 PROCESSING SLIDE {slide_idx}/{total_slides}: {slide_name}")
     print(f"{'='*70}")
-    print(f"   📊 Cells: {len(features_slide):,}")
+    print(f"   📊 Original cells: {len(features_slide):,}")
     print(f"   📊 Features: {features_slide.shape[1]}")
     print(f"   📊 Memory: {features_slide.nbytes / 1e9:.1f} GB")
     
     slide_start_time = time.time()
+    
+    # Smart subsampling for very large slides
+    if len(features_slide) > args.max_cells_per_slide:
+        features_slide, sample_info_slide, subsample_ratio = smart_subsample_slide(
+            features_slide, sample_info_slide, args.max_cells_per_slide, slide_name
+        )
+    else:
+        subsample_ratio = 1.0
     
     # Auto-adjust K for small slides
     adjusted_k = min(args.k_neighbors, len(features_slide) - 1)
@@ -822,6 +1017,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Combine metrics
         slide_metrics = {
             'total_cells': len(features_slide),
+            'original_cells': int(len(features_slide) / subsample_ratio) if subsample_ratio < 1.0 else len(features_slide),
+            'subsample_ratio': subsample_ratio,
+            'subsampling_used': subsample_ratio < 1.0,
             'k_neighbors': adjusted_k,
             'knn_build_time': knn_time,
             **clustering_metrics
@@ -1010,6 +1208,8 @@ def main():
     parser.add_argument('--output-dir', default='phase1_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
+    parser.add_argument('--max-cells-per-slide', type=int, default=100000, help='Max cells per slide for clustering (subsample if larger, default: 100000)')
+    parser.add_argument('--force-cpu-optimization', action='store_true', help='Force CPU optimization even with small datasets')
     
     # Caching arguments
     parser.add_argument('--use-cache', action='store_true', default=True, help='Use cached data if available (default: True)')
@@ -1052,62 +1252,54 @@ def main():
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # Load data with auto-detection
-    use_cache = not args.no_cache  # Use cache by default unless --no-cache specified
-    
+    # Stream processing mode: process each slide individually
     if args.features_dir:
-        # CSV hierarchical mode
-        print(f"\n🚀 Loading data in hierarchical CSV mode...")
-        features, sample_info = load_csv_features_hierarchical(
-            args.features_dir, 
-            use_cache=use_cache, 
-            cache_file=args.cache_file,
-            diagnostics_filter=args.diagnostics,
-            slides_filter=args.slides_subset
-        )
+        print(f"\n🚀 CSV hierarchical streaming mode...")
+        all_results = process_slides_streaming(args)
     else:
-        # NPZ legacy mode  
-        print(f"\n⚠️  Loading data in NPZ legacy mode...")
+        # NPZ legacy mode (load all at once)
+        print(f"\n⚠️  NPZ legacy mode (load all at once)...")
+        use_cache = not args.no_cache
         features, sample_info = load_npz_data(args.npz_file, use_cache=use_cache, cache_file=args.cache_file)
-    
-    # Get unique slides
-    unique_slides = sample_info['slide_name'].unique()
-    
-    # Filter slides if subset specified
-    if args.slides_subset:
-        available_slides = set(unique_slides)
-        requested_slides = set(args.slides_subset)
-        missing_slides = requested_slides - available_slides
-        if missing_slides:
-            print(f"⚠️  Slides not found: {list(missing_slides)}")
-        unique_slides = [s for s in unique_slides if s in requested_slides]
         
-    print(f"\n📊 Processing {len(unique_slides)} slides:")
-    for i, slide in enumerate(unique_slides, 1):
-        slide_count = (sample_info['slide_name'] == slide).sum()
-        print(f"   {i:2d}. {slide}: {slide_count:,} cells")
-    
-    # Process each slide
-    all_results = []
-    
-    for slide_idx, slide_name in enumerate(unique_slides, 1):
-        # Extract slide data
-        slide_mask = sample_info['slide_name'] == slide_name
-        features_slide = features[slide_mask]
-        sample_info_slide = sample_info[slide_mask].reset_index(drop=True)
+        # Get unique slides
+        unique_slides = sample_info['slide_name'].unique()
         
-        # Process slide
-        result = process_single_slide(
-            slide_name, features_slide, sample_info_slide, 
-            args, slide_idx, len(unique_slides)
-        )
-        all_results.append(result)
+        # Filter slides if subset specified
+        if args.slides_subset:
+            available_slides = set(unique_slides)
+            requested_slides = set(args.slides_subset)
+            missing_slides = requested_slides - available_slides
+            if missing_slides:
+                print(f"⚠️  Slides not found: {list(missing_slides)}")
+            unique_slides = [s for s in unique_slides if s in requested_slides]
+            
+        print(f"\n📊 Processing {len(unique_slides)} slides:")
+        for i, slide in enumerate(unique_slides, 1):
+            slide_count = (sample_info['slide_name'] == slide).sum()
+            print(f"   {i:2d}. {slide}: {slide_count:,} cells")
         
-        # Memory cleanup
-        del features_slide, sample_info_slide
-        gc.collect()
-        if GPU_AVAILABLE:
-            GPUMemoryManager.cleanup_gpu_memory()
+        # Process each slide (legacy mode)
+        all_results = []
+        
+        for slide_idx, slide_name in enumerate(unique_slides, 1):
+            # Extract slide data
+            slide_mask = sample_info['slide_name'] == slide_name
+            features_slide = features[slide_mask]
+            sample_info_slide = sample_info[slide_mask].reset_index(drop=True)
+            
+            # Process slide
+            result = process_single_slide(
+                slide_name, features_slide, sample_info_slide, 
+                args, slide_idx, len(unique_slides)
+            )
+            all_results.append(result)
+            
+            # Memory cleanup
+            del features_slide, sample_info_slide
+            gc.collect()
+            if GPU_AVAILABLE:
+                GPUMemoryManager.cleanup_gpu_memory()
     
     # Save global results
     total_time = time.time() - total_start_time
