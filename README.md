@@ -194,23 +194,149 @@ python 05_clustering_analysis_phase1.py \
     --output_dir ./output/clustering_results
 ```
 
-#### 4b. Lambda Labs Cloud GPU (NEW! 🚀)
-For large datasets or if no local GPU available:
+#### 4b. Lambda Labs Cloud GPU (Complete Guide) 🚀
 
+For large datasets (50GB+) or if no local GPU available, Lambda Labs provides powerful cloud GPU instances:
+
+##### Quick Start (5 Steps)
 ```bash
-# 1. Convert features to float32 (optional, saves 50% upload time)
-python convert_npz_to_float32.py --input combined_features.npz --output combined_features_float32.npz
+# 1. Upload files to Lambda Labs instance  
+./upload_to_lambda.sh YOUR_LAMBDA_IP your_file.npz
 
-# 2. Upload to Lambda Labs instance
-./upload_to_lambda.sh YOUR_LAMBDA_IP combined_features_float32.npz
+# 2. Setup environment (one-time, ~15 minutes)
+ssh ubuntu@YOUR_LAMBDA_IP
+./lambda_setup.sh
 
-# 3. On Lambda Labs instance
-./lambda_setup.sh                    # One-time setup
-source activate_gpu_env.sh           # Activate environment
-python lambda_labs_clustering.py --npz-file combined_features_float32.npz
+# 3. Test setup
+source activate_gpu_env.sh
+python quick_test.py --npz-file your_file.npz
+
+# 4. Run clustering
+python lambda_labs_clustering.py --npz-file your_file.npz --k 40
+
+# 5. Download results
+scp -r ubuntu@YOUR_LAMBDA_IP:~/lambda_clustering_results/ ./
 ```
 
-**See `README_LAMBDA.md` for complete Lambda Labs guide**
+##### Instance Recommendations
+
+| Dataset Size | Instance | GPU | Cost/hour | Total Cost | Time |
+|--------------|----------|-----|-----------|------------|------|
+| < 5M cells | 1x A10 | 24GB | $0.75 | $1-2 | 15min |
+| 5-20M cells | 1x A100 | 40GB | $1.10 | $2-4 | 25min |
+| 20-100M cells | 1x A100 | 80GB | $1.85 | $4-8 | 40min |
+| **100GB+ datasets** | **8x A100** | **320GB** | **$8-12** | **$20-35** | **2-3h** |
+
+##### Multi-GPU for Large Datasets (137GB+)
+For very large datasets, use multi-GPU processing:
+
+```bash
+# For 100GB+ datasets - use multi-GPU mode
+python lambda_labs_clustering.py \
+    --npz-file your_large_file.npz \
+    --multi-gpu \
+    --chunk-size-gb 25 \
+    --k 40
+
+# Features:
+# ✅ No sampling required - processes entire dataset
+# ✅ Distributed GPU computing across 4-8 GPUs  
+# ✅ Memory-efficient chunked processing
+# ✅ Automatic fallback to single GPU if needed
+```
+
+##### Transfer from Remote Server
+If your data is on a remote server:
+
+```bash
+# Direct server-to-server transfer (from your remote server)
+./upload_to_lambda_custom.sh LAMBDA_IP /path/to/your/large_file.npz
+
+# This handles:
+# - Direct server-to-server transfer (faster than local download/upload)
+# - File integrity verification  
+# - Progress monitoring
+# - Automatic resumption on failure
+```
+
+##### Command Options
+```bash
+# Basic usage (auto-detects best mode)
+python lambda_labs_clustering.py --npz-file file.npz
+
+# Advanced options
+python lambda_labs_clustering.py \
+    --npz-file file.npz \
+    --k 40 \                           # Number of clusters
+    --multi-gpu \                      # Force multi-GPU mode
+    --chunk-size-gb 20 \               # Memory per chunk  
+    --output-dir results \             # Output directory
+    --skip-viz \                       # Skip visualizations (faster)
+    --use-cache \                      # Use cached data (2nd run)
+    --cache-file data_cache.pkl        # Cache file location
+```
+
+##### Caching for Multiple Runs
+For testing different parameters on the same dataset:
+
+```bash
+# First run - creates cache automatically
+python lambda_labs_clustering.py --npz-file large_file.npz --k 30
+
+# Subsequent runs - use cache (skip 20min data loading!)
+python lambda_labs_clustering.py --use-cache --k 40
+python lambda_labs_clustering.py --use-cache --k 50
+```
+
+##### Troubleshooting
+
+**"GPU validation failed"**
+```bash
+nvidia-smi  # Check GPU availability
+```
+
+**"cuML not available"**  
+```bash
+source ~/miniconda/bin/activate gpu_clustering
+mamba install -c rapidsai cuml=22.12 cupy -y
+```
+
+**"Out of memory"**
+```bash
+# Reduce chunk size
+--chunk-size-gb 10
+
+# Or increase sampling for UMAP
+--max-umap-samples 1000000
+```
+
+**"Upload too slow"**
+```bash
+# Compress first (saves 50% time)
+python convert_npz_to_float32.py --input file.npz --output file_compressed.npz
+```
+
+##### Cost Optimization Tips
+- **Prepare everything locally first** (scripts, parameters)
+- **Use screen/tmux** for long processes: `screen -S clustering`
+- **Monitor progress**: `watch -n 2 nvidia-smi`
+- **Terminate immediately** after downloading results
+- **Use caching** for parameter testing
+
+##### Expected Performance
+```
+📊 Performance Examples:
+• 5M cells (5GB):    15 minutes,  ~$1.50 total
+• 20M cells (20GB):  30 minutes,  ~$3.00 total  
+• 100M cells (100GB): 2 hours,   ~$15.00 total
+• 200M cells (137GB): 3 hours,   ~$30.00 total (multi-GPU)
+```
+
+**Prerequisites**: 
+- Lambda Labs account with credits
+- SSH key configured
+- Feature extraction completed
+- For large datasets: Multi-GPU instance recommended
 
 #### 4c. Cherry-Picked Slides Analysis
 ```bash
@@ -316,25 +442,25 @@ diagnostic_analysis_results/
 - Keyboard navigation (← →) for quick cluster browsing
 - Real-time metrics display (p-values, effect sizes, proportions/survival data)
 
-## 🌩️ Lambda Labs Cloud GPU Files (NEW!)
+## 🌩️ Lambda Labs Cloud GPU Files
 
 The following files enable GPU clustering on Lambda Labs cloud instances:
 
 | File | Description |
 |------|-------------|
-| `lambda_labs_clustering.py` | Main GPU clustering script optimized for cloud instances |
+| `lambda_labs_clustering.py` | Main GPU clustering script with multi-GPU support |
 | `lambda_setup.sh` | Automated environment setup (cuML, RAPIDS, dependencies) |
-| `upload_to_lambda.sh` | Automated file upload script with progress tracking |
+| `upload_to_lambda.sh` | Standard file upload script with progress tracking |
+| `upload_to_lambda_custom.sh` | Server-to-server transfer script for large files |
 | `quick_test.py` | GPU validation and .npz file testing |
 | `convert_npz_to_float32.py` | Convert large .npz files to save 50% upload time |
 | `requirements_lambda.txt` | Python dependencies for Lambda Labs |
-| `GUIDE_LAMBDA_LABS.md` | Complete step-by-step Lambda Labs guide |
-| `README_LAMBDA.md` | Quick reference for Lambda Labs workflow |
 
 ### Benefits of Lambda Labs GPU
-- **Cost**: $1-5 total for clustering (vs $1000+ for local GPU)
-- **Speed**: A100 80GB processes 20M+ cells in 30-40 minutes
-- **Scalability**: Handle datasets too large for local memory
+- **Cost**: $1-35 total for clustering (vs $1000+ for local GPU)
+- **Speed**: Multi-GPU A100s process 200M+ cells in 2-3 hours
+- **Scalability**: Handle 100GB+ datasets without sampling
+- **Multi-GPU**: Distributed processing across 4-8 GPUs
 - **Convenience**: No local GPU setup required
 
 ## 🔧 Configuration
@@ -465,10 +591,10 @@ For questions and support:
 1. **Basic Pipeline**: Follow Steps 0-4 for core analysis
 2. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
 3. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
-4. **Cloud GPU**: See `README_LAMBDA.md` for Lambda Labs clustering
+4. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
 
 **🌐 Interactive Interfaces**:
 - **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations
 - **Survival**: `survival_analysis_results/interactive_survival_clusters/survival_index.html` - Survival outcome associations
 
-For detailed examples, see [examples/quickstart.md](examples/quickstart.md)
+For detailed examples and troubleshooting, see the comprehensive guides above.
