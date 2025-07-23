@@ -188,7 +188,80 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 4a. Local GPU Analysis (Recommended)
+#### 🧬 NEW: Hierarchical KNN + Leiden Clustering (ADVANCED)
+
+**🎯 For High-Granularity Biological Discovery**
+
+Traditional K-means clustering (K=40) often loses rare cellular subtypes. Our new hierarchical approach provides **7-12x more granular clustering** while maintaining biological coherence.
+
+##### Features:
+- **300-500 clusters** vs 40 with K-means
+- **Preserves rare cell types** through per-slide fine clustering
+- **Biological hierarchy**: Slide context → global consolidation
+- **Complete traceability**: slide → local cluster → global cluster
+- **GPU accelerated** with CPU fallback
+
+##### Quick Start:
+```bash
+# 1. Install hierarchical pipeline
+bash install_hierarchical_pipeline.sh --gpu --test
+
+# 2. Test your setup
+python test_hierarchical_pipeline.py --npz-file your_features.npz --test-slides 2
+
+# 3. Run complete hierarchical pipeline
+bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
+```
+
+##### Phase 1: Per-Slide Fine Clustering
+```bash
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --npz-file combined_features.npz \
+    --k-neighbors 30 \
+    --leiden-resolution 1.0 \
+    --samples-per-cluster 50 \
+    --output-dir phase1_results \
+    --gpu-mode
+```
+
+##### Phase 2: Global Consolidation
+```bash
+python lambda_KNNLeiden_clustering_global.py \
+    --phase1-dir phase1_results \
+    --k-neighbors 40 \
+    --leiden-resolution 1.0 \
+    --output-dir global_clustering_results \
+    --create-map-structure \
+    --gpu-mode
+```
+
+##### Output: Enhanced Biological Discovery
+```
+global_clustering_results/
+├── final_clusters.csv              # 🎯 MAIN RESULT: All tiles with hierarchical clusters
+├── cluster_mapping.csv             # Local → global cluster mapping
+├── global_cluster_centers.csv      # Cluster centroids and sizes  
+├── map_structure.json              # David Knapp integration API
+└── visualizations/                 # Comprehensive analysis plots
+```
+
+**Expected discoveries with 300-500 clusters:**
+- **Immune subtypes**: CD8+ T cell activation states
+- **Cancer heterogeneity**: Proliferative vs invasive phenotypes
+- **Stromal diversity**: CAF subtypes, endothelial variants
+- **Spatial patterns**: Tumor edge vs core differences
+- **Treatment resistance**: Sensitive vs resistant populations
+
+**Prerequisites**: Same as traditional clustering, plus:
+```bash
+# Additional dependencies for hierarchical clustering
+pip install -r requirements_hierarchical_clustering.txt
+# For GPU: conda install -c rapidsai cuml rapids-singlecell
+```
+
+---
+
+#### 4a. Traditional UMAP + K-means Clustering
 ```bash
 python 05_clustering_analysis_phase1.py \
     --features_dir ./output/features \
@@ -590,9 +663,13 @@ For questions and support:
 
 **⚡ Quick Start**: 
 1. **Basic Pipeline**: Follow Steps 0-4 for core analysis
-2. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
-3. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
-4. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
+2. **🧬 NEW: Hierarchical Clustering**: Use advanced KNN + Leiden for 7-12x more granular clustering
+   ```bash
+   bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
+   ```
+3. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
+4. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
+5. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
 
 **🌐 Interactive Interfaces**:
 - **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations

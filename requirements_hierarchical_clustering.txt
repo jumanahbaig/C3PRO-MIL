@@ -1,0 +1,45 @@
+# Hierarchical KNN + Leiden Clustering Pipeline Requirements
+# For Phase 1 (per-slide) and Phase 2 (global) clustering
+
+# Core ML and Data Processing
+numpy>=1.21.0
+pandas>=1.5.0
+scikit-learn>=1.1.0
+scipy>=1.8.0
+
+# Graph-based clustering (CORE REQUIREMENTS)
+scanpy>=1.9.0              # Single-cell analysis framework with Leiden
+igraph>=0.10.0             # Graph operations for KNN
+leidenalg>=0.9.0           # Leiden algorithm implementation
+python-igraph>=0.10.0      # Python bindings for igraph
+
+# Visualization and analysis
+matplotlib>=3.5.0
+seaborn>=0.11.0
+plotly>=5.10.0
+tqdm>=4.64.0
+
+# GPU Acceleration (OPTIONAL - significant performance boost)
+# Install these for GPU support:
+# cuml>=22.0.0              # GPU KNN via cuML
+# cupy>=11.0.0              # GPU array operations
+# rapids-singlecell>=1.2.0  # GPU Leiden clustering
+
+# Alternative GPU installation commands:
+# conda install -c rapidsai -c conda-forge cuml=23.12 cupy rapids-singlecell
+# pip install cupy-cuda11x  # or cupy-cuda12x depending on CUDA version
+
+# System utilities
+psutil>=5.8.0
+pathlib
+argparse
+warnings
+json
+time
+gc
+shutil
+collections
+
+# Jupyter/Notebook support (optional)
+# jupyter>=1.0.0
+# ipywidgets>=7.6.0 
