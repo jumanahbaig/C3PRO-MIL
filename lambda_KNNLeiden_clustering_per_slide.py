@@ -153,8 +153,266 @@ def load_data_cache(cache_file="data_cache.pkl"):
     
     return cache_data['features'], cache_data['sample_info']
 
+def extract_diagnostic_category(diagnostic_name):
+    """
+    Extract diagnostic category from diagnostic name
+    Cancer100 → "Cancer"
+    NoCancer200 → "NoCancer"
+    """
+    if diagnostic_name.startswith('Cancer'):
+        return 'Cancer'
+    elif diagnostic_name.startswith('NoCancer'):
+        return 'NoCancer'
+    else:
+        return 'Unknown'
+
+def extract_diagnostic_subtype(diagnostic_name):
+    """
+    Extract diagnostic subtype from diagnostic name
+    Cancer100 → "100"
+    NoCancer200 → "200"
+    """
+    import re
+    match = re.search(r'(\d+)$', diagnostic_name)
+    return match.group(1) if match else 'Unknown'
+
+def load_csv_features_hierarchical(features_dir, use_cache=True, cache_file="hierarchical_cache.pkl", 
+                                 diagnostics_filter=None, slides_filter=None):
+    """
+    Load features from hierarchical CSV structure with diagnostic metadata
+    
+    Structure:
+        features_dir/
+        ├── diagnostic1/*.csv
+        ├── diagnostic2/*.csv
+        └── ...
+    
+    Returns:
+        features: np.array (N_total_cells, feature_dim)
+        sample_info: pd.DataFrame with slide_name, diagnostic, diagnostic_category, etc.
+    """
+    
+    # Try loading from cache first
+    if use_cache:
+        cache_result = load_hierarchical_cache(cache_file, features_dir, diagnostics_filter, slides_filter)
+        if cache_result is not None:
+            return cache_result
+        print(f"📂 No suitable cache found, loading from CSV directory: {features_dir}")
+    else:
+        print(f"📂 Loading data from {features_dir} (cache disabled)")
+    
+    features_path = Path(features_dir)
+    if not features_path.exists():
+        print(f"❌ Directory not found: {features_dir}")
+        sys.exit(1)
+    
+    start_time = time.time()
+    
+    print(f"📂 Scanning features directory: {features_dir}")
+    
+    # 1. Scanner récursivement features_dir
+    csv_files = []
+    diagnostic_stats = defaultdict(lambda: {'slides': 0, 'files': []})
+    
+    for diagnostic_dir in features_path.iterdir():
+        if diagnostic_dir.is_dir():
+            diagnostic_name = diagnostic_dir.name  # Cancer100, NoCancer200, etc.
+            
+            # Filter diagnostics if specified
+            if diagnostics_filter and diagnostic_name not in diagnostics_filter:
+                continue
+            
+            for csv_file in diagnostic_dir.glob("*.csv"):
+                slide_name = csv_file.stem  # Use full filename without extension as slide_name
+                
+                # Filter slides if specified
+                if slides_filter and slide_name not in slides_filter:
+                    continue
+                
+                csv_files.append({
+                    'path': csv_file,
+                    'slide_name': slide_name,
+                    'diagnostic': diagnostic_name,
+                    'diagnostic_category': extract_diagnostic_category(diagnostic_name),
+                    'diagnostic_subtype': extract_diagnostic_subtype(diagnostic_name)
+                })
+                
+                diagnostic_stats[diagnostic_name]['slides'] += 1
+                diagnostic_stats[diagnostic_name]['files'].append(csv_file)
+    
+    if not csv_files:
+        print(f"❌ No CSV files found in {features_dir}")
+        if diagnostics_filter:
+            print(f"   Diagnostic filter: {diagnostics_filter}")
+        if slides_filter:
+            print(f"   Slides filter: {slides_filter}")
+        sys.exit(1)
+    
+    # Display scan results
+    print(f"   Found diagnostic directories:")
+    total_files = 0
+    for diag_name, stats in diagnostic_stats.items():
+        print(f"     • {diag_name}: {stats['slides']} slides")
+        total_files += stats['slides']
+    print(f"   Total: {total_files} slides across {len(diagnostic_stats)} diagnostics")
+    
+    # 2. Chargement parallèle avec métadonnées enrichies
+    print(f"\n🔄 Loading {len(csv_files)} CSV files...")
+    all_features = []
+    all_sample_info = []
+    total_cells = 0
+    
+    for file_idx, csv_info in enumerate(csv_files, 1):
+        print(f"   [{file_idx}/{len(csv_files)}] {csv_info['diagnostic']}/{csv_info['slide_name']}.csv", end="")
+        
+        try:
+            df = pd.read_csv(csv_info['path'])
+            
+            # Séparer features et filename
+            feature_cols = [col for col in df.columns if col.startswith('dim_')]
+            if not feature_cols:
+                print(f" - ❌ No feature columns (dim_*) found")
+                continue
+            
+            features = df[feature_cols].values.astype('float32')
+            
+            # Vérifier la colonne filename
+            if 'filename' not in df.columns:
+                print(f" - ⚠️  No 'filename' column, using index")
+                filenames = [f"{csv_info['slide_name']}_tile_{i:06d}" for i in range(len(df))]
+            else:
+                filenames = df['filename'].values
+            
+            # Créer sample_info enrichi
+            sample_info = pd.DataFrame({
+                'tile_filename': filenames,
+                'slide_name': csv_info['slide_name'],
+                'diagnostic': csv_info['diagnostic'],
+                'diagnostic_category': csv_info['diagnostic_category'],
+                'diagnostic_subtype': csv_info['diagnostic_subtype'],
+                'cell_index_in_slide': range(len(features)),
+                'global_cell_index': range(total_cells, total_cells + len(features))
+            })
+            
+            all_features.append(features)
+            all_sample_info.append(sample_info)
+            total_cells += len(features)
+            
+            print(f": {len(features):,} cells")
+            
+        except Exception as e:
+            print(f" - ❌ Failed to load: {e}")
+            continue
+    
+    if not all_features:
+        print(f"❌ No valid features loaded")
+        sys.exit(1)
+    
+    # Combine all data
+    print(f"\n🔗 Combining data from {len(all_features)} files...")
+    combined_features = np.vstack(all_features)
+    combined_sample_info = pd.concat(all_sample_info, ignore_index=True)
+    
+    load_time = time.time() - start_time
+    
+    print(f"✅ Hierarchical CSV data loaded successfully in {load_time:.1f}s")
+    print(f"   📊 Shape: {combined_features.shape}")
+    print(f"   📊 Total cells: {len(combined_features):,}")
+    print(f"   📊 Features: {combined_features.shape[1]}")
+    print(f"   📊 Data size: {combined_features.nbytes / 1e9:.1f} GB")
+    print(f"   📊 Data type: {combined_features.dtype}")
+    
+    # Display diagnostic distribution
+    print(f"\n📊 Diagnostic distribution:")
+    diagnostic_counts = combined_sample_info['diagnostic'].value_counts()
+    for diagnostic, count in diagnostic_counts.items():
+        category = combined_sample_info[combined_sample_info['diagnostic'] == diagnostic]['diagnostic_category'].iloc[0]
+        subtype = combined_sample_info[combined_sample_info['diagnostic'] == diagnostic]['diagnostic_subtype'].iloc[0]
+        slides = combined_sample_info[combined_sample_info['diagnostic'] == diagnostic]['slide_name'].nunique()
+        print(f"   {diagnostic} ({category}-{subtype}): {count:,} cells from {slides} slides")
+    
+    # Display slide distribution
+    slide_counts = combined_sample_info['slide_name'].value_counts()
+    print(f"\n📊 Slide distribution (top 10):")
+    for slide, count in slide_counts.head(10).items():
+        diagnostic = combined_sample_info[combined_sample_info['slide_name'] == slide]['diagnostic'].iloc[0]
+        print(f"   {slide} ({diagnostic}): {count:,} cells")
+    if len(slide_counts) > 10:
+        print(f"   ... and {len(slide_counts) - 10} more slides")
+    
+    # Save to cache for next time (if enabled)
+    if use_cache:
+        save_hierarchical_cache(combined_features, combined_sample_info, features_dir, 
+                              diagnostics_filter, slides_filter, cache_file)
+    
+    return combined_features, combined_sample_info
+
+def save_hierarchical_cache(features, sample_info, features_dir, diagnostics_filter, slides_filter, cache_file="hierarchical_cache.pkl"):
+    """Save hierarchical data to cache with metadata for validation"""
+    print(f"💾 Saving hierarchical cache to {cache_file}...")
+    start_time = time.time()
+    
+    cache_data = {
+        'features': features,
+        'sample_info': sample_info,
+        'features_dir': str(features_dir),
+        'diagnostics_filter': diagnostics_filter,
+        'slides_filter': slides_filter,
+        'timestamp': time.time(),
+        'shape': features.shape,
+        'size_gb': features.nbytes / 1e9,
+        'n_diagnostics': sample_info['diagnostic'].nunique(),
+        'n_slides': sample_info['slide_name'].nunique()
+    }
+    
+    with open(cache_file, 'wb') as f:
+        pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
+    
+    cache_time = time.time() - start_time
+    print(f"✅ Hierarchical cache saved in {cache_time:.1f}s")
+    print(f"   📁 Cache file size: {Path(cache_file).stat().st_size / 1e9:.1f} GB")
+
+def load_hierarchical_cache(cache_file, features_dir, diagnostics_filter, slides_filter):
+    """Load hierarchical data from cache if compatible"""
+    if not Path(cache_file).exists():
+        return None
+    
+    try:
+        with open(cache_file, 'rb') as f:
+            cache_data = pickle.load(f)
+        
+        # Validate cache compatibility
+        if (cache_data['features_dir'] != str(features_dir) or
+            cache_data['diagnostics_filter'] != diagnostics_filter or
+            cache_data['slides_filter'] != slides_filter):
+            print(f"📂 Cache parameters don't match, reloading...")
+            return None
+        
+        print(f"📂 Loading data from hierarchical cache: {cache_file}")
+        start_time = time.time()
+        
+        features = cache_data['features']
+        sample_info = cache_data['sample_info']
+        
+        load_time = time.time() - start_time
+        
+        print(f"✅ Data loaded from hierarchical cache in {load_time:.1f}s")
+        print(f"   📊 Shape: {cache_data['shape']}")
+        print(f"   📊 Total cells: {cache_data['shape'][0]:,}")
+        print(f"   📊 Features: {cache_data['shape'][1]}")
+        print(f"   📊 Data size: {cache_data['size_gb']:.1f} GB")
+        print(f"   📊 Diagnostics: {cache_data['n_diagnostics']}")
+        print(f"   📊 Slides: {cache_data['n_slides']}")
+        print(f"   📊 Cache created: {time.ctime(cache_data['timestamp'])}")
+        
+        return features, sample_info
+        
+    except Exception as e:
+        print(f"⚠️  Failed to load cache: {e}")
+        return None
+
 def load_npz_data(npz_path, use_cache=True, cache_file="data_cache.pkl"):
-    """Load features from .npz file with structure validation and caching"""
+    """Load features from .npz file with structure validation and caching (LEGACY)"""
     
     # Try loading from cache first
     if use_cache:
@@ -189,7 +447,7 @@ def load_npz_data(npz_path, use_cache=True, cache_file="data_cache.pkl"):
     
     load_time = time.time() - start_time
     
-    print(f"✅ Data loaded successfully in {load_time:.1f}s")
+    print(f"✅ NPZ data loaded successfully in {load_time:.1f}s")
     print(f"   📊 Shape: {features.shape}")
     print(f"   📊 Total cells: {len(features):,}")
     print(f"   📊 Features: {features.shape[1]}")
@@ -476,6 +734,17 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
             'percentage': (cluster_data['cluster_size'] / slide_metrics['total_cells']) * 100
         })
     
+    # Extract diagnostic metadata if available
+    diagnostic_metadata = {}
+    if all_sampled_tiles and len(all_sampled_tiles) > 0:
+        first_tile_info = all_sampled_tiles[0]
+        if 'diagnostic' in first_tile_info.columns:
+            diagnostic_metadata = {
+                'diagnostic': first_tile_info['diagnostic'].iloc[0],
+                'diagnostic_category': first_tile_info['diagnostic_category'].iloc[0],
+                'diagnostic_subtype': first_tile_info['diagnostic_subtype'].iloc[0]
+            }
+    
     # Save slide-level metadata
     slide_metadata = {
         'slide_name': slide_name,
@@ -487,7 +756,8 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
         'resolution': slide_metrics['resolution'],
         'k_neighbors': slide_metrics['k_neighbors'],
         'clusters': cluster_summaries,
-        'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
+        'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        **diagnostic_metadata  # Add diagnostic info if available
     }
     
     with open(slide_dir / 'slide_metadata.json', 'w') as f:
@@ -622,10 +892,28 @@ def save_global_results(all_results, args, total_time):
         global_tiles_df = pd.DataFrame()
         print(f"   ⚠️  No tiles to save")
     
+    # Calculate diagnostic statistics if available
+    diagnostic_stats = {}
+    if not global_tiles_df.empty and 'diagnostic' in global_tiles_df.columns:
+        diagnostic_stats = {
+            'diagnostic_distribution': global_tiles_df['diagnostic'].value_counts().to_dict(),
+            'diagnostic_category_distribution': global_tiles_df['diagnostic_category'].value_counts().to_dict(),
+            'slides_per_diagnostic': global_tiles_df.groupby('diagnostic')['slide_name'].nunique().to_dict(),
+            'tiles_per_diagnostic': global_tiles_df['diagnostic'].value_counts().to_dict(),
+            'unique_diagnostics': global_tiles_df['diagnostic'].nunique(),
+            'unique_diagnostic_categories': global_tiles_df['diagnostic_category'].nunique()
+        }
+    
     # Phase 1 metadata
     phase1_metadata = {
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
         'total_processing_time': total_time,
+        'data_source': {
+            'type': 'hierarchical_csv' if hasattr(args, 'features_dir') and args.features_dir else 'npz_legacy',
+            'path': args.features_dir if hasattr(args, 'features_dir') and args.features_dir else getattr(args, 'npz_file', None),
+            'diagnostics_filter': getattr(args, 'diagnostics', None),
+            'slides_filter': getattr(args, 'slides_subset', None)
+        },
         'parameters': {
             'k_neighbors': args.k_neighbors,
             'leiden_resolution': args.leiden_resolution,
@@ -639,7 +927,8 @@ def save_global_results(all_results, args, total_time):
             'failed_slides': len(failed_slides),
             'total_sampled_tiles': len(global_tiles_df),
             'total_clusters_found': sum(r['metrics']['n_clusters'] for r in successful_slides),
-            'average_clusters_per_slide': np.mean([r['metrics']['n_clusters'] for r in successful_slides]) if successful_slides else 0
+            'average_clusters_per_slide': np.mean([r['metrics']['n_clusters'] for r in successful_slides]) if successful_slides else 0,
+            **diagnostic_stats  # Add diagnostic statistics if available
         },
         'slide_results': []
     }
@@ -677,6 +966,22 @@ def save_global_results(all_results, args, total_time):
     print(f"   📊 Average clusters/slide: {phase1_metadata['results_summary']['average_clusters_per_slide']:.1f}")
     print(f"   ⏱️  Total processing time: {total_time/60:.1f} minutes")
     
+    # Display diagnostic statistics if available
+    if diagnostic_stats and 'diagnostic_distribution' in diagnostic_stats:
+        print(f"\n📊 DIAGNOSTIC STATISTICS:")
+        print(f"   📊 Unique diagnostics: {diagnostic_stats['unique_diagnostics']}")
+        print(f"   📊 Diagnostic categories: {diagnostic_stats['unique_diagnostic_categories']}")
+        print(f"\n   📈 Tiles per diagnostic:")
+        for diagnostic, count in diagnostic_stats['tiles_per_diagnostic'].items():
+            category = next(iter(global_tiles_df[global_tiles_df['diagnostic'] == diagnostic]['diagnostic_category']))
+            slides = diagnostic_stats['slides_per_diagnostic'][diagnostic]
+            print(f"      {diagnostic} ({category}): {count:,} tiles from {slides} slides")
+        
+        print(f"\n   📈 Category distribution:")
+        for category, count in diagnostic_stats['diagnostic_category_distribution'].items():
+            percentage = (count / len(global_tiles_df)) * 100
+            print(f"      {category}: {count:,} tiles ({percentage:.1f}%)")
+    
     if failed_slides:
         print(f"\n❌ Failed slides:")
         for result in failed_slides:
@@ -685,25 +990,52 @@ def save_global_results(all_results, args, total_time):
     return phase1_metadata
 
 def main():
-    parser = argparse.ArgumentParser(description="Phase 1: KNN + Leiden Clustering Per Slide")
-    parser.add_argument('--npz-file', required=True, help='Path to .npz features file')
+    parser = argparse.ArgumentParser(description="Phase 1: KNN + Leiden Clustering Per Slide - Hierarchical Pipeline")
+    
+    # Data source arguments (mutually exclusive)
+    data_group = parser.add_mutually_exclusive_group(required=True)
+    data_group.add_argument('--features-dir', help='Directory containing diagnostic subdirectories with CSV files (recommended)')
+    data_group.add_argument('--npz-file', help='Path to .npz features file (legacy)')
+    
+    # Filtering arguments
+    parser.add_argument('--diagnostics', nargs='+', help='Process only specific diagnostics (e.g., Cancer100 NoCancer200)')
+    parser.add_argument('--slides-subset', nargs='+', help='Process only specific slides (by name)')
+    
+    # Clustering parameters
     parser.add_argument('--k-neighbors', type=int, default=30, help='Number of KNN neighbors (default: 30)')
     parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Leiden resolution (default: 1.0)')
     parser.add_argument('--samples-per-cluster', type=int, default=50, help='Number of tiles to sample per cluster (default: 50)')
+    
+    # Output and performance
     parser.add_argument('--output-dir', default='phase1_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
-    parser.add_argument('--slides-subset', nargs='+', help='Process only specific slides (by name)')
-    parser.add_argument('--use-cache', action='store_true', help='Use cached data if available (default: True)')
-    parser.add_argument('--no-cache', action='store_true', help='Disable caching and reload from NPZ')
-    parser.add_argument('--cache-file', default='data_cache.pkl', help='Cache file path (default: data_cache.pkl)')
+    
+    # Caching arguments
+    parser.add_argument('--use-cache', action='store_true', default=True, help='Use cached data if available (default: True)')
+    parser.add_argument('--no-cache', action='store_true', help='Disable caching and reload from source')
+    parser.add_argument('--cache-file', default='hierarchical_cache.pkl', help='Cache file path (default: hierarchical_cache.pkl)')
     
     args = parser.parse_args()
     
     print("="*70)
-    print("🚀 PHASE 1: KNN + LEIDEN CLUSTERING PER SLIDE")
+    print("🚀 PHASE 1: KNN + LEIDEN CLUSTERING PER SLIDE - HIERARCHICAL PIPELINE")
     print("="*70)
-    print(f"NPZ file: {args.npz_file}")
+    
+    # Display data source
+    if args.features_dir:
+        print(f"🚀 CSV hierarchical mode (recommended)")
+        print(f"Features directory: {args.features_dir}")
+        if args.diagnostics:
+            print(f"Diagnostic filter: {args.diagnostics}")
+        if args.slides_subset:
+            print(f"Slides filter: {args.slides_subset}")
+    else:
+        print(f"⚠️  NPZ mode (legacy)")
+        print(f"NPZ file: {args.npz_file}")
+        if args.slides_subset:
+            print(f"Slides filter: {args.slides_subset}")
+    
     print(f"K neighbors: {args.k_neighbors}")
     print(f"Leiden resolution: {args.leiden_resolution}")
     print(f"Samples per cluster: {args.samples_per_cluster}")
@@ -720,9 +1052,23 @@ def main():
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     
-    # Load data with caching
+    # Load data with auto-detection
     use_cache = not args.no_cache  # Use cache by default unless --no-cache specified
-    features, sample_info = load_npz_data(args.npz_file, use_cache=use_cache, cache_file=args.cache_file)
+    
+    if args.features_dir:
+        # CSV hierarchical mode
+        print(f"\n🚀 Loading data in hierarchical CSV mode...")
+        features, sample_info = load_csv_features_hierarchical(
+            args.features_dir, 
+            use_cache=use_cache, 
+            cache_file=args.cache_file,
+            diagnostics_filter=args.diagnostics,
+            slides_filter=args.slides_subset
+        )
+    else:
+        # NPZ legacy mode  
+        print(f"\n⚠️  Loading data in NPZ legacy mode...")
+        features, sample_info = load_npz_data(args.npz_file, use_cache=use_cache, cache_file=args.cache_file)
     
     # Get unique slides
     unique_slides = sample_info['slide_name'].unique()
@@ -775,4 +1121,79 @@ def main():
     print("="*70)
 
 if __name__ == "__main__":
-    main() 
+    main()
+
+# ====================================================================
+# USAGE EXAMPLES
+# ====================================================================
+
+"""
+HIERARCHICAL CSV MODE EXAMPLES:
+
+# 1. Process all diagnostics and slides
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --gpu-mode
+
+# 2. Process specific diagnostics only
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --diagnostics Cancer100 Cancer200 \
+    --gpu-mode
+
+# 3. Process specific slides only  
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --slides-subset 22HI050183-1-A02-1 22HI050189-1-A02-1 \
+    --gpu-mode
+
+# 4. Custom clustering parameters
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --k-neighbors 40 \
+    --leiden-resolution 0.8 \
+    --samples-per-cluster 100 \
+    --gpu-mode
+
+# 5. No caching (force reload)
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --no-cache \
+    --gpu-mode
+
+LEGACY NPZ MODE EXAMPLES:
+
+# 1. Process NPZ file (legacy)
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --npz-file combined_features.npz \
+    --gpu-mode
+
+# 2. NPZ with slide filtering
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --npz-file combined_features.npz \
+    --slides-subset 22HI050183-1-A02-1 22HI050189-1-A02-1 \
+    --gpu-mode
+
+EXPECTED OUTPUT STRUCTURE:
+
+phase1_results/
+├── 22HI050183-1-A02-1/            # slide_name (full identifier)
+│   ├── cluster_000/
+│   │   ├── cluster_data.npz      # Features + diagnostic metadata
+│   │   └── cluster_metadata.csv  # CSV with diagnostic, category, subtype
+│   ├── cluster_001/
+│   │   └── ...
+│   ├── slide_metadata.json       # Includes diagnostic info
+│   └── sampled_tiles_index.csv   # All tiles with diagnostic columns
+├── 22HI050189-1-A02-1/
+│   └── ...
+├── phase1_metadata.json          # Global metadata with diagnostic stats
+└── sampled_tiles_index.csv       # Global index with diagnostic columns
+
+DIAGNOSTIC METADATA COLUMNS:
+- diagnostic: Cancer100, Cancer200, Cancer300, NoCancer100
+- diagnostic_category: Cancer, NoCancer
+- diagnostic_subtype: 100, 200, 300
+- tile_filename: Original tile filename
+- slide_name: Slide identifier (e.g., 22HI050183-1-A02-1)
+""" 
