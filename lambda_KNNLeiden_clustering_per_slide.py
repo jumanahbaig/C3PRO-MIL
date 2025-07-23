@@ -543,7 +543,7 @@ def build_knn_graph_cpu(features, k_neighbors, metric='euclidean'):
     
     return distances, indices, build_time
 
-def create_scanpy_object(features, sample_info_slide, k_neighbors):
+def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True):
     """Create scanpy AnnData object and compute neighbors properly"""
     print(f"   🔄 Creating scanpy object...")
     
@@ -556,20 +556,46 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors):
     
     print(f"   ✅ Scanpy object created: {adata.n_obs} cells, {adata.n_vars} features")
     
-    # Compute neighbors using scanpy (proper way)
+    # Compute neighbors using GPU if available
     print(f"   🔗 Computing neighbors graph (K={k_neighbors})...")
     start_time = time.time()
     
-    sc.pp.neighbors(
-        adata,
-        n_neighbors=k_neighbors,
-        method='umap',  # Use UMAP method for neighbor computation
-        metric='euclidean',
-        copy=False
-    )
-    
-    neighbors_time = time.time() - start_time
-    print(f"   ✅ Neighbors computed in {neighbors_time:.1f}s")
+    try:
+        if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
+            print(f"   🚀 Using GPU neighbors computation...")
+            import rapids_singlecell as rsc
+            rsc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                method='umap',
+                metric='euclidean'
+            )
+            method = "GPU"
+        else:
+            print(f"   💾 Using CPU neighbors computation...")
+            sc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                method='umap',
+                metric='euclidean',
+                copy=False
+            )
+            method = "CPU"
+        
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ Neighbors computed in {neighbors_time:.1f}s ({method})")
+        
+    except Exception as e:
+        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
+        sc.pp.neighbors(
+            adata,
+            n_neighbors=k_neighbors,
+            method='umap',
+            metric='euclidean',
+            copy=False
+        )
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
     
     return adata
 
@@ -958,7 +984,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     try:
         # Step 1: Create scanpy object and compute neighbors
         print(f"\n🧬 Step 1: Creating Scanpy Object & Computing Neighbors")
-        adata = create_scanpy_object(features_slide, sample_info_slide, adjusted_k)
+        adata = create_scanpy_object(features_slide, sample_info_slide, adjusted_k, use_gpu=args.gpu_mode)
         
         # Step 2: Leiden clustering
         print(f"\n🎯 Step 2: Leiden Clustering")
