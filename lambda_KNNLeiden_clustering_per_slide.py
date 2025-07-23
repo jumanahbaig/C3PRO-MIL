@@ -543,8 +543,8 @@ def build_knn_graph_cpu(features, k_neighbors, metric='euclidean'):
     
     return distances, indices, build_time
 
-def create_scanpy_object(features, distances, indices, sample_info_slide):
-    """Create scanpy AnnData object from KNN graph"""
+def create_scanpy_object(features, sample_info_slide, k_neighbors):
+    """Create scanpy AnnData object and compute neighbors properly"""
     print(f"   🔄 Creating scanpy object...")
     
     # Create AnnData object
@@ -554,37 +554,22 @@ def create_scanpy_object(features, distances, indices, sample_info_slide):
     for col in sample_info_slide.columns:
         adata.obs[col] = sample_info_slide[col].values
     
-    # Create connectivity matrix from KNN graph
-    n_cells = len(features)
-    k_neighbors = indices.shape[1]
-    
-    # Build sparse connectivity matrix
-    from scipy.sparse import csr_matrix
-    
-    # Flatten indices and create row indices
-    row_indices = np.repeat(np.arange(n_cells), k_neighbors)
-    col_indices = indices.flatten()
-    
-    # Use distances as weights (convert to similarities)
-    weights = 1.0 / (1.0 + distances.flatten())
-    
-    # Create sparse matrix
-    connectivity = csr_matrix(
-        (weights, (row_indices, col_indices)),
-        shape=(n_cells, n_cells)
-    )
-    
-    # Make symmetric
-    connectivity = (connectivity + connectivity.T) / 2
-    
-    # Add to adata
-    adata.obsp['connectivities'] = connectivity
-    adata.obsp['distances'] = csr_matrix(
-        (distances.flatten(), (row_indices, col_indices)),
-        shape=(n_cells, n_cells)
-    )
-    
     print(f"   ✅ Scanpy object created: {adata.n_obs} cells, {adata.n_vars} features")
+    
+    # Compute neighbors using scanpy (proper way)
+    print(f"   🔗 Computing neighbors graph (K={k_neighbors})...")
+    start_time = time.time()
+    
+    sc.pp.neighbors(
+        adata,
+        n_neighbors=k_neighbors,
+        method='umap',  # Use UMAP method for neighbor computation
+        metric='euclidean',
+        copy=False
+    )
+    
+    neighbors_time = time.time() - start_time
+    print(f"   ✅ Neighbors computed in {neighbors_time:.1f}s")
     
     return adata
 
@@ -982,31 +967,20 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         print(f"   ⚠️  Adjusting K from {args.k_neighbors} to {adjusted_k} (slide too small)")
     
     try:
-        # Step 1: Build KNN graph
-        print(f"\n🔗 Step 1: Building KNN Graph")
-        if args.gpu_mode and GPU_AVAILABLE and len(features_slide) > 10000:
-            try:
-                distances, indices, knn_time = build_knn_graph_gpu(features_slide, adjusted_k)
-            except Exception as e:
-                print(f"   ⚠️  GPU KNN failed, falling back to CPU: {e}")
-                distances, indices, knn_time = build_knn_graph_cpu(features_slide, adjusted_k)
-        else:
-            distances, indices, knn_time = build_knn_graph_cpu(features_slide, adjusted_k)
+        # Step 1: Create scanpy object and compute neighbors
+        print(f"\n🧬 Step 1: Creating Scanpy Object & Computing Neighbors")
+        adata = create_scanpy_object(features_slide, sample_info_slide, adjusted_k)
         
-        # Step 2: Create scanpy object
-        print(f"\n🧬 Step 2: Creating Scanpy Object")
-        adata = create_scanpy_object(features_slide, distances, indices, sample_info_slide)
-        
-        # Step 3: Leiden clustering
-        print(f"\n🎯 Step 3: Leiden Clustering")
+        # Step 2: Leiden clustering
+        print(f"\n🎯 Step 2: Leiden Clustering")
         leiden_labels, clustering_metrics = perform_leiden_clustering(
             adata, 
             resolution=args.leiden_resolution,
             use_gpu=(args.gpu_mode and GPU_LEIDEN_AVAILABLE)
         )
         
-        # Step 4: Sample representative tiles
-        print(f"\n🎲 Step 4: Tile Sampling")
+        # Step 3: Sample representative tiles
+        print(f"\n🎲 Step 3: Tile Sampling")
         sampled_data = sample_tiles_per_cluster(
             leiden_labels, 
             sample_info_slide, 
@@ -1021,12 +995,11 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'subsample_ratio': subsample_ratio,
             'subsampling_used': subsample_ratio < 1.0,
             'k_neighbors': adjusted_k,
-            'knn_build_time': knn_time,
             **clustering_metrics
         }
         
-        # Step 5: Save results
-        print(f"\n💾 Step 5: Saving Results")
+        # Step 4: Save results
+        print(f"\n💾 Step 4: Saving Results")
         slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args.output_dir)
         
         slide_time = time.time() - slide_start_time
