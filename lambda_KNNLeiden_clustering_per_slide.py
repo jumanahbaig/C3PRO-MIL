@@ -777,8 +777,24 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
         **diagnostic_metadata  # Add diagnostic info if available
     }
     
+    # Convert numpy types to JSON serializable types
+    def convert_numpy_types(obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        elif isinstance(obj, np.floating):
+            return float(obj)
+        elif isinstance(obj, np.ndarray):
+            return obj.tolist()
+        elif isinstance(obj, dict):
+            return {k: convert_numpy_types(v) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            return [convert_numpy_types(item) for item in obj]
+        return obj
+    
+    slide_metadata_clean = convert_numpy_types(slide_metadata)
+    
     with open(slide_dir / 'slide_metadata.json', 'w') as f:
-        json.dump(slide_metadata, f, indent=2)
+        json.dump(slide_metadata_clean, f, indent=2)
     
     # Save combined sampled tiles index for this slide
     if all_sampled_tiles:
