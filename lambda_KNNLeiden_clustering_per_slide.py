@@ -1212,7 +1212,7 @@ def main():
     parser.add_argument('--output-dir', default='phase1_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
-    parser.add_argument('--max-cells-per-slide', type=int, default=100000, help='Max cells per slide for clustering (subsample if larger, default: 100000)')
+    parser.add_argument('--max-cells-per-slide', type=int, default=1000000, help='Max cells per slide for clustering (subsample if larger, default: 1000000 - effectively disabled)')
     parser.add_argument('--force-cpu-optimization', action='store_true', help='Force CPU optimization even with small datasets')
     
     # Caching arguments
