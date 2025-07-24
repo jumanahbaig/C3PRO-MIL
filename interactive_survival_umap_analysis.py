@@ -840,6 +840,20 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             print(f"      X data types: {[type(x).__name__ for x in x_data[:3]]}")
             print(f"      Y data types: {[type(y).__name__ for y in y_data[:3]]}")
         
+        # Extract and convert customdata properly
+        customdata = None
+        if hasattr(trace, 'customdata') and trace.customdata is not None:
+            if hasattr(trace.customdata, '__iter__') and len(trace.customdata) > 0:
+                # Convert numpy arrays to lists of native Python types
+                customdata = []
+                for row in trace.customdata:
+                    if hasattr(row, '__iter__'):
+                        converted_row = [float(x) if isinstance(x, (int, float, np.number)) else x for x in row]
+                        customdata.append(converted_row)
+                    else:
+                        customdata.append(row)
+                print(f"      Customdata sample: {customdata[0] if customdata else 'None'}")
+        
         new_trace = go.Scatter(
             x=x_data,
             y=y_data,
@@ -851,7 +865,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 line=dict(width=0)
             ),
             name=trace.name,
-            customdata=trace.customdata,
+            customdata=customdata,
             hovertemplate=trace.hovertemplate
         )
         new_traces.append(new_trace)
@@ -1179,18 +1193,37 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             
             // Global function to load cluster details (must be outside setupEventListeners for scope)
             function loadClusterDetails(clusterId) {{
+                console.log('loadClusterDetails called with:', clusterId, typeof clusterId);
+                
                 const detailsDiv = document.getElementById('cluster-details');
                 detailsDiv.innerHTML = '<div class="loading">🔄 Loading cluster ' + clusterId + ' details...</div>';
                 
                 // Find cluster results
                 const clusterResult = clusterResults.find(r => r.cluster == clusterId);
+                console.log('Found cluster result:', clusterResult);
+                
+                if (!clusterResult) {{
+                    // Try with type conversion
+                    const clusterResultNum = clusterResults.find(r => r.cluster == Number(clusterId));
+                    const clusterResultStr = clusterResults.find(r => r.cluster == String(clusterId));
+                    console.log('Trying number conversion:', clusterResultNum);
+                    console.log('Trying string conversion:', clusterResultStr);
+                    
+                    if (clusterResultNum) {{
+                        clusterResult = clusterResultNum;
+                    }} else if (clusterResultStr) {{
+                        clusterResult = clusterResultStr;
+                    }}
+                }}
+                
+                const finalClusterResult = clusterResult;
                 
                 // Build the details HTML
                 let html = '';
                 
                 // Header
-                const survivalType = clusterResult ? clusterResult.favors : 'unknown';
-                const isSignificant = clusterResult ? clusterResult.significant_mw : false;
+                const survivalType = finalClusterResult ? finalClusterResult.favors : 'unknown';
+                const isSignificant = finalClusterResult ? finalClusterResult.significant_mw : false;
                 const headerClass = survivalType === 'good_survival' ? '' : 'bad-survival';
                 
                 html += `<div class="cluster-header ${{headerClass}}">`;
@@ -1202,33 +1235,37 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 html += '</div>';
                 
                 // Survival curve
-                if (survivalData[clusterId] && survivalData[clusterId].curve_image) {{
-                    html += `<img src="${{survivalData[clusterId].curve_image}}" class="survival-curve" alt="Survival curve for cluster ${{clusterId}}">`;
+                const clusterKey = String(clusterId);  // Ensure string key for data lookup
+                console.log('Looking for survival data with key:', clusterKey);
+                console.log('Available survival keys:', Object.keys(survivalData));
+                
+                if (survivalData[clusterKey] && survivalData[clusterKey].curve_image) {{
+                    html += `<img src="${{survivalData[clusterKey].curve_image}}" class="survival-curve" alt="Survival curve for cluster ${{clusterId}}">`;
                 }}
                 
                 // Metrics
-                if (clusterResult) {{
+                if (finalClusterResult) {{
                     html += '<div class="metrics-grid">';
                     
                     const significantClass = isSignificant ? 'significant' : '';
                     
                     html += `<div class="metric-card ${{significantClass}}">`;
-                    html += `<div class="metric-value">${{clusterResult.mann_whitney_p.toExponential(2)}}</div>`;
+                    html += `<div class="metric-value">${{finalClusterResult.mann_whitney_p.toExponential(2)}}</div>`;
                     html += '<div class="metric-label">Mann-Whitney p</div>';
                     html += '</div>';
                     
                     html += `<div class="metric-card">`;
-                    html += `<div class="metric-value">${{clusterResult.effect_size_d.toFixed(3)}}</div>`;
+                    html += `<div class="metric-value">${{finalClusterResult.effect_size_d.toFixed(3)}}</div>`;
                     html += '<div class="metric-label">Effect Size</div>';
                     html += '</div>';
                     
                     html += `<div class="metric-card">`;
-                    html += `<div class="metric-value">${{clusterResult.good_survival_mean.toFixed(3)}}</div>`;
+                    html += `<div class="metric-value">${{finalClusterResult.good_survival_mean.toFixed(3)}}</div>`;
                     html += '<div class="metric-label">Good Survival</div>';
                     html += '</div>';
                     
                     html += `<div class="metric-card">`;
-                    html += `<div class="metric-value">${{clusterResult.bad_survival_mean.toFixed(3)}}</div>`;
+                    html += `<div class="metric-value">${{finalClusterResult.bad_survival_mean.toFixed(3)}}</div>`;
                     html += '<div class="metric-label">Bad Survival</div>';
                     html += '</div>';
                     
@@ -1236,11 +1273,14 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 }}
                 
                 // Sample tiles
-                if (clusterSamples[clusterId]) {{
+                console.log('Looking for cluster samples with key:', clusterKey);
+                console.log('Available sample keys:', Object.keys(clusterSamples));
+                
+                if (clusterSamples[clusterKey]) {{
                     html += '<h4>🔬 Representative Cell Samples</h4>';
                     html += '<div class="samples-container">';
                     
-                    clusterSamples[clusterId].forEach((imagePath, index) => {{
+                    clusterSamples[clusterKey].forEach((imagePath, index) => {{
                         html += `<div class="sample-tile">`;
                         html += `<img src="${{imagePath}}" alt="Sample ${{index + 1}}" loading="lazy">`;
                         html += '</div>';
@@ -1263,6 +1303,10 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                     plotDiv.on('plotly_click', function(data) {{
                         const point = data.points[0];
                         const clusterId = point.customdata[0];
+                        
+                        console.log('Clicked point:', point);
+                        console.log('Cluster ID:', clusterId, 'Type:', typeof clusterId);
+                        console.log('Available cluster results:', clusterResults.map(r => r.cluster));
                         
                         loadClusterDetails(clusterId);
                     }});
