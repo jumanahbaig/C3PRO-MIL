@@ -699,6 +699,8 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     max_points = 50000
     if len(features) > max_points:
         print(f"   📊 Sampling {max_points:,} points for visualization")
+        # Fix random seed for reproducible visualization
+        np.random.seed(42)
         indices = np.random.choice(len(features), max_points, replace=False)
         viz_features = features[indices]
         viz_labels = global_labels[indices]
