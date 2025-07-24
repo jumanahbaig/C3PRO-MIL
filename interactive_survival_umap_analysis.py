@@ -157,36 +157,54 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     if not features_path.exists():
         alt_paths = [
             base_dir / 'features.npz',
-            base_dir / 'global_features.npz'
+            base_dir / 'global_features.npz',
+            base_dir / 'combined_features.npz',
+            Path('combined_features.npz'),  # Root directory
+            Path('output') / 'features' / 'combined_features.npz',
+            Path('output') / 'combined_features.npz'
         ]
         for alt_path in alt_paths:
             if alt_path.exists():
                 features_path = alt_path
+                print(f"   📂 Found features at: {alt_path}")
                 break
     
     if not umap_path.exists():
         alt_paths = [
             base_dir / 'umap_coordinates.csv',
-            base_dir / 'umap_2d_coordinates.csv'
+            base_dir / 'umap_2d_coordinates.csv',
+            base_dir / 'umap_embedding.csv',
+            base_dir / 'visualizations' / 'umap_2d.csv'
         ]
         for alt_path in alt_paths:
             if alt_path.exists():
                 umap_path = alt_path
+                print(f"   📂 Found UMAP coordinates at: {alt_path}")
                 break
     
     features = None
     umap_coords = None
+    
+    # Debug: Show what files are available in the directory
+    print(f"   🔍 Searching for files in: {base_dir}")
+    if base_dir.exists():
+        available_files = [f.name for f in base_dir.iterdir() if f.is_file() and (f.suffix in ['.npz', '.csv'])]
+        print(f"      Available .npz/.csv files: {available_files}")
     
     if features_path.exists():
         print(f"   📂 Loading features from {features_path}")
         features_data = np.load(features_path)
         features = features_data['features']
         print(f"      ✅ Features shape: {features.shape}")
+    else:
+        print(f"   ⚠️  No features file found")
     
     if umap_path.exists():
         print(f"   📂 Loading UMAP coordinates from {umap_path}")
         umap_coords = pd.read_csv(umap_path)
         print(f"      ✅ UMAP coordinates shape: {umap_coords.shape}")
+    else:
+        print(f"   ⚠️  No UMAP coordinates file found")
     
     # Extract diagnostic information
     diagnostic_categories = extract_diagnostic_from_metadata(clustering_df)
@@ -1196,6 +1214,15 @@ def main():
             umap_coords = generate_umap_if_needed(features, clustering_df, args.output_dir)
         else:
             print("❌ No UMAP coordinates or features available")
+            print("\n🔧 To fix this issue:")
+            print("   1. Provide features file (combined_features.npz) in:")
+            print(f"      - {args.clustering_dir}/")
+            print("      - ./combined_features.npz")
+            print("      - ./output/combined_features.npz")
+            print("   2. OR provide pre-computed UMAP coordinates (umap_2d.csv) in:")
+            print(f"      - {args.clustering_dir}/")
+            print("   3. Features file should contain 'features' array with shape (n_cells, n_features)")
+            print("   4. UMAP file should contain 'umap_x' and 'umap_y' columns")
             return
     
     # Step 3: Calculate cluster proportions and merge with survival
