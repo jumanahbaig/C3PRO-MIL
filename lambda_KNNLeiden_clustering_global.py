@@ -386,8 +386,8 @@ def build_cpu_knn(features, k_neighbors):
     
     return distances, indices, "CPU"
 
-def create_global_scanpy_object(features, distances, indices, metadata):
-    """Create scanpy object for global clustering"""
+def create_global_scanpy_object(features, metadata, k_neighbors, use_gpu=True):
+    """Create scanpy object for global clustering using standard neighbors computation"""
     print(f"\n🧬 Creating Global Scanpy Object")
     print(f"   📊 Tiles: {len(features):,}")
     print(f"   📊 Features: {features.shape[1]}")
@@ -399,37 +399,47 @@ def create_global_scanpy_object(features, distances, indices, metadata):
     for col in metadata.columns:
         adata.obs[col] = metadata[col].values
     
-    # Create connectivity matrix
-    n_tiles = len(features)
-    k_neighbors = indices.shape[1]
-    
-    print(f"   🔗 Building connectivity matrix ({n_tiles} x {n_tiles})...")
-    
-    # Build sparse connectivity matrix
-    row_indices = np.repeat(np.arange(n_tiles), k_neighbors)
-    col_indices = indices.flatten()
-    
-    # Convert distances to similarities
-    weights = 1.0 / (1.0 + distances.flatten())
-    
-    # Create sparse matrix
-    connectivity = csr_matrix(
-        (weights, (row_indices, col_indices)),
-        shape=(n_tiles, n_tiles)
-    )
-    
-    # Make symmetric
-    connectivity = (connectivity + connectivity.T) / 2
-    
-    # Add to adata
-    adata.obsp['connectivities'] = connectivity
-    adata.obsp['distances'] = csr_matrix(
-        (distances.flatten(), (row_indices, col_indices)),
-        shape=(n_tiles, n_tiles)
-    )
-    
     print(f"   ✅ Global scanpy object created")
-    print(f"   📊 Connectivity matrix: {connectivity.shape} ({connectivity.nnz:,} non-zero entries)")
+    
+    # Compute neighbors using scanpy/rapids (proper way)
+    print(f"   🔗 Computing global neighbors graph (K={k_neighbors})...")
+    start_time = time.time()
+    
+    try:
+        if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
+            print(f"   🚀 Using GPU neighbors computation...")
+            import rapids_singlecell as rsc
+            rsc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                metric='euclidean'
+            )
+            method = "GPU"
+        else:
+            print(f"   💾 Using CPU neighbors computation...")
+            sc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                method='umap',
+                metric='euclidean',
+                copy=False
+            )
+            method = "CPU"
+        
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
+        
+    except Exception as e:
+        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
+        sc.pp.neighbors(
+            adata,
+            n_neighbors=k_neighbors,
+            method='umap',
+            metric='euclidean',
+            copy=False
+        )
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
     
     return adata
 
@@ -842,33 +852,38 @@ def main():
     # Step 1: Load Phase 1 results
     features, metadata, slide_cluster_mapping, phase1_metadata = load_phase1_results(args.phase1_dir)
     
-    # Step 2: Build global KNN graph
-    distances, indices, knn_info = build_global_knn_graph(features, args.k_neighbors, args.gpu_mode)
+    # Step 2: Create global scanpy object with neighbors computation
+    adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
     
-    # Step 3: Create global scanpy object
-    adata = create_global_scanpy_object(features, distances, indices, metadata)
+    # Create knn_info for compatibility
+    knn_info = {
+        'build_time': 0,  # Integrated in scanpy object creation
+        'method': 'GPU' if args.gpu_mode and GPU_LEIDEN_AVAILABLE else 'CPU',
+        'k_neighbors': args.k_neighbors,
+        'n_tiles': len(features)
+    }
     
-    # Step 4: Global Leiden clustering
+    # Step 3: Global Leiden clustering
     global_labels, clustering_metrics = perform_global_leiden_clustering(
         adata, 
         resolution=args.leiden_resolution,
         use_gpu=args.gpu_mode
     )
     
-    # Step 5: Create cluster mapping
+    # Step 4: Create cluster mapping
     mapping_df, metadata_with_global = create_cluster_mapping(metadata, global_labels, slide_cluster_mapping)
     
-    # Step 6: Create map structure (if requested)
+    # Step 5: Create map structure (if requested)
     if args.create_map_structure:
         map_structure = create_map_structure(features, knn_info, global_labels, metadata_with_global, output_dir)
     else:
         map_structure = None
     
-    # Step 7: Create visualizations
+    # Step 6: Create visualizations
     if not args.skip_visualizations:
         create_visualizations(features, global_labels, metadata_with_global, output_dir)
     
-    # Step 8: Save results
+    # Step 7: Save results
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, global_labels, knn_info, clustering_metrics,
