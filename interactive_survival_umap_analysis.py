@@ -765,11 +765,32 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         hovermode='closest'
     )
     
-    # Force standard scatter (not WebGL) for compatibility
+    # Convert to regular scatter for better compatibility
+    import plotly.graph_objects as go
+    
+    # Recreate traces as standard scatter (not scattergl)  
+    new_traces = []
     for trace in fig.data:
-        trace.type = 'scatter'
-        
-    print(f"   🎨 Figure created with {len(fig.data)} traces")
+        new_trace = go.Scatter(
+            x=trace.x,
+            y=trace.y,
+            mode='markers',
+            marker=dict(
+                color=trace.marker.color,
+                size=4,
+                opacity=0.8,
+                line=dict(width=0)
+            ),
+            name=trace.name,
+            customdata=trace.customdata,
+            hovertemplate=trace.hovertemplate
+        )
+        new_traces.append(new_trace)
+    
+    # Create new figure with standard scatter traces
+    fig = go.Figure(data=new_traces, layout=fig.layout)
+    
+    print(f"   🎨 Figure converted to standard scatter with {len(fig.data)} traces")
     
     # Save UMAP as JSON and HTML components
     import plotly
