@@ -901,41 +901,75 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     ax2.set_ylabel(f'{method} 2')
     ax2.legend()
     
-    # Plot 3: Cluster-Diagnostic Associations (Bar plot)
+    # Plot 3: Cluster-Diagnostic Heatmap (like cluster_diagnostic_analysis)
     ax3 = axes[1, 0]
     if test_results_df is not None and len(test_results_df) > 0:
-        # Get top significant clusters for visualization
-        significant_clusters = test_results_df[test_results_df['significant_fisher']].copy()
+        # Create heatmap data matrix: clusters x diagnostics with association strength
+        cluster_ids = sorted(test_results_df['global_cluster_id'].unique())
         
-        if len(significant_clusters) > 0:
-            # Sort by p-value and take top 15 for readability
-            top_clusters = significant_clusters.nsmallest(15, 'p_fisher')
+        # Create association strength matrix
+        heatmap_data = []
+        cluster_labels = []
+        
+        for cluster_id in cluster_ids:
+            cluster_row = test_results_df[test_results_df['global_cluster_id'] == cluster_id]
+            if len(cluster_row) > 0:
+                row = cluster_row.iloc[0]
+                
+                # Use log odds ratio as association strength, with sign for direction
+                if row['significant_fisher']:
+                    if row['enriched_in'] == 'cancer':
+                        cancer_strength = row['association_strength']
+                        no_cancer_strength = -row['association_strength']
+                    else:
+                        cancer_strength = -row['association_strength']
+                        no_cancer_strength = row['association_strength']
+                else:
+                    # Non-significant = neutral (0)
+                    cancer_strength = 0
+                    no_cancer_strength = 0
+                
+                heatmap_data.append([cancer_strength, no_cancer_strength])
+                cluster_labels.append(f"C{cluster_id}")
+        
+        if len(heatmap_data) > 0:
+            heatmap_matrix = np.array(heatmap_data)
             
-            # Create bar plot
-            colors = ['#d62728' if enrich == 'cancer' else '#1f77b4' for enrich in top_clusters['enriched_in']]
-            bars = ax3.bar(range(len(top_clusters)), -np.log10(top_clusters['p_fisher']), 
-                          color=colors, alpha=0.7, edgecolor='black', linewidth=0.5)
+            # Limit to top 20 most associated clusters for readability
+            max_abs_associations = np.max(np.abs(heatmap_matrix), axis=1)
+            top_indices = np.argsort(max_abs_associations)[-20:]
             
-            # Add significance line
-            ax3.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+            heatmap_matrix_top = heatmap_matrix[top_indices]
+            cluster_labels_top = [cluster_labels[i] for i in top_indices]
             
-            # Add cluster labels
-            ax3.set_xticks(range(len(top_clusters)))
-            ax3.set_xticklabels([f"C{c}" for c in top_clusters['global_cluster_id']], rotation=45)
-            ax3.set_xlabel('Global Cluster ID')
-            ax3.set_ylabel('-log10(p-value)')
-            ax3.set_title('Most Significant Cluster-Diagnostic Associations')
-            ax3.legend()
-            ax3.grid(True, alpha=0.3)
+            # Create heatmap
+            im = ax3.imshow(heatmap_matrix_top, cmap='RdBu_r', aspect='auto', 
+                           vmin=-2, vmax=2)  # Center around 0
             
-            # Add text annotations for very significant clusters
-            for i, (_, row) in enumerate(top_clusters.head(5).iterrows()):
-                if row['p_fisher'] < 0.001:
-                    enrichment_symbol = "🔴" if row['enriched_in'] == 'cancer' else "🔵"
-                    ax3.text(i, -np.log10(row['p_fisher']) + 0.1, enrichment_symbol, 
-                            ha='center', va='bottom', fontsize=8)
+            # Set ticks and labels
+            ax3.set_xticks([0, 1])
+            ax3.set_xticklabels(['Cancer', 'No Cancer'])
+            ax3.set_yticks(range(len(cluster_labels_top)))
+            ax3.set_yticklabels(cluster_labels_top)
+            
+            # Add colorbar
+            cbar = plt.colorbar(im, ax=ax3, shrink=0.8)
+            cbar.set_label('Association Strength\n(+ = enriched, - = depleted)')
+            
+            # Add text annotations for significant associations
+            for i in range(len(cluster_labels_top)):
+                for j in range(2):
+                    value = heatmap_matrix_top[i, j]
+                    if abs(value) > 0.5:  # Only annotate strong associations
+                        color = 'white' if abs(value) > 1.0 else 'black'
+                        ax3.text(j, i, f'{value:.1f}', ha='center', va='center', 
+                               color=color, fontsize=8, fontweight='bold')
+            
+            ax3.set_title('Cluster-Diagnostic Association Heatmap')
+            ax3.set_xlabel('Diagnostic Category')
+            ax3.set_ylabel('Global Clusters')
         else:
-            ax3.text(0.5, 0.5, 'No significant\ncluster-diagnostic\nassociations found', 
+            ax3.text(0.5, 0.5, 'No data available\nfor heatmap', 
                     ha='center', va='center', transform=ax3.transAxes, fontsize=12)
             ax3.set_title('Cluster-Diagnostic Associations')
     else:
