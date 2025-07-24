@@ -883,6 +883,26 @@ def main():
     print(f"📊 Granularity improvement: {len(np.unique(global_labels))}x vs K=40")
     print(f"⏱️  Total processing time: {total_time/60:.1f} minutes")
     print(f"📁 Results saved to: {args.output_dir}")
+    
+    # Display diagnostic statistics if available
+    if 'diagnostic' in metadata_with_global.columns:
+        print(f"\n📊 DIAGNOSTIC STATISTICS:")
+        diagnostic_counts = metadata_with_global['diagnostic'].value_counts()
+        for diagnostic, count in diagnostic_counts.items():
+            if 'diagnostic_category' in metadata_with_global.columns:
+                category = metadata_with_global[metadata_with_global['diagnostic'] == diagnostic]['diagnostic_category'].iloc[0]
+                slides = metadata_with_global[metadata_with_global['diagnostic'] == diagnostic]['slide_name'].nunique()
+                print(f"   {diagnostic} ({category}): {count:,} tiles from {slides} slides")
+            else:
+                print(f"   {diagnostic}: {count:,} tiles")
+        
+        # Global cluster distribution per diagnostic
+        print(f"\n📊 GLOBAL CLUSTERS PER DIAGNOSTIC:")
+        for diagnostic in diagnostic_counts.index:
+            diag_mask = metadata_with_global['diagnostic'] == diagnostic
+            diag_clusters = len(np.unique(metadata_with_global[diag_mask]['global_cluster_id']))
+            print(f"   {diagnostic}: {diag_clusters} unique global clusters")
+    
     print("="*70)
     print("\n🎯 HIERARCHICAL PIPELINE COMPLETED!")
     print("Ready for biological analysis and David Knapp integration.")
