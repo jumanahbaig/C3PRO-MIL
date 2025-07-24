@@ -830,13 +830,15 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         print(f"      Original y data type: {type(trace.y)}, length: {len(trace.y) if hasattr(trace.y, '__len__') else 'N/A'}")
         
         # Extract data properly - handle plotly's internal data format
-        x_data = list(trace.x) if hasattr(trace.x, '__iter__') else trace.x
-        y_data = list(trace.y) if hasattr(trace.y, '__iter__') else trace.y
+        x_data = [float(x) for x in trace.x] if hasattr(trace.x, '__iter__') else trace.x
+        y_data = [float(y) for y in trace.y] if hasattr(trace.y, '__iter__') else trace.y
         
         # Verify data
         if len(x_data) > 0 and len(y_data) > 0:
-            print(f"      X sample: {x_data[:3]}")
-            print(f"      Y sample: {y_data[:3]}")
+            print(f"      X sample (converted to float): {x_data[:3]}")
+            print(f"      Y sample (converted to float): {y_data[:3]}")
+            print(f"      X data types: {[type(x).__name__ for x in x_data[:3]]}")
+            print(f"      Y data types: {[type(y).__name__ for y in y_data[:3]]}")
         
         new_trace = go.Scatter(
             x=x_data,
