@@ -203,6 +203,20 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
         print(f"   📂 Loading UMAP coordinates from {umap_path}")
         umap_coords = pd.read_csv(umap_path)
         print(f"      ✅ UMAP coordinates shape: {umap_coords.shape}")
+        print(f"      🔍 UMAP columns: {list(umap_coords.columns)}")
+        
+        # Standardize column names
+        if umap_coords.shape[1] >= 2:
+            # If columns are numeric (0, 1) or other format, rename them
+            umap_coords.columns = ['umap_x', 'umap_y'] + list(umap_coords.columns[2:])
+            print(f"      ✅ Renamed columns to: {list(umap_coords.columns[:2])}")
+            
+            # Check sample values
+            print(f"      📊 Sample values:")
+            print(f"         X: {umap_coords['umap_x'].head(3).tolist()}")
+            print(f"         Y: {umap_coords['umap_y'].head(3).tolist()}")
+        else:
+            print(f"      ❌ Invalid UMAP file - need at least 2 columns")
     else:
         print(f"   ⚠️  No UMAP coordinates file found")
     
@@ -674,14 +688,33 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         # Get UMAP coordinates for this cluster's cells
         cluster_umap = umap_coords.iloc[sample_indices]
         
+        # DEBUG: Check coordinates quality for this cluster
+        if processed_clusters == 0:  # Only for first cluster to avoid spam
+            print(f"      🔍 First cluster ({cluster_id}) UMAP sample:")
+            print(f"         Sample indices: {sample_indices[:3].tolist()}...")
+            print(f"         Cluster UMAP shape: {cluster_umap.shape}")
+            if len(cluster_umap) > 0:
+                print(f"         Sample coordinates:")
+                for i in range(min(3, len(cluster_umap))):
+                    row = cluster_umap.iloc[i]
+                    print(f"           Point {i}: x={row['umap_x']}, y={row['umap_y']}")
+        
         # Get cluster info
         cluster_info = cluster_summary[cluster_summary['cluster'] == cluster_id].iloc[0]
         
         cluster_points = 0
         for idx, (_, umap_row) in enumerate(cluster_umap.iterrows()):
+            # Validate UMAP coordinates
+            x_coord = umap_row['umap_x']
+            y_coord = umap_row['umap_y']
+            
+            # Skip invalid coordinates
+            if pd.isna(x_coord) or pd.isna(y_coord) or not np.isfinite(x_coord) or not np.isfinite(y_coord):
+                continue
+                
             umap_data.append({
-                'x': umap_row['umap_x'],
-                'y': umap_row['umap_y'],
+                'x': float(x_coord),
+                'y': float(y_coord),
                 'cluster': cluster_id,
                 'n_cases': cluster_info['n_cases'],
                 'n_cells': cluster_info['n_cells'],
@@ -702,6 +735,27 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     print(f"   ✅ Processed {processed_clusters} clusters, total {total_points_added} UMAP points")
     
     umap_df = pd.DataFrame(umap_data)
+    
+    # CRITICAL DEBUG: Check for invalid coordinates
+    if len(umap_df) > 0:
+        print(f"   🔍 UMAP data validation:")
+        print(f"      Total points before validation: {len(umap_df)}")
+        
+        # Check for NaN/infinite values
+        x_invalid = umap_df['x'].isna().sum() + (~np.isfinite(umap_df['x'])).sum()
+        y_invalid = umap_df['y'].isna().sum() + (~np.isfinite(umap_df['y'])).sum()
+        print(f"      Invalid X coordinates: {x_invalid}")
+        print(f"      Invalid Y coordinates: {y_invalid}")
+        
+        # Show actual ranges
+        if len(umap_df) > 0 and x_invalid == 0 and y_invalid == 0:
+            print(f"      X range: {umap_df['x'].min():.4f} to {umap_df['x'].max():.4f}")
+            print(f"      Y range: {umap_df['y'].min():.4f} to {umap_df['y'].max():.4f}")
+        else:
+            print(f"      ❌ All coordinates are invalid!")
+            # Show sample of actual values
+            print(f"      Sample X values: {umap_df['x'].head().tolist()}")
+            print(f"      Sample Y values: {umap_df['y'].head().tolist()}")
     
     # DEBUG: Sample data if too many points (for testing)
     if len(umap_df) > 50000:
