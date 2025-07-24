@@ -701,6 +701,10 @@ def create_interactive_plotly_visualizations(umap_results, df, test_results, out
                     text += f"Significant: {'Yes' if row['significant_fisher'] else 'No'}"
                 hover_text.append(text)
             
+            # Scale marker sizes properly
+            sizes = category_data['total_cells'] / 1000
+            sizes = np.clip(sizes, 8, 30)  # Clip sizes between 8 and 30
+            
             fig.add_trace(go.Scatter(
                 x=category_data['umap_1'],
                 y=category_data['umap_2'],
@@ -708,9 +712,8 @@ def create_interactive_plotly_visualizations(umap_results, df, test_results, out
                 name=category.replace('_', ' ').title(),
                 marker=dict(
                     color=enrichment_colors.get(category, 'gray'),
-                    size=category_data['total_cells'] / 1000,  # Scale by cluster size
+                    size=sizes,
                     sizemin=8,
-                    sizemax=30,
                     line=dict(width=1, color='black'),
                     opacity=0.8
                 ),
