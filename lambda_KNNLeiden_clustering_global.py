@@ -236,7 +236,7 @@ def load_tiles_from_index(phase1_path, global_tiles_df, phase1_metadata):
         print(f"   📊 Feature dimensions: {combined_features.shape[1]}")
         print(f"   📊 Data size: {combined_features.nbytes / 1e9:.1f} GB")
         print(f"   📊 Unique slides: {combined_metadata['slide_name'].nunique()}")
-        print(f"   📊 Unique Phase 1 clusters: {combined_metadata['phase1_cluster_id'].nunique()}")
+        print(f"   📊 Unique Phase 1 clusters: {combined_metadata.groupby(['slide_name', 'phase1_cluster_id']).ngroups:,}")
         
         return combined_features, combined_metadata, slide_cluster_mapping, phase1_metadata
     else:
