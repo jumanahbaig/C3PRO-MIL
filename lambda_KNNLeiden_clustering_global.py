@@ -910,9 +910,24 @@ def create_visualizations(features, global_labels, metadata, output_dir):
         # Calculate cluster proportions per diagnosis (like cluster_diagnostic_analysis.py)
         # For each diagnostic: what proportion of that diagnostic's tiles are in each cluster
         
+        # Create analysis dataframe for this visualization scope
+        viz_analysis_df = pd.DataFrame({
+            'global_cluster_id': viz_labels,
+            'diagnostic_category': diagnostic_categories
+        })
+        viz_analysis_df = viz_analysis_df[viz_analysis_df['diagnostic_category'] != 'unknown'].copy()
+        
+        # Normalize diagnostic categories
+        viz_analysis_df['diagnostic_normalized'] = viz_analysis_df['diagnostic_category'].str.lower()
+        viz_analysis_df['diagnostic_normalized'] = viz_analysis_df['diagnostic_normalized'].replace({
+            'cancer': 'cancer',
+            'nocancer': 'no_cancer',
+            'no_cancer': 'no_cancer'
+        })
+        
         # Count total tiles per diagnostic
-        cancer_total = len(analysis_df[analysis_df['diagnostic_normalized'] == 'cancer'])
-        no_cancer_total = len(analysis_df[analysis_df['diagnostic_normalized'] == 'no_cancer'])
+        cancer_total = len(viz_analysis_df[viz_analysis_df['diagnostic_normalized'] == 'cancer'])
+        no_cancer_total = len(viz_analysis_df[viz_analysis_df['diagnostic_normalized'] == 'no_cancer'])
         
         heatmap_data = []
         cluster_labels = []
