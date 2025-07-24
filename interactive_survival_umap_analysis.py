@@ -681,8 +681,16 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         yaxis_title="UMAP 2"
     )
     
-    # Save UMAP as HTML
-    umap_html = fig.to_html(include_plotlyjs='cdn', div_id='umap-plot')
+    # Save UMAP as JSON and HTML components
+    import plotly
+    umap_json = plotly.io.to_json(fig)
+    
+    # Create the plot div and script separately for better control
+    umap_div_id = 'umap-plot'
+    umap_js = f"""
+    var plotData = {umap_json};
+    Plotly.newPlot('{umap_div_id}', plotData.data, plotData.layout, {{responsive: true}});
+    """
     
     # Prepare cluster samples information
     cluster_samples_info = {}
@@ -755,6 +763,12 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 padding: 15px;
                 box-shadow: 0 4px 15px rgba(0,0,0,0.1);
                 overflow: hidden;
+            }}
+            
+            #umap-container {{
+                width: 100%;
+                height: calc(100vh - 110px);
+                min-height: 500px;
             }}
             
             .right-panel {{
@@ -881,7 +895,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         <div class="container">
             <div class="left-panel">
                 <div id="umap-container">
-                    {umap_html.split('<div>')[1].split('</div>')[0] if '<div>' in umap_html else umap_html}
+                    <div id="{umap_div_id}" style="width:100%; height:100%;"></div>
                 </div>
             </div>
             
@@ -906,8 +920,27 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             const clusterSamples = {json.dumps(cluster_samples_info, indent=2)};
             const clusterResults = {results_df.to_json(orient='records') if len(results_df) > 0 else '[]'};
             
-            // Get the plotly div
-            const plotDiv = document.querySelector('#umap-plot');
+            // Initialize UMAP plot when Plotly is ready
+            function initializeUMAP() {{
+                if (typeof Plotly !== 'undefined') {{
+                    console.log('Plotly loaded, creating UMAP plot...');
+                    try {{
+                        {umap_js}
+                        console.log('UMAP plot created successfully');
+                        setupEventListeners();
+                    }} catch (error) {{
+                        console.error('Error creating UMAP plot:', error);
+                        document.getElementById('{umap_div_id}').innerHTML = '<p>Error loading UMAP plot. Check console for details.</p>';
+                    }}
+                }} else {{
+                    console.log('Waiting for Plotly to load...');
+                    setTimeout(initializeUMAP, 100);
+                }}
+            }}
+            
+            function setupEventListeners() {{
+                // Get the plotly div after it's created
+                const plotDiv = document.getElementById('{umap_div_id}');
             
             // Add click event listener
             if (plotDiv) {{
@@ -1000,13 +1033,19 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 detailsDiv.innerHTML = html;
             }}
             
+            }} // End of setupEventListeners function
+            
             // Load first significant cluster by default
-            setTimeout(() => {{
+            function loadFirstCluster() {{
                 const significantCluster = clusterResults.find(r => r.significant_mw);
                 if (significantCluster) {{
                     loadClusterDetails(significantCluster.cluster);
                 }}
-            }}, 1000);
+            }}
+            
+            // Initialize everything when page loads
+            initializeUMAP();
+            setTimeout(loadFirstCluster, 1500);
         </script>
     </body>
     </html>
