@@ -703,6 +703,12 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     
     umap_df = pd.DataFrame(umap_data)
     
+    # DEBUG: Sample data if too many points (for testing)
+    if len(umap_df) > 50000:
+        print(f"   ⚠️  Large dataset detected ({len(umap_df)} points). Sampling 50k for visualization...")
+        umap_df = umap_df.sample(n=50000, random_state=42).reset_index(drop=True)
+        print(f"   📊 Sampled down to {len(umap_df)} points")
+    
     print(f"   📊 UMAP DataFrame shape: {umap_df.shape}")
     print(f"   📊 UMAP DataFrame columns: {list(umap_df.columns)}")
     if len(umap_df) > 0:
@@ -736,9 +742,9 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     
     fig.update_traces(
         marker=dict(
-            size=2,  # Fixed size for all points - small but visible
+            size=4,  # Increase size for better visibility
             line=dict(width=0),  # Remove border for better performance
-            opacity=0.6
+            opacity=0.8
         ),
         hovertemplate="<b>Cluster %{customdata[0]}</b><br>" +
                      "Cases: %{customdata[1]}<br>" +
@@ -759,8 +765,11 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         hovermode='closest'
     )
     
-    # Set WebGL rendering for better performance with large datasets
-    fig.update_traces(marker_sizemode='diameter')
+    # Force standard scatter (not WebGL) for compatibility
+    for trace in fig.data:
+        trace.type = 'scatter'
+        
+    print(f"   🎨 Figure created with {len(fig.data)} traces")
     
     # Save UMAP as JSON and HTML components
     import plotly
@@ -1013,6 +1022,47 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                     try {{
                         {umap_js}
                         console.log('UMAP plot created successfully');
+                        
+                        // Debug: Check plot data and force appropriate zoom
+                        const plotDiv = document.getElementById('{umap_div_id}');
+                        if (plotDiv && plotDiv.data) {{
+                            console.log('Plot traces:', plotDiv.data.length);
+                            let allX = [], allY = [];
+                            for (let i = 0; i < plotDiv.data.length; i++) {{
+                                const trace = plotDiv.data[i];
+                                if (trace.x && trace.x.length > 0) {{
+                                    allX = allX.concat(Array.from(trace.x));
+                                    allY = allY.concat(Array.from(trace.y));
+                                    console.log(trace.name + ':', trace.x.length, 'points');
+                                }}
+                            }}
+                            
+                            const xRange = [Math.min(...allX), Math.max(...allX)];
+                            const yRange = [Math.min(...allY), Math.max(...allY)];
+                            console.log('X range:', xRange[0].toFixed(2), 'to', xRange[1].toFixed(2));
+                            console.log('Y range:', yRange[0].toFixed(2), 'to', yRange[1].toFixed(2));
+                            
+                            // Force autoscale to fit all data
+                            Plotly.relayout('{umap_div_id}', {{
+                                'xaxis.autorange': true,
+                                'yaxis.autorange': true
+                            }});
+                            
+                            // Check if points are actually rendered
+                            setTimeout(() => {{
+                                const umapDiv = document.getElementById('{umap_div_id}');
+                                const plotlyPlot = umapDiv && umapDiv._fullLayout;
+                                if (plotlyPlot) {{
+                                    console.log('Final layout xaxis range:', plotlyPlot.xaxis.range);
+                                    console.log('Final layout yaxis range:', plotlyPlot.yaxis.range);
+                                    
+                                    // Check for visible markers
+                                    const markers = umapDiv.querySelectorAll('.scatterlayer .scatter .point');
+                                    console.log('Visible marker elements:', markers.length);
+                                }}
+                            }}, 1000);
+                        }}
+                        
                         setupEventListeners();
                     }} catch (error) {{
                         console.error('Error creating UMAP plot:', error);
