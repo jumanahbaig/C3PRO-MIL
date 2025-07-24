@@ -613,9 +613,11 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     # Save feature index mapping
     feature_mapping = {
-        'tile_id_to_feature_index': metadata['global_tile_index'].to_dict(),
+        'tile_id_to_feature_index': {str(k): v for k, v in metadata['global_tile_index'].to_dict().items()},
         'slide_to_tiles': metadata.groupby('slide_name')['global_tile_index'].apply(list).to_dict(),
-        'phase1_cluster_to_tiles': metadata.groupby(['slide_name', 'phase1_cluster_id'])['global_tile_index'].apply(list).to_dict()
+        'phase1_cluster_to_tiles': {f"{slide}_cluster_{cluster_id}": tiles 
+                                   for (slide, cluster_id), tiles in 
+                                   metadata.groupby(['slide_name', 'phase1_cluster_id'])['global_tile_index'].apply(list).to_dict().items()}
     }
     
     mapping_file = Path(output_dir) / 'feature_index_mapping.json'
