@@ -901,113 +901,82 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     ax2.set_ylabel(f'{method} 2')
     ax2.legend()
     
-    # Plot 3: Cluster-Diagnostic Heatmap (like cluster_diagnostic_analysis)
+    # Plot 3: Volcano Plot (Statistical Significance vs Effect Size)
     ax3 = axes[1, 0]
     if test_results_df is not None and len(test_results_df) > 0:
-        # Create heatmap data matrix: clusters x diagnostics with association strength
-        cluster_ids = sorted(test_results_df['global_cluster_id'].unique())
+        # Prepare volcano plot data
+        valid_data = test_results_df[
+            (test_results_df['odds_ratio'].notna()) & 
+            (test_results_df['odds_ratio'] > 0) & 
+            (test_results_df['odds_ratio'] != np.inf)
+        ].copy()
         
-        # Calculate cluster proportions per diagnosis (like cluster_diagnostic_analysis.py)
-        # For each diagnostic: what proportion of that diagnostic's tiles are in each cluster
-        
-        # Create analysis dataframe for this visualization scope
-        viz_analysis_df = pd.DataFrame({
-            'global_cluster_id': viz_labels,
-            'diagnostic_category': diagnostic_categories
-        })
-        viz_analysis_df = viz_analysis_df[viz_analysis_df['diagnostic_category'] != 'unknown'].copy()
-        
-        # Normalize diagnostic categories
-        viz_analysis_df['diagnostic_normalized'] = viz_analysis_df['diagnostic_category'].str.lower()
-        viz_analysis_df['diagnostic_normalized'] = viz_analysis_df['diagnostic_normalized'].replace({
-            'cancer': 'cancer',
-            'nocancer': 'no_cancer',
-            'no_cancer': 'no_cancer'
-        })
-        
-        # Count total tiles per diagnostic
-        cancer_total = len(viz_analysis_df[viz_analysis_df['diagnostic_normalized'] == 'cancer'])
-        no_cancer_total = len(viz_analysis_df[viz_analysis_df['diagnostic_normalized'] == 'no_cancer'])
-        
-        heatmap_data = []
-        cluster_labels = []
-        
-        for cluster_id in cluster_ids:
-            cluster_row = test_results_df[test_results_df['global_cluster_id'] == cluster_id]
-            if len(cluster_row) > 0:
-                row = cluster_row.iloc[0]
-                
-                # Calculate what proportion of each diagnostic is in this cluster
-                cancer_in_cluster = row['cluster_cancer']
-                no_cancer_in_cluster = row['cluster_no_cancer']
-                
-                cancer_proportion = cancer_in_cluster / cancer_total if cancer_total > 0 else 0
-                no_cancer_proportion = no_cancer_in_cluster / no_cancer_total if no_cancer_total > 0 else 0
-                
-                heatmap_data.append([cancer_proportion, no_cancer_proportion])
-                cluster_labels.append(f"C{cluster_id}")
-        
-        if len(heatmap_data) > 0:
-            heatmap_matrix = np.array(heatmap_data)
+        if len(valid_data) > 0:
+            # Calculate coordinates
+            x_values = np.log2(valid_data['odds_ratio'])
+            y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))  # Avoid log(0)
             
-            # Sort by significance first, then by proportion variance (most polarized clusters)
-            # Calculate variance of proportions for each cluster (high variance = more polarized)
-            proportion_variances = np.var(heatmap_matrix, axis=1)
-            
-            # Get significance info for sorting
-            significance_scores = []
-            for cluster_id in cluster_ids:
-                cluster_row = test_results_df[test_results_df['global_cluster_id'] == cluster_id]
-                if len(cluster_row) > 0:
-                    row = cluster_row.iloc[0]
-                    # Higher score for more significant + more polarized
-                    sig_score = (1 if row['significant_fisher'] else 0) * 1000 + proportion_variances[len(significance_scores)]
-                    significance_scores.append(sig_score)
+            # Color points by significance and enrichment
+            colors = []
+            for _, row in valid_data.iterrows():
+                if row['significant_fisher']:
+                    if row['enriched_in'] == 'cancer':
+                        colors.append('#d62728')  # Rouge pour cancer enriched significatif
+                    else:
+                        colors.append('#1f77b4')  # Bleu pour no cancer enriched significatif
                 else:
-                    significance_scores.append(0)
+                    colors.append('#808080')  # Gris pour non significatif
             
-            # Take top 20 most significant and polarized clusters
-            top_indices = np.argsort(significance_scores)[-20:]
+            # Create scatter plot
+            scatter = ax3.scatter(x_values, y_values, c=colors, s=50, alpha=0.7, 
+                                edgecolors='black', linewidth=0.5)
             
-            heatmap_matrix_top = heatmap_matrix[top_indices]
-            cluster_labels_top = [cluster_labels[i] for i in top_indices]
+            # Add significance threshold line
+            ax3.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, 
+                       linewidth=2, label='p = 0.05')
             
-            # Create heatmap with proportion colorscale
-            im = ax3.imshow(heatmap_matrix_top, cmap='YlOrRd', aspect='auto', 
-                           vmin=0, vmax=1)  # Proportions from 0 to 1
+            # Add effect size threshold lines (optional)
+            ax3.axvline(x=1, color='gray', linestyle=':', alpha=0.5, label='2-fold change')
+            ax3.axvline(x=-1, color='gray', linestyle=':', alpha=0.5)
+            ax3.axvline(x=0, color='black', linestyle='-', alpha=0.3)
             
-            # Set ticks and labels
-            ax3.set_xticks([0, 1])
-            ax3.set_xticklabels(['Cancer', 'No Cancer'])
-            ax3.set_yticks(range(len(cluster_labels_top)))
-            ax3.set_yticklabels(cluster_labels_top)
+            # Annotate most significant clusters
+            top_significant = valid_data.nsmallest(8, 'p_fisher')  # Top 8 most significant
+            for _, row in top_significant.iterrows():
+                cluster_id = row['global_cluster_id']
+                x = np.log2(row['odds_ratio'])
+                y = -np.log10(row['p_fisher'])
+                
+                # Add cluster label with background for readability
+                ax3.annotate(f'C{cluster_id}', (x, y), xytext=(5, 5), 
+                           textcoords='offset points', fontsize=8, fontweight='bold',
+                           bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8),
+                           arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
             
-            # Add colorbar
-            cbar = plt.colorbar(im, ax=ax3, shrink=0.8)
-            cbar.set_label('Proportion of Diagnostic\nin Cluster')
+            # Labels and title
+            ax3.set_xlabel('log2(Odds Ratio)\n← No Cancer enriched | Cancer enriched →')
+            ax3.set_ylabel('-log10(p-value)')
+            ax3.set_title('Volcano Plot: Cluster-Diagnostic Associations')
+            ax3.grid(True, alpha=0.3)
+            ax3.legend(loc='upper right', fontsize=8)
             
-            # Add text annotations for all proportions
-            for i in range(len(cluster_labels_top)):
-                for j in range(2):
-                    value = heatmap_matrix_top[i, j]
-                    # Show percentage (only if > 1% to avoid clutter)
-                    if value > 0.01:
-                        percentage = value * 100
-                        color = 'white' if value > 0.05 else 'black'
-                        ax3.text(j, i, f'{percentage:.1f}%', ha='center', va='center', 
-                               color=color, fontsize=7, fontweight='bold')
+            # Add summary text
+            n_cancer_sig = len(valid_data[(valid_data['significant_fisher']) & (valid_data['enriched_in'] == 'cancer')])
+            n_no_cancer_sig = len(valid_data[(valid_data['significant_fisher']) & (valid_data['enriched_in'] == 'no_cancer')])
             
-            ax3.set_title('Cluster Proportions per Diagnosis')
-            ax3.set_xlabel('Diagnostic Category')
-            ax3.set_ylabel('Global Clusters')
+            summary_text = f'Significant clusters:\n🔴 Cancer: {n_cancer_sig}\n🔵 No Cancer: {n_no_cancer_sig}'
+            ax3.text(0.02, 0.98, summary_text, transform=ax3.transAxes, 
+                    verticalalignment='top', fontsize=9,
+                    bbox=dict(boxstyle='round,pad=0.5', facecolor='lightgray', alpha=0.8))
+            
         else:
-            ax3.text(0.5, 0.5, 'No data available\nfor heatmap', 
+            ax3.text(0.5, 0.5, 'No valid odds ratios\nfor volcano plot\n(insufficient data variation)', 
                     ha='center', va='center', transform=ax3.transAxes, fontsize=12)
-            ax3.set_title('Cluster-Diagnostic Associations')
+            ax3.set_title('Volcano Plot: Cluster-Diagnostic Associations')
     else:
         ax3.text(0.5, 0.5, 'Statistical analysis\nnot available\n(insufficient data)', 
                 ha='center', va='center', transform=ax3.transAxes, fontsize=12)
-        ax3.set_title('Cluster-Diagnostic Associations')
+        ax3.set_title('Volcano Plot: Cluster-Diagnostic Associations')
     
     # Plot 4: UMAP with Association Strength Heatmap
     ax4 = axes[1, 1]
