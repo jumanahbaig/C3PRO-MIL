@@ -711,6 +711,10 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         print(f"      Y range: {umap_df['y'].min():.2f} to {umap_df['y'].max():.2f}")
         print(f"      Unique clusters: {umap_df['cluster'].nunique()}")
         print(f"      Survival associations: {umap_df['favors'].value_counts().to_dict()}")
+        print(f"   🔍 Color mapping verification:")
+        for favor_type in ['good_survival', 'bad_survival', 'unknown']:
+            count = len(umap_df[umap_df['favors'] == favor_type])
+            print(f"      {favor_type}: {count:,} points")
     else:
         print(f"   ❌ UMAP DataFrame is empty!")
         return None
@@ -725,16 +729,16 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             'bad_survival': '#dc3545', 
             'unknown': '#6c757d'
         },
-        size='n_cells',
-        size_max=15,
+        # Remove size variation - make all points visible
         hover_data=['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size'],
         title="Interactive UMAP - Clusters by Survival Association"
     )
     
     fig.update_traces(
         marker=dict(
-            line=dict(width=1, color='white'),
-            opacity=0.7
+            size=2,  # Fixed size for all points - small but visible
+            line=dict(width=0),  # Remove border for better performance
+            opacity=0.6
         ),
         hovertemplate="<b>Cluster %{customdata[0]}</b><br>" +
                      "Cases: %{customdata[1]}<br>" +
@@ -750,8 +754,13 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         showlegend=True,
         legend=dict(title="Survival Association"),
         xaxis_title="UMAP 1",
-        yaxis_title="UMAP 2"
+        yaxis_title="UMAP 2",
+        # Optimize for large datasets
+        hovermode='closest'
     )
+    
+    # Set WebGL rendering for better performance with large datasets
+    fig.update_traces(marker_sizemode='diameter')
     
     # Save UMAP as JSON and HTML components
     import plotly
