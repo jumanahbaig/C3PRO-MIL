@@ -768,9 +768,9 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
         center = np.mean(cluster_features, axis=0)
         
         cluster_centers.append({
-            'global_cluster_id': cluster_id,
-            'cluster_size': np.sum(cluster_mask),
-            'centroid': center.tolist()
+            'global_cluster_id': int(cluster_id),  # Convert to Python int
+            'cluster_size': int(np.sum(cluster_mask)),  # Convert to Python int
+            'centroid': [float(x) for x in center]  # Convert each value to Python float
         })
     
     centers_df = pd.DataFrame([{
@@ -779,8 +779,8 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     } for c in cluster_centers])
     centers_df.to_csv(output_path / 'global_cluster_centers.csv', index=False)
     
-    # Save detailed centroids
-    centroids_data = {int(c['global_cluster_id']): c['centroid'] for c in cluster_centers}
+    # Save detailed centroids (all values are now Python native types)
+    centroids_data = {c['global_cluster_id']: c['centroid'] for c in cluster_centers}
     with open(output_path / 'cluster_centroids_detailed.json', 'w') as f:
         json.dump(centroids_data, f)
     
