@@ -696,12 +696,24 @@ def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, outpu
                     print(f"         ⚠️  Failed to load {cluster_npz}: {e}")
                     continue
             
-        cluster_samples_info[str(global_cluster_id)] = collected_samples
-        print(f"         ✅ Collected {len(collected_samples)} samples for global cluster {global_cluster_id}")
+        # CORRECTED: Ensure consistent key format
+        cluster_key = str(global_cluster_id)
+        cluster_samples_info[cluster_key] = collected_samples
+        print(f"         ✅ Collected {len(collected_samples)} samples for global cluster {global_cluster_id} (key: '{cluster_key}')")
     
     print(f"   ✅ Sample extraction completed!")
     total_samples = sum(len(samples) for samples in cluster_samples_info.values())
     print(f"   📊 Total samples extracted: {total_samples} across {len(cluster_samples_info)} clusters")
+    
+    # DEBUGGING: Print detailed cluster info
+    print(f"   🔍 DEBUG: Cluster samples summary:")
+    for cluster_key, samples in cluster_samples_info.items():
+        print(f"      Key: '{cluster_key}' -> {len(samples)} samples")
+        if len(samples) > 0:
+            print(f"         First sample: {samples[0]}")
+            # Check if files actually exist
+            sample_path = Path(output_dir) / samples[0]
+            print(f"         File exists: {sample_path.exists()}")
     
     return cluster_samples_info
 
@@ -1363,23 +1375,52 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                     html += '</div>';
                 }}
                 
-                // Sample tiles
+                // Sample tiles - CORRECTED: Better key matching
                 console.log('Looking for cluster samples with key:', clusterKey);
                 console.log('Available sample keys:', Object.keys(clusterSamples));
                 
+                // Try multiple key formats to find matches
+                let foundSamples = null;
+                let actualKey = null;
+                
+                // Try exact string match first
                 if (clusterSamples[clusterKey]) {{
+                    foundSamples = clusterSamples[clusterKey];
+                    actualKey = clusterKey;
+                }}
+                // Try as number converted to string
+                else if (clusterSamples[String(Number(clusterKey))]) {{
+                    foundSamples = clusterSamples[String(Number(clusterKey))];
+                    actualKey = String(Number(clusterKey));
+                }}
+                // Try with zero padding
+                else if (clusterSamples[clusterKey.padStart(2, '0')]) {{
+                    foundSamples = clusterSamples[clusterKey.padStart(2, '0')];
+                    actualKey = clusterKey.padStart(2, '0');
+                }}
+                // Try without zero padding
+                else if (clusterSamples[String(parseInt(clusterKey))]) {{
+                    foundSamples = clusterSamples[String(parseInt(clusterKey))];
+                    actualKey = String(parseInt(clusterKey));
+                }}
+                
+                console.log('Found samples with key:', actualKey, 'Samples count:', foundSamples ? foundSamples.length : 0);
+                
+                if (foundSamples && foundSamples.length > 0) {{
                     html += '<h4>🔬 Representative Cell Samples</h4>';
                     html += '<div class="samples-container">';
                     
-                    clusterSamples[clusterKey].forEach((imagePath, index) => {{
+                    foundSamples.forEach((imagePath, index) => {{
                         html += `<div class="sample-tile">`;
-                        html += `<img src="${{imagePath}}" alt="Sample ${{index + 1}}" loading="lazy">`;
+                        html += `<img src="${{imagePath}}" alt="Sample ${{index + 1}}" loading="lazy" onerror="console.error('Failed to load:', '${{imagePath}}')">`;
                         html += '</div>';
                     }});
                     
                     html += '</div>';
+                    html += `<p style="text-align: center; color: #666; margin-top: 5px; font-size: 12px;">Showing ${{foundSamples.length}} samples for cluster ${{clusterId}}</p>`;
                 }} else {{
                     html += '<p style="text-align: center; color: #666; margin-top: 15px;">No sample images available for this cluster</p>';
+                    html += `<p style="text-align: center; color: #999; font-size: 11px;">Searched keys: ${{clusterKey}}, ${{String(Number(clusterKey))}}, ${{clusterKey.padStart(2, '0')}}</p>`;
                 }}
                 
                 detailsDiv.innerHTML = html;
