@@ -1015,25 +1015,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 }}
             }}
             
-            function setupEventListeners() {{
-                // Get the plotly div after it's created
-                const plotDiv = document.getElementById('{umap_div_id}');
-            
-            // Add click event listener
-            if (plotDiv) {{
-                plotDiv.on('plotly_click', function(data) {{
-                    const point = data.points[0];
-                    const clusterId = point.customdata[0];
-                    
-                    loadClusterDetails(clusterId);
-                }});
-                
-                plotDiv.on('plotly_hover', function(data) {{
-                    const point = data.points[0];
-                    // Optional: could add hover effects here
-                }});
-            }}
-            
+            // Global function to load cluster details (must be outside setupEventListeners for scope)
             function loadClusterDetails(clusterId) {{
                 const detailsDiv = document.getElementById('cluster-details');
                 detailsDiv.innerHTML = '<div class="loading">🔄 Loading cluster ' + clusterId + ' details...</div>';
@@ -1110,6 +1092,24 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 detailsDiv.innerHTML = html;
             }}
             
+            function setupEventListeners() {{
+                // Get the plotly div after it's created
+                const plotDiv = document.getElementById('{umap_div_id}');
+            
+                // Add click event listener
+                if (plotDiv) {{
+                    plotDiv.on('plotly_click', function(data) {{
+                        const point = data.points[0];
+                        const clusterId = point.customdata[0];
+                        
+                        loadClusterDetails(clusterId);
+                    }});
+                    
+                    plotDiv.on('plotly_hover', function(data) {{
+                        const point = data.points[0];
+                        // Optional: could add hover effects here
+                    }});
+                }}
             }} // End of setupEventListeners function
             
             // Load first significant cluster by default
