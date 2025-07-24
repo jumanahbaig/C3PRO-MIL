@@ -780,7 +780,7 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     centers_df.to_csv(output_path / 'global_cluster_centers.csv', index=False)
     
     # Save detailed centroids
-    centroids_data = {c['global_cluster_id']: c['centroid'] for c in cluster_centers}
+    centroids_data = {int(c['global_cluster_id']): c['centroid'] for c in cluster_centers}
     with open(output_path / 'cluster_centroids_detailed.json', 'w') as f:
         json.dump(centroids_data, f)
     
