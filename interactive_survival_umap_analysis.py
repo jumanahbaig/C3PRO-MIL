@@ -149,7 +149,7 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     else:
         base_dir = Path(clustering_file).parent
     
-    # Load UMAP features if available
+    # Load UMAP features if available (CORRECTED for global clustering output)
     features_path = base_dir / 'final_features.npz'
     umap_path = base_dir / 'umap_2d.csv'
     
@@ -171,10 +171,12 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     
     if not umap_path.exists():
         alt_paths = [
+            base_dir / 'tsne_2d.csv',        # NEW: Global clustering also produces t-SNE
             base_dir / 'umap_coordinates.csv',
             base_dir / 'umap_2d_coordinates.csv',
             base_dir / 'umap_embedding.csv',
-            base_dir / 'visualizations' / 'umap_2d.csv'
+            base_dir / 'visualizations' / 'umap_2d.csv',
+            base_dir / 'visualizations' / 'tsne_2d.csv'
         ]
         for alt_path in alt_paths:
             if alt_path.exists():
@@ -263,6 +265,19 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
         print("   ❌ No cancer cases found! Check diagnostic extraction.")
         return None, None, None, None, None
     
+    # CORRECTED: Check if we have the correct cluster column
+    print("\n🔍 Checking cluster column...")
+    cluster_column = None
+    if 'global_cluster_id' in cancer_df.columns:
+        cluster_column = 'global_cluster_id'
+        print(f"   ✅ Found cluster column: 'global_cluster_id'")
+    elif 'cluster' in cancer_df.columns:
+        cluster_column = 'cluster'
+        print(f"   ✅ Found cluster column: 'cluster'")
+    else:
+        print(f"   ❌ No cluster column found! Available columns: {list(cancer_df.columns)}")
+        return None, None, None, None, None
+    
     # Extract case ID from slide names for matching
     print("\n🔗 Extracting case IDs...")
     cancer_df['case_id'] = cancer_df['slide_name'].str.extract(r'(\d+HI\d+)', expand=False)
@@ -332,14 +347,15 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     
     print(f"   ✅ Final matched dataset: {len(clustering_matched):,} cells from {len(matched_cases)} cases")
     
-    return clustering_matched, survival_matched, features, umap_coords, matched_cases
+    return clustering_matched, survival_matched, features, umap_coords, matched_cases, cluster_column
 
-def calculate_cluster_proportions_and_survival(clustering_df, survival_df):
+def calculate_cluster_proportions_and_survival(clustering_df, survival_df, cluster_column):
     """Calculate cluster proportions per case and merge with survival data"""
     print("\n📊 Calculating cluster proportions per case...")
+    print(f"   🔍 Using cluster column: '{cluster_column}'")
     
     # Group by case and cluster
-    cluster_counts = clustering_df.groupby(['case_id', 'global_cluster_id']).size().reset_index(name='cell_count')
+    cluster_counts = clustering_df.groupby(['case_id', cluster_column]).size().reset_index(name='cell_count')
     
     # Calculate total cells per case
     total_cells = clustering_df.groupby('case_id').size().reset_index(name='total_cells')
@@ -349,7 +365,7 @@ def calculate_cluster_proportions_and_survival(clustering_df, survival_df):
     cluster_proportions['proportion'] = cluster_proportions['cell_count'] / cluster_proportions['total_cells']
     
     # Pivot to get clusters as columns
-    proportions_wide = cluster_proportions.pivot(index='case_id', columns='global_cluster_id', values='proportion').fillna(0)
+    proportions_wide = cluster_proportions.pivot(index='case_id', columns=cluster_column, values='proportion').fillna(0)
     
     # Merge with survival data
     analysis_df = proportions_wide.merge(
@@ -594,9 +610,10 @@ def create_survival_curves_for_clusters(analysis_df, results_df, output_dir):
     print(f"   ✅ Survival curves saved to {survival_curves_dir}")
     return survival_data
 
-def create_interactive_html_interface(clustering_df, umap_coords, results_df, analysis_df, survival_data, output_dir, cluster_samples_dir=None):
+def create_interactive_html_interface(clustering_df, umap_coords, results_df, analysis_df, survival_data, output_dir, cluster_column, cluster_samples_dir=None):
     """Create the main interactive HTML interface"""
     print("\n🌐 Creating interactive HTML interface...")
+    print(f"   🔍 Using cluster column: '{cluster_column}'")
     
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
@@ -631,8 +648,8 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     # Prepare UMAP data with cluster information
     umap_data = []
     
-    # Group clustering data by global_cluster_id to get representative points
-    cluster_summary = clustering_df.groupby('global_cluster_id').agg({
+    # Group clustering data by cluster_column to get representative points
+    cluster_summary = clustering_df.groupby(cluster_column).agg({
         'case_id': 'nunique',  # Number of cases
         'slide_name': 'count'  # Number of cells
     }).reset_index()
@@ -660,7 +677,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     total_points_added = 0
     
     for cluster_id in cluster_summary['cluster']:
-        cluster_cells = clustering_df[clustering_df['global_cluster_id'] == cluster_id]
+        cluster_cells = clustering_df[clustering_df[cluster_column] == cluster_id]
         
         if len(cluster_cells) == 0:
             print(f"      ⚠️ No cells found for cluster {cluster_id}")
@@ -1342,9 +1359,10 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     
     return output_path / 'interactive_survival_umap.html'
 
-def save_results(clustering_df, analysis_df, results_df, survival_data, output_dir):
+def save_results(clustering_df, analysis_df, results_df, survival_data, output_dir, cluster_column):
     """Save all analysis results"""
     print("\n💾 Saving results...")
+    print(f"   🔍 Using cluster column: '{cluster_column}'")
     
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
@@ -1362,6 +1380,7 @@ def save_results(clustering_df, analysis_df, results_df, survival_data, output_d
     # Create summary report
     summary = {
         'analysis_date': pd.Timestamp.now().isoformat(),
+        'cluster_column_used': cluster_column,
         'total_cancer_cells': len(clustering_df),
         'total_cases': len(analysis_df),
         'good_survival_cases': int(sum(analysis_df['survival_group'] == 'good_survival')),
@@ -1385,32 +1404,28 @@ def find_clustering_results(clustering_dir=None):
     if clustering_dir:
         # Look in specified directory
         clustering_path = Path(clustering_dir)
-        possible_files = [
-            'final_clusters.csv',
-            'clustering_results.csv',
-            'global_clustering_results.csv'
-        ]
-        
-        for filename in possible_files:
-            file_path = clustering_path / filename
-            if file_path.exists():
-                return str(file_path)
+        # CORRECTED: Use the actual filename from global clustering
+        file_path = clustering_path / 'final_clusters.csv'
+        if file_path.exists():
+            return str(file_path)
         
         # If no direct file found, check subdirectories
         for subdir in clustering_path.iterdir():
             if subdir.is_dir():
-                for filename in possible_files:
-                    file_path = subdir / filename
-                    if file_path.exists():
-                        return str(file_path)
+                file_path = subdir / 'final_clusters.csv'
+                if file_path.exists():
+                    return str(file_path)
         
         return None
     
-    # Auto-detect (original behavior)
+    # Auto-detect (search for real global clustering output files)
     possible_paths = [
+        'output/phase2_results/final_clusters.csv',           # NEW: Standard hierarchical output
+        'global_clustering_results/final_clusters.csv',      # NEW: Direct global clustering
         'output/global_clustering_results/final_clusters.csv',
+        'phase2_results/final_clusters.csv',                 # NEW: Phase 2 output
         'output/global_clustering_GPU_fixed/final_clusters.csv', 
-        'output/global_clustering_results/clustering_results.csv',
+        'output/global_clustering_results/clustering_results.csv',  # Fallback
         'clustering_results.csv',
         'final_clusters.csv'
     ]
@@ -1523,7 +1538,7 @@ def main():
     print("="*80)
     
     # Step 1: Load and prepare data
-    clustering_df, survival_df, features, umap_coords, matched_cases = load_and_prepare_data(
+    clustering_df, survival_df, features, umap_coords, matched_cases, cluster_column = load_and_prepare_data(
         clustering_file, survival_file, args.survival_threshold, args.clustering_dir)
     
     if clustering_df is None:
@@ -1548,7 +1563,7 @@ def main():
             return
     
     # Step 3: Calculate cluster proportions and merge with survival
-    proportions_df, analysis_df = calculate_cluster_proportions_and_survival(clustering_df, survival_df)
+    proportions_df, analysis_df = calculate_cluster_proportions_and_survival(clustering_df, survival_df, cluster_column)
     
     # Step 4: Perform survival analysis
     results_df = perform_cluster_survival_analysis(analysis_df)
@@ -1559,11 +1574,11 @@ def main():
     # Step 6: Create interactive HTML interface
     html_file = create_interactive_html_interface(
         clustering_df, umap_coords, results_df, analysis_df, survival_data, 
-        args.output_dir, cluster_samples_dir
+        args.output_dir, cluster_column, cluster_samples_dir
     )
     
     # Step 7: Save results
-    save_results(clustering_df, analysis_df, results_df, survival_data, args.output_dir)
+    save_results(clustering_df, analysis_df, results_df, survival_data, args.output_dir, cluster_column)
     
     print("\n" + "="*80)
     print("✅ INTERACTIVE SURVIVAL UMAP ANALYSIS COMPLETED!")
