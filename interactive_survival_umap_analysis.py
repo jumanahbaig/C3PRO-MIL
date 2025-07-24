@@ -610,7 +610,102 @@ def create_survival_curves_for_clusters(analysis_df, results_df, output_dir):
     print(f"   ✅ Survival curves saved to {survival_curves_dir}")
     return survival_data
 
-def create_interactive_html_interface(clustering_df, umap_coords, results_df, analysis_df, survival_data, output_dir, cluster_column, cluster_samples_dir=None):
+def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, output_dir, max_samples_per_cluster=50):
+    """Extract tile samples from Phase 1 results using global cluster mapping"""
+    if not phase1_dir:
+        print("   ⚠️  No Phase 1 directory provided - skipping tile samples")
+        return {}
+    
+    phase1_path = Path(phase1_dir)
+    if not phase1_path.exists():
+        print(f"   ⚠️  Phase 1 directory not found: {phase1_path}")
+        return {}
+    
+    print(f"\n🎯 Extracting tile samples from Phase 1 results...")
+    print(f"   📂 Phase 1 directory: {phase1_path}")
+    print(f"   🔍 Using cluster column: '{cluster_column}'")
+    
+    # Create output directory for samples
+    samples_output = Path(output_dir) / 'cluster_samples'
+    samples_output.mkdir(parents=True, exist_ok=True)
+    
+    # Group by global cluster and collect samples
+    cluster_samples_info = {}
+    global_clusters = clustering_df[cluster_column].unique()
+    
+    print(f"   📊 Processing {len(global_clusters)} global clusters...")
+    
+    for global_cluster_id in sorted(global_clusters):
+        print(f"      🔍 Processing global cluster {global_cluster_id}...")
+        
+        # Get all cells in this global cluster
+        cluster_cells = clustering_df[clustering_df[cluster_column] == global_cluster_id]
+        
+        # Group by slide and phase1 cluster to find source locations
+        slide_groups = cluster_cells.groupby(['slide_name', 'phase1_cluster_id'])
+        
+        collected_samples = []
+        total_collected = 0
+        
+        for (slide_name, phase1_cluster_id), group in slide_groups:
+            if total_collected >= max_samples_per_cluster:
+                break
+                
+            # Path to Phase 1 cluster data
+            cluster_dir = phase1_path / slide_name / f"cluster_{phase1_cluster_id:03d}"
+            cluster_npz = cluster_dir / 'cluster_data.npz'
+            
+            if cluster_npz.exists():
+                try:
+                    # Load cluster data
+                    cluster_data = np.load(cluster_npz, allow_pickle=True)
+                    cluster_info_raw = cluster_data['sample_info']
+                    
+                    # Convert to DataFrame
+                    if isinstance(cluster_info_raw, np.ndarray):
+                        cluster_info = pd.DataFrame(cluster_info_raw.tolist() if cluster_info_raw.ndim > 0 else cluster_info_raw.item())
+                    else:
+                        cluster_info = pd.DataFrame(cluster_info_raw)
+                    
+                    # Sample tiles (limit per phase1 cluster to get diversity)
+                    n_samples = min(10, len(cluster_info), max_samples_per_cluster - total_collected)
+                    if n_samples > 0:
+                        sampled = cluster_info.sample(n=n_samples, random_state=42)
+                        
+                        # Create destination directory
+                        dest_dir = samples_output / f"cluster_{global_cluster_id:02d}"
+                        dest_dir.mkdir(exist_ok=True)
+                        
+                        # Copy tiles if they exist
+                        for idx, row in sampled.iterrows():
+                            if 'tile_filename' in row and pd.notna(row['tile_filename']):
+                                source_path = Path(row['tile_filename'])
+                                if source_path.exists():
+                                    dest_filename = f"global_{global_cluster_id:02d}_phase1_{slide_name}_{phase1_cluster_id:03d}_{source_path.name}"
+                                    dest_path = dest_dir / dest_filename
+                                    
+                                    try:
+                                        import shutil
+                                        shutil.copy2(source_path, dest_path)
+                                        collected_samples.append(f'cluster_samples/cluster_{global_cluster_id:02d}/{dest_filename}')
+                                        total_collected += 1
+                                    except Exception as e:
+                                        print(f"         ⚠️  Failed to copy {source_path.name}: {e}")
+                        
+                except Exception as e:
+                    print(f"         ⚠️  Failed to load {cluster_npz}: {e}")
+                    continue
+            
+        cluster_samples_info[str(global_cluster_id)] = collected_samples
+        print(f"         ✅ Collected {len(collected_samples)} samples for global cluster {global_cluster_id}")
+    
+    print(f"   ✅ Sample extraction completed!")
+    total_samples = sum(len(samples) for samples in cluster_samples_info.values())
+    print(f"   📊 Total samples extracted: {total_samples} across {len(cluster_samples_info)} clusters")
+    
+    return cluster_samples_info
+
+def create_interactive_html_interface(clustering_df, umap_coords, results_df, analysis_df, survival_data, output_dir, cluster_column, phase1_dir=None):
     """Create the main interactive HTML interface"""
     print("\n🌐 Creating interactive HTML interface...")
     print(f"   🔍 Using cluster column: '{cluster_column}'")
@@ -921,29 +1016,8 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     Plotly.newPlot('{umap_div_id}', plotData.data, plotData.layout, {{responsive: true}});
     """
     
-    # Prepare cluster samples information
-    cluster_samples_info = {}
-    if cluster_samples_dir and Path(cluster_samples_dir).exists():
-        cluster_samples_path = Path(cluster_samples_dir)
-        for cluster_id in cluster_summary['cluster']:
-            cluster_dir = cluster_samples_path / f"cluster_{cluster_id:02d}"
-            if cluster_dir.exists():
-                image_files = list(cluster_dir.glob("*.jpg")) + list(cluster_dir.glob("*.png"))
-                if len(image_files) > 0:
-                    # Copy up to 50 images
-                    samples_dir = output_path / 'cluster_samples' / f"cluster_{cluster_id:02d}"
-                    samples_dir.mkdir(parents=True, exist_ok=True)
-                    
-                    copied_images = []
-                    for img_path in image_files[:50]:
-                        dest_path = samples_dir / img_path.name
-                        try:
-                            shutil.copy2(img_path, dest_path)
-                            copied_images.append(f'cluster_samples/cluster_{cluster_id:02d}/{img_path.name}')
-                        except Exception as e:
-                            continue
-                    
-                    cluster_samples_info[str(cluster_id)] = copied_images
+    # CORRECTED: Extract cluster samples from Phase 1 results
+    cluster_samples_info = extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, output_dir)
     
     # Create the main HTML interface
     html_content = f"""
@@ -1458,7 +1532,7 @@ def main():
     parser.add_argument('--survival-data', help='Path to survival data (auto-detected if not provided)')
     parser.add_argument('--survival-threshold', type=float, default=12, help='Survival threshold in months (default: 12)')
     parser.add_argument('--output-dir', default='interactive_survival_analysis', help='Output directory')
-    parser.add_argument('--cluster-samples-dir', help='Path to cluster samples directory (auto-detected if not specified)')
+    parser.add_argument('--phase1-dir', help='Path to Phase 1 results directory for tile samples (auto-detected if not specified)')
     
     args = parser.parse_args()
     
@@ -1497,44 +1571,44 @@ def main():
             return
         print(f"✅ Auto-detected survival data: {survival_file}")
     
-    # Auto-detect cluster samples
-    cluster_samples_dir = args.cluster_samples_dir
-    if not cluster_samples_dir:
+    # CORRECTED: Auto-detect Phase 1 results for tile samples
+    phase1_dir = args.phase1_dir
+    if not phase1_dir:
         possible_dirs = []
         
-        # If clustering_dir is specified, look there first
+        # If clustering_dir is specified, look for phase1_dir
         if args.clustering_dir:
             base_dir = Path(args.clustering_dir)
             possible_dirs.extend([
-                str(base_dir / 'cluster_samples'),
-                str(base_dir / 'samples'),
-                str(base_dir / 'cluster_tile_samples')
+                str(base_dir.parent / 'phase1_results'),  # phase2_results -> phase1_results
+                str(base_dir / '../phase1_results'),
+                str(base_dir / 'phase1_results')
             ])
         
-        # Add default search paths
+        # Add default search paths for Phase 1
         possible_dirs.extend([
-            'output/cluster_samples',
-            'cluster_samples', 
-            'output/global_clustering_results/cluster_samples',
-            'output/global_clustering_GPU_fixed/cluster_samples'
+            'output/phase1_results',
+            'phase1_results', 
+            'output/hierarchical_results/phase1_results',
+            '../phase1_results'
         ])
         
         for dir_path in possible_dirs:
             if Path(dir_path).exists():
-                cluster_samples_dir = dir_path
+                phase1_dir = dir_path
                 break
     
-    if cluster_samples_dir:
-        print(f"✅ Auto-detected cluster samples: {cluster_samples_dir}")
+    if phase1_dir:
+        print(f"✅ Auto-detected Phase 1 results for tile samples: {phase1_dir}")
     else:
-        print("⚠️  No cluster samples directory found - samples will be skipped")
+        print("⚠️  No Phase 1 results directory found - samples will be skipped")
     
     print(f"Clustering directory: {args.clustering_dir or 'Auto-detected'}")
     print(f"Clustering results: {clustering_file}")
     print(f"Survival data: {survival_file}")
     print(f"Survival threshold: {args.survival_threshold} months")
     print(f"Output directory: {args.output_dir}")
-    print(f"Cluster samples: {cluster_samples_dir or 'None'}")
+    print(f"Phase 1 results: {phase1_dir or 'None'}")
     print("="*80)
     
     # Step 1: Load and prepare data
@@ -1574,7 +1648,7 @@ def main():
     # Step 6: Create interactive HTML interface
     html_file = create_interactive_html_interface(
         clustering_df, umap_coords, results_df, analysis_df, survival_data, 
-        args.output_dir, cluster_column, cluster_samples_dir
+        args.output_dir, cluster_column, phase1_dir
     )
     
     # Step 7: Save results
