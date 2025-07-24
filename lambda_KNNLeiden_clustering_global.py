@@ -648,14 +648,25 @@ def perform_cluster_diagnostic_analysis(viz_metadata, viz_labels, diagnostic_cat
         'diagnostic_category': diagnostic_categories
     })
     
-    # Remove unknown diagnostics
+    # Remove unknown diagnostics and normalize
     analysis_df = analysis_df[analysis_df['diagnostic_category'] != 'unknown'].copy()
+    
+    # Normalize diagnostic categories to lowercase
+    analysis_df['diagnostic_normalized'] = analysis_df['diagnostic_category'].str.lower()
+    
+    # Map common variations to standard names
+    analysis_df['diagnostic_normalized'] = analysis_df['diagnostic_normalized'].replace({
+        'cancer': 'cancer',
+        'nocancer': 'no_cancer',
+        'no_cancer': 'no_cancer'
+    })
     
     if len(analysis_df) == 0:
         print(f"      ❌ No valid diagnostic data for analysis")
         return None
     
     print(f"      📊 Analyzing {len(analysis_df)} tiles across {analysis_df['global_cluster_id'].nunique()} clusters")
+    print(f"      🔍 Diagnostic categories found: {analysis_df['diagnostic_normalized'].value_counts().to_dict()}")
     
     # Check if scipy is available for statistical tests
     if not SCIPY_AVAILABLE:
@@ -669,11 +680,11 @@ def perform_cluster_diagnostic_analysis(viz_metadata, viz_labels, diagnostic_cat
     for cluster_id in unique_clusters:
         cluster_mask = analysis_df['global_cluster_id'] == cluster_id
         
-        # Create 2x2 contingency table for this cluster
-        cluster_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
-        cluster_no_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
-        other_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
-        other_no_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
+        # Create 2x2 contingency table for this cluster using normalized diagnostics
+        cluster_cancer = sum((cluster_mask) & (analysis_df['diagnostic_normalized'] == 'cancer'))
+        cluster_no_cancer = sum((cluster_mask) & (analysis_df['diagnostic_normalized'] == 'no_cancer'))
+        other_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_normalized'] == 'cancer'))
+        other_no_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_normalized'] == 'no_cancer'))
         
         # Fisher's exact test
         if cluster_cancer + cluster_no_cancer > 0 and other_cancer + other_no_cancer > 0:
