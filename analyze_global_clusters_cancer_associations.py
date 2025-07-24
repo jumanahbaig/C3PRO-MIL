@@ -546,29 +546,57 @@ def create_comprehensive_visualizations(df, umap_results, stats_df, test_results
         ax5 = axes[1, 1]
         valid_or = test_results[test_results['odds_ratio'].notna() & 
                               (test_results['odds_ratio'] != np.inf) & 
-                              (test_results['odds_ratio'] > 0)]
+                              (test_results['odds_ratio'] > 0) &
+                              (test_results['odds_ratio'] != 0)]  # Also exclude 0
         
         if len(valid_or) > 0:
-            ax5.hist(np.log2(valid_or['odds_ratio']), bins=15, alpha=0.7, 
-                    color='lightgreen', edgecolor='black')
-            ax5.axvline(x=0, color='red', linestyle='--', alpha=0.7, label='OR = 1')
-            ax5.set_xlabel('log2(Odds Ratio)')
-            ax5.set_ylabel('Number of Clusters')
+            log2_or = np.log2(valid_or['odds_ratio'])
+            # Filter out infinite values after log transformation
+            finite_log2_or = log2_or[np.isfinite(log2_or)]
+            
+            if len(finite_log2_or) > 0:
+                ax5.hist(finite_log2_or, bins=15, alpha=0.7, 
+                        color='lightgreen', edgecolor='black')
+                ax5.axvline(x=0, color='red', linestyle='--', alpha=0.7, label='OR = 1')
+                ax5.set_xlabel('log2(Odds Ratio)')
+                ax5.set_ylabel('Number of Clusters')
+                ax5.set_title('Odds Ratio Distribution')
+                ax5.legend()
+                ax5.grid(True, alpha=0.3)
+            else:
+                ax5.text(0.5, 0.5, 'No valid odds ratios for distribution', 
+                        transform=ax5.transAxes, ha='center', va='center')
+                ax5.set_title('Odds Ratio Distribution')
+        else:
+            ax5.text(0.5, 0.5, 'No valid odds ratios for distribution', 
+                    transform=ax5.transAxes, ha='center', va='center')
             ax5.set_title('Odds Ratio Distribution')
-            ax5.legend()
-            ax5.grid(True, alpha=0.3)
     
     # 2f. P-value distribution
     if test_results is not None and len(test_results) > 0:
         ax6 = axes[1, 2]
-        ax6.hist(-np.log10(test_results['p_fisher']), bins=15, alpha=0.7, 
-                color='gold', edgecolor='black')
-        ax6.axvline(x=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-        ax6.set_xlabel('-log10(p-value)')
-        ax6.set_ylabel('Number of Clusters')
-        ax6.set_title('P-value Distribution (Fisher\'s Exact)')
-        ax6.legend()
-        ax6.grid(True, alpha=0.3)
+        
+        # Handle p-values = 0 (replace with very small value)
+        p_values = test_results['p_fisher'].copy()
+        p_values = p_values.replace(0, 1e-16)  # Replace 0 with very small value
+        log_p_values = -np.log10(p_values)
+        
+        # Filter out infinite values
+        finite_log_p = log_p_values[np.isfinite(log_p_values)]
+        
+        if len(finite_log_p) > 0:
+            ax6.hist(finite_log_p, bins=15, alpha=0.7, 
+                    color='gold', edgecolor='black')
+            ax6.axvline(x=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+            ax6.set_xlabel('-log10(p-value)')
+            ax6.set_ylabel('Number of Clusters')
+            ax6.set_title('P-value Distribution (Fisher\'s Exact)')
+            ax6.legend()
+            ax6.grid(True, alpha=0.3)
+        else:
+            ax6.text(0.5, 0.5, 'No valid p-values for distribution', 
+                    transform=ax6.transAxes, ha='center', va='center')
+            ax6.set_title('P-value Distribution (Fisher\'s Exact)')
     
     plt.tight_layout()
     plt.savefig(output_path / 'cluster_statistics_overview.png', dpi=300, bbox_inches='tight')
