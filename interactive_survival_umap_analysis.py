@@ -201,7 +201,24 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     # FILTER OUT NON-CANCERS for survival analysis
     print(f"\n🔥 FILTERING OUT NON-CANCERS for survival analysis...")
     initial_count = len(clustering_df)
-    cancer_df = clustering_df[clustering_df['diagnostic_category'] == 'cancer'].copy()
+    
+    # Normalize diagnostic categories to lowercase for consistent filtering
+    clustering_df['diagnostic_normalized'] = clustering_df['diagnostic_category'].str.lower()
+    
+    # Handle different variations (Cancer, NoCancer, etc.)
+    clustering_df['diagnostic_normalized'] = clustering_df['diagnostic_normalized'].replace({
+        'cancer': 'cancer',
+        'nocancer': 'no_cancer',
+        'no_cancer': 'no_cancer',
+        'unknown': 'unknown'
+    })
+    
+    print(f"   🔍 Normalized diagnostic distribution:")
+    for diag, count in clustering_df['diagnostic_normalized'].value_counts().items():
+        percentage = (count / len(clustering_df)) * 100
+        print(f"      {diag}: {count:,} cells ({percentage:.1f}%)")
+    
+    cancer_df = clustering_df[clustering_df['diagnostic_normalized'] == 'cancer'].copy()
     final_count = len(cancer_df)
     
     print(f"   ✅ Filtered from {initial_count:,} to {final_count:,} cancer cells")
