@@ -74,6 +74,15 @@ except ImportError:
     VISUALIZATION_AVAILABLE = False
     print("⚠️  Visualization libraries not available")
 
+# Statistical analysis imports
+try:
+    from scipy.stats import fisher_exact, chi2_contingency
+    SCIPY_AVAILABLE = True
+    print("✅ Scipy available for statistical tests")
+except ImportError:
+    SCIPY_AVAILABLE = False
+    print("⚠️  Scipy not available - statistical tests will be limited")
+
 # GPU acceleration imports (optional)
 try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
@@ -629,6 +638,109 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     return map_structure
 
+def perform_cluster_diagnostic_analysis(viz_metadata, viz_labels, diagnostic_categories):
+    """Perform statistical analysis of cluster-diagnostic associations"""
+    print(f"   🧪 Performing cluster-diagnostic analysis...")
+    
+    # Create DataFrame for analysis
+    analysis_df = pd.DataFrame({
+        'global_cluster_id': viz_labels,
+        'diagnostic_category': diagnostic_categories
+    })
+    
+    # Remove unknown diagnostics
+    analysis_df = analysis_df[analysis_df['diagnostic_category'] != 'unknown'].copy()
+    
+    if len(analysis_df) == 0:
+        print(f"      ❌ No valid diagnostic data for analysis")
+        return None
+    
+    print(f"      📊 Analyzing {len(analysis_df)} tiles across {analysis_df['global_cluster_id'].nunique()} clusters")
+    
+    # Check if scipy is available for statistical tests
+    if not SCIPY_AVAILABLE:
+        print(f"      ❌ scipy not available for statistical tests")
+        return None
+    
+    # Perform Fisher's exact test for each cluster
+    test_results = []
+    unique_clusters = sorted(analysis_df['global_cluster_id'].unique())
+    
+    for cluster_id in unique_clusters:
+        cluster_mask = analysis_df['global_cluster_id'] == cluster_id
+        
+        # Create 2x2 contingency table for this cluster
+        cluster_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
+        cluster_no_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
+        other_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
+        other_no_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
+        
+        # Fisher's exact test
+        if cluster_cancer + cluster_no_cancer > 0 and other_cancer + other_no_cancer > 0:
+            try:
+                odds_ratio, p_fisher = fisher_exact([[cluster_cancer, cluster_no_cancer],
+                                                   [other_cancer, other_no_cancer]])
+                
+                # Determine enrichment direction
+                cluster_cancer_prop = cluster_cancer / (cluster_cancer + cluster_no_cancer)
+                overall_cancer_prop = (cluster_cancer + other_cancer) / len(analysis_df)
+                
+                enriched_in = 'cancer' if cluster_cancer_prop > overall_cancer_prop else 'no_cancer'
+                
+                # Calculate effect size (log odds ratio for heatmap)
+                log_odds_ratio = np.log2(odds_ratio) if odds_ratio > 0 else 0
+                
+                test_result = {
+                    'global_cluster_id': cluster_id,
+                    'cluster_cancer': cluster_cancer,
+                    'cluster_no_cancer': cluster_no_cancer,
+                    'cluster_total': cluster_cancer + cluster_no_cancer,
+                    'cluster_cancer_prop': cluster_cancer_prop,
+                    'odds_ratio': odds_ratio,
+                    'log_odds_ratio': log_odds_ratio,
+                    'p_fisher': p_fisher,
+                    'enriched_in': enriched_in,
+                    'significant_fisher': p_fisher < 0.05,
+                    'association_strength': abs(log_odds_ratio) if not np.isinf(log_odds_ratio) else 0
+                }
+                
+                test_results.append(test_result)
+                
+            except Exception as e:
+                print(f"         ⚠️  Failed to test cluster {cluster_id}: {e}")
+    
+    if test_results:
+        test_df = pd.DataFrame(test_results)
+        
+        # Bonferroni correction
+        n_tests = len(test_df)
+        bonferroni_alpha = 0.05 / n_tests
+        test_df['significant_fisher_bonferroni'] = test_df['p_fisher'] < bonferroni_alpha
+        
+        # Summary
+        n_significant = test_df['significant_fisher'].sum()
+        n_significant_bonferroni = test_df['significant_fisher_bonferroni'].sum()
+        
+        print(f"      📊 Test results:")
+        print(f"         Significant clusters (p < 0.05): {n_significant}/{len(test_df)}")
+        print(f"         Significant after Bonferroni: {n_significant_bonferroni}/{len(test_df)}")
+        
+        # Top significant clusters
+        if n_significant > 0:
+            top_significant = test_df[test_df['significant_fisher']].nsmallest(5, 'p_fisher')
+            print(f"         Top significant clusters:")
+            for _, row in top_significant.iterrows():
+                cluster_id = row['global_cluster_id']
+                p_val = row['p_fisher']
+                enrichment = row['enriched_in']
+                cancer_prop = row['cluster_cancer_prop']
+                print(f"         Cluster {cluster_id:2d}: p={p_val:.2e}, {enrichment} enriched ({cancer_prop:.1%} cancer)")
+        
+        return test_df
+    else:
+        print(f"      ❌ No valid statistical tests performed")
+        return None
+
 def extract_diagnostic_from_metadata(metadata):
     """Extract diagnostic category from metadata (filename, diagnostic, etc.)"""
     print(f"   🔍 Extracting diagnostic information...")
@@ -718,6 +830,9 @@ def create_visualizations(features, global_labels, metadata, output_dir):
         percentage = (count / len(diagnostic_categories)) * 100
         print(f"      {diag}: {count:,} tiles ({percentage:.1f}%)")
     
+    # Perform cluster-diagnostic statistical analysis
+    test_results_df = perform_cluster_diagnostic_analysis(viz_metadata, viz_labels, diagnostic_categories)
+    
     # Dimensionality reduction for visualization
     print(f"   🔄 Computing 2D projection...")
     
@@ -746,23 +861,27 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     # Plot 2: Diagnostic Distribution (Cancer vs No Cancer)
     ax2 = axes[0, 1]
     
-    # Define colors: Red for cancer, Blue for no cancer
-    diagnostic_colors = {
-        'cancer': '#d62728',      # Rouge
-        'no_cancer': '#1f77b4',   # Bleu
-        'unknown': '#808080'      # Gris pour inconnu
-    }
-    
-    # Plot each diagnostic category
+    # Plot each diagnostic category with explicit color mapping
     print(f"      🔍 Diagnostic categories found: {list(diagnostic_categories.unique())}")
+    
     for diagnostic in diagnostic_categories.unique():
         if pd.notna(diagnostic):
             diagnostic_mask = diagnostic_categories == diagnostic
             if diagnostic_mask.any():
-                color = diagnostic_colors.get(diagnostic, '#808080')
-                label = diagnostic.replace('_', ' ').title()
+                # Explicit color mapping based on content
+                diagnostic_lower = str(diagnostic).lower()
+                if 'cancer' in diagnostic_lower and 'no' not in diagnostic_lower:
+                    color = '#d62728'  # Rouge pour cancer
+                    label = 'Cancer'
+                elif 'no' in diagnostic_lower and 'cancer' in diagnostic_lower:
+                    color = '#1f77b4'  # Bleu pour no cancer
+                    label = 'No Cancer'
+                else:
+                    color = '#808080'  # Gris pour inconnu
+                    label = str(diagnostic).replace('_', ' ').title()
+                
                 count = diagnostic_mask.sum()
-                print(f"      🎨 Plotting {diagnostic}: {count} points with color {color}")
+                print(f"      🎨 Plotting {diagnostic} -> {label}: {count} points with color {color}")
                 ax2.scatter(embedding_2d[diagnostic_mask, 0], embedding_2d[diagnostic_mask, 1], 
                            c=color, label=f'{label} ({count:,})', s=1, alpha=0.7)
     
@@ -771,23 +890,115 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     ax2.set_ylabel(f'{method} 2')
     ax2.legend()
     
-    # Plot 3: Cluster size distribution
+    # Plot 3: Cluster-Diagnostic Associations (Bar plot)
     ax3 = axes[1, 0]
-    unique_clusters, counts = np.unique(global_labels, return_counts=True)
-    ax3.bar(unique_clusters, counts, alpha=0.7, color='steelblue')
-    ax3.set_xlabel('Global Cluster ID')
-    ax3.set_ylabel('Number of Tiles')
-    ax3.set_title('Global Cluster Size Distribution')
-    ax3.grid(True, alpha=0.3)
+    if test_results_df is not None and len(test_results_df) > 0:
+        # Get top significant clusters for visualization
+        significant_clusters = test_results_df[test_results_df['significant_fisher']].copy()
+        
+        if len(significant_clusters) > 0:
+            # Sort by p-value and take top 15 for readability
+            top_clusters = significant_clusters.nsmallest(15, 'p_fisher')
+            
+            # Create bar plot
+            colors = ['#d62728' if enrich == 'cancer' else '#1f77b4' for enrich in top_clusters['enriched_in']]
+            bars = ax3.bar(range(len(top_clusters)), -np.log10(top_clusters['p_fisher']), 
+                          color=colors, alpha=0.7, edgecolor='black', linewidth=0.5)
+            
+            # Add significance line
+            ax3.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
+            
+            # Add cluster labels
+            ax3.set_xticks(range(len(top_clusters)))
+            ax3.set_xticklabels([f"C{c}" for c in top_clusters['global_cluster_id']], rotation=45)
+            ax3.set_xlabel('Global Cluster ID')
+            ax3.set_ylabel('-log10(p-value)')
+            ax3.set_title('Most Significant Cluster-Diagnostic Associations')
+            ax3.legend()
+            ax3.grid(True, alpha=0.3)
+            
+            # Add text annotations for very significant clusters
+            for i, (_, row) in enumerate(top_clusters.head(5).iterrows()):
+                if row['p_fisher'] < 0.001:
+                    enrichment_symbol = "🔴" if row['enriched_in'] == 'cancer' else "🔵"
+                    ax3.text(i, -np.log10(row['p_fisher']) + 0.1, enrichment_symbol, 
+                            ha='center', va='bottom', fontsize=8)
+        else:
+            ax3.text(0.5, 0.5, 'No significant\ncluster-diagnostic\nassociations found', 
+                    ha='center', va='center', transform=ax3.transAxes, fontsize=12)
+            ax3.set_title('Cluster-Diagnostic Associations')
+    else:
+        ax3.text(0.5, 0.5, 'Statistical analysis\nnot available\n(insufficient data)', 
+                ha='center', va='center', transform=ax3.transAxes, fontsize=12)
+        ax3.set_title('Cluster-Diagnostic Associations')
     
-    # Plot 4: Phase 1 vs Global clusters
+    # Plot 4: UMAP with Association Strength Heatmap
     ax4 = axes[1, 1]
-    if 'phase1_cluster_id' in viz_metadata.columns:
-        ax4.scatter(viz_metadata['phase1_cluster_id'], viz_labels, alpha=0.5, s=1)
-        ax4.set_xlabel('Phase 1 Cluster ID')
-        ax4.set_ylabel('Global Cluster ID')
-        ax4.set_title('Phase 1 → Global Cluster Mapping')
-        ax4.grid(True, alpha=0.3)
+    if test_results_df is not None and len(test_results_df) > 0:
+        # Create cluster to association strength mapping
+        cluster_to_strength = {}
+        cluster_to_enrichment = {}
+        
+        for _, row in test_results_df.iterrows():
+            cluster_id = row['global_cluster_id']
+            # Use association strength (absolute log odds ratio) for heatmap intensity
+            strength = row['association_strength'] if row['significant_fisher'] else 0
+            cluster_to_strength[cluster_id] = strength
+            cluster_to_enrichment[cluster_id] = row['enriched_in']
+        
+        # Map association strengths to visualization points
+        point_strengths = []
+        point_enrichments = []
+        
+        for cluster_id in viz_labels:
+            strength = cluster_to_strength.get(cluster_id, 0)
+            enrichment = cluster_to_enrichment.get(cluster_id, 'none')
+            point_strengths.append(strength)
+            point_enrichments.append(enrichment)
+        
+        point_strengths = np.array(point_strengths)
+        
+        # Create color map based on enrichment and strength
+        colors = []
+        for strength, enrichment in zip(point_strengths, point_enrichments):
+            if strength > 0:  # Significant association
+                if enrichment == 'cancer':
+                    # Red intensity based on strength
+                    intensity = min(strength / 2.0, 1.0)  # Normalize to [0,1]
+                    colors.append((1.0, 1.0-intensity, 1.0-intensity))  # Red gradient
+                elif enrichment == 'no_cancer':
+                    # Blue intensity based on strength
+                    intensity = min(strength / 2.0, 1.0)
+                    colors.append((1.0-intensity, 1.0-intensity, 1.0))  # Blue gradient
+                else:
+                    colors.append((0.5, 0.5, 0.5))  # Gray for mixed
+            else:
+                colors.append((0.9, 0.9, 0.9))  # Light gray for non-significant
+        
+        # Scatter plot with association strength coloring
+        scatter = ax4.scatter(embedding_2d[:, 0], embedding_2d[:, 1], 
+                             c=colors, s=1, alpha=0.7)
+        
+        ax4.set_title(f'UMAP: Association Strength Heatmap\n(Red=Cancer enriched, Blue=No-Cancer enriched)')
+        ax4.set_xlabel(f'{method} 1')
+        ax4.set_ylabel(f'{method} 2')
+        
+        # Add custom legend
+        from matplotlib.patches import Patch
+        legend_elements = [
+            Patch(facecolor='red', alpha=0.7, label='Cancer enriched'),
+            Patch(facecolor='blue', alpha=0.7, label='No Cancer enriched'),
+            Patch(facecolor='lightgray', alpha=0.7, label='Not significant')
+        ]
+        ax4.legend(handles=legend_elements, loc='upper right', fontsize=8)
+        
+    else:
+        # Fallback: show regular cluster coloring
+        scatter = ax4.scatter(embedding_2d[:, 0], embedding_2d[:, 1], c=viz_labels, cmap='tab20', s=1, alpha=0.7)
+        ax4.set_title(f'Global Clusters ({method} projection)')
+        ax4.set_xlabel(f'{method} 1')
+        ax4.set_ylabel(f'{method} 2')
+        plt.colorbar(scatter, ax=ax4, shrink=0.8)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'global_clustering_visualization.png', dpi=300, bbox_inches='tight')
@@ -862,6 +1073,11 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'clustering_statistics.png', dpi=300, bbox_inches='tight')
     plt.close()
+    
+    # Save statistical results if available
+    if test_results_df is not None:
+        test_results_df.to_csv(Path(output_dir) / 'cluster_diagnostic_associations.csv', index=False)
+        print(f"   📊 Statistical results saved to cluster_diagnostic_associations.csv")
     
     print(f"   ✅ Visualizations saved")
     print(f"   📁 Files: global_clustering_visualization.png, global_clustering_diagnostic_visualization.png, clustering_statistics.png")
