@@ -752,14 +752,17 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     }
     
     # Plot each diagnostic category
+    print(f"      🔍 Diagnostic categories found: {list(diagnostic_categories.unique())}")
     for diagnostic in diagnostic_categories.unique():
         if pd.notna(diagnostic):
             diagnostic_mask = diagnostic_categories == diagnostic
             if diagnostic_mask.any():
                 color = diagnostic_colors.get(diagnostic, '#808080')
                 label = diagnostic.replace('_', ' ').title()
+                count = diagnostic_mask.sum()
+                print(f"      🎨 Plotting {diagnostic}: {count} points with color {color}")
                 ax2.scatter(embedding_2d[diagnostic_mask, 0], embedding_2d[diagnostic_mask, 1], 
-                           c=color, label=label, s=1, alpha=0.7)
+                           c=color, label=f'{label} ({count:,})', s=1, alpha=0.7)
     
     ax2.set_title(f'Diagnostic Distribution ({method} projection)')
     ax2.set_xlabel(f'{method} 1')
@@ -799,14 +802,25 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     }
     
     # Plot each diagnostic category with larger points for better visibility
-    legend_elements = []
+    print(f"      🔍 Creating dedicated plot - Diagnostic categories: {list(diagnostic_categories.unique())}")
     for diagnostic in diagnostic_categories.unique():
         if pd.notna(diagnostic):
             diagnostic_mask = diagnostic_categories == diagnostic
             if diagnostic_mask.any():
-                color = diagnostic_colors.get(diagnostic, '#808080')
-                label = diagnostic.replace('_', ' ').title()
+                # Make color matching more robust
+                diagnostic_lower = str(diagnostic).lower()
+                if 'cancer' in diagnostic_lower and 'no' not in diagnostic_lower:
+                    color = '#d62728'  # Rouge pour cancer
+                    label = 'Cancer'
+                elif 'no' in diagnostic_lower and 'cancer' in diagnostic_lower:
+                    color = '#1f77b4'  # Bleu pour no cancer
+                    label = 'No Cancer' 
+                else:
+                    color = '#808080'  # Gris pour inconnu
+                    label = str(diagnostic).replace('_', ' ').title()
+                
                 count = diagnostic_mask.sum()
+                print(f"      🎨 Plotting {diagnostic} -> {label}: {count} points with color {color}")
                 plt.scatter(embedding_2d[diagnostic_mask, 0], embedding_2d[diagnostic_mask, 1], 
                            c=color, label=f'{label} ({count:,} tiles)', s=2, alpha=0.7)
     
