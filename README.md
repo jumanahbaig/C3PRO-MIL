@@ -46,6 +46,8 @@ plotly>=5.10.0
 # Interactive visualization (NEW!)
 Pillow>=8.0.0
 scipy>=1.8.0
+plotly>=5.0.0
+umap-learn>=0.5.0
 
 # Survival analysis (NEW!)
 lifelines>=0.27.0
@@ -188,11 +190,18 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 🧬 NEW: Hierarchical KNN + Leiden Clustering (ADVANCED)
+#### 🧬 Hierarchical KNN + Leiden Clustering (ADVANCED)
 
 **🎯 For High-Granularity Biological Discovery**
 
-Traditional K-means clustering (K=40) often loses rare cellular subtypes. Our new hierarchical approach provides **7-12x more granular clustering** while maintaining biological coherence.
+Traditional K-means clustering (K=40) often loses rare cellular subtypes. Our hierarchical approach provides **7-12x more granular clustering** while maintaining biological coherence.
+
+**🚀 Latest Improvements (2024)**:
+- **Integrated diagnostic analysis**: Automatic cancer vs no-cancer classification
+- **Volcano plot visualization**: Statistical significance vs effect size
+- **All-data visualization**: No sampling, displays full 971k+ cells
+- **Enhanced UMAP plots**: Diagnostic coloring with robust color mapping
+- **Statistical robustness**: Fisher's exact tests with Bonferroni correction
 
 ##### Features:
 - **300-500 clusters** vs 40 with K-means
@@ -467,6 +476,81 @@ python survival_clustering_analysis_simplified.py \
 - Cluster sample tiles directory (auto-detected)
 - Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
 
+#### 5d. Interactive Survival UMAP Analysis (NEW! 🎯)
+
+**🌟 ULTIMATE VISUALIZATION: Combines UMAP + Survival + Cell Samples in One Interface**
+
+The most advanced analysis tool that integrates spatial clustering visualization with survival outcomes and morphological exploration:
+
+```bash
+# Basic usage (auto-detects everything)
+python interactive_survival_umap_analysis.py \
+    --clustering-dir output/global_clustering_GPU_fixed \
+    --output-dir interactive_survival_umap_results
+
+# Custom parameters
+python interactive_survival_umap_analysis.py \
+    --clustering-dir output/your_clustering_directory \
+    --survival-threshold 18 \
+    --output-dir survival_umap_analysis_18months \
+    --cluster-samples-dir cluster_samples
+```
+
+**🎨 Interactive Interface Features**:
+- **Left Panel**: Interactive UMAP with clusters colored by survival association
+  - 🟢 **Green clusters**: Associated with good survival
+  - 🔴 **Red clusters**: Associated with bad survival  
+  - **Plotly integration**: Zoom, pan, hover for cluster details
+- **Right Panel**: Click any cluster to view:
+  - 📈 **Kaplan-Meier survival curves** (high vs low cluster proportion)
+  - 📊 **Statistical metrics** (Mann-Whitney p-values, effect sizes)
+  - 🔬 **50 representative cell samples** from the cluster
+- **Responsive Design**: Works on all screen sizes
+- **Real-time Updates**: Dynamic content loading on cluster interaction
+
+**🔬 Analysis Pipeline**:
+1. **Loads existing clustering results** (no re-computation of KNN + Leiden)
+2. **Filters cancer-only cases** (excludes non-cancer for survival analysis)
+3. **Matches with clinical data** (PATHID linking)
+4. **Calculates cluster proportions** per patient case
+5. **Performs survival statistics** (Mann-Whitney U tests, effect sizes)
+6. **Generates Kaplan-Meier curves** for each cluster
+7. **Creates interactive HTML interface** with embedded visualizations
+
+**💡 Key Advantages**:
+- **No sampling**: Uses all 971k+ cells for visualization
+- **Spatial context**: UMAP preserves cellular neighborhood relationships
+- **Survival context**: Direct visualization of prognostic clusters
+- **Morphological validation**: See actual cell images for each cluster
+- **Statistical rigor**: Multiple testing correction, effect size calculations
+
+**Prerequisites**: 
+- Global clustering results completed (`final_clusters.csv`)
+- UMAP coordinates available (auto-generated if missing)
+- Clinical outcomes data (`data_clinical_outcomes.xlsx`)
+- Cluster sample tiles (optional, auto-detected)
+
+**🎯 Usage Examples**:
+```bash
+# For your 971k clustering results
+python interactive_survival_umap_analysis.py \
+    --clustering-dir output/global_clustering_GPU_fixed \
+    --survival-threshold 12 \
+    --output-dir survival_umap_971k_12months
+
+# Test with different survival thresholds
+python interactive_survival_umap_analysis.py \
+    --clustering-dir output/global_clustering_GPU_fixed \
+    --survival-threshold 24 \
+    --output-dir survival_umap_971k_24months
+```
+
+**🌐 Generated Interface**: 
+- Open `interactive_survival_umap_results/interactive_survival_umap.html`
+- **Left**: Interactive UMAP with survival-colored clusters
+- **Right**: Click clusters to explore survival curves and cell morphology
+- **Navigation**: Seamless exploration of 300-500 clusters
+
 ### ✨ Interactive Visualization Features
 
 #### Diagnostic Analysis Features
@@ -593,6 +677,17 @@ output/
 │       ├── cluster_XX_good_survival_survival_interactive.html  # Good survival clusters
 │       ├── cluster_XX_bad_survival_survival_interactive.html   # Bad survival clusters
 │       └── [50 tiles per significant cluster with survival metrics]
+├── interactive_survival_umap_results/  # 🎯 NEW: Ultimate interactive interface
+│   ├── interactive_survival_umap.html  # 🌟 Main UMAP + survival interface
+│   ├── survival_curves/            # Kaplan-Meier curves for all clusters
+│   │   └── survival_curve_cluster_XX.png
+│   ├── cluster_samples/            # Copied cell sample tiles
+│   │   └── cluster_XX/
+│   │       └── [50 representative tiles]
+│   ├── umap_2d_coordinates.csv     # Generated UMAP coordinates (if needed)
+│   ├── cluster_survival_analysis_results.csv  # Statistical results
+│   ├── survival_data.json          # Survival curves data for web interface
+│   └── analysis_summary.json       # Complete analysis metadata
 └── qc_thumbnails/                  # Quality control images
     ├── [slide_name]_qc_thumbnail.jpg
     └── qc_summary.txt
@@ -669,11 +764,16 @@ For questions and support:
    ```
 3. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
 4. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
-5. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
+5. **🎯 NEW: Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
+   ```bash
+   python interactive_survival_umap_analysis.py --clustering-dir output/global_clustering_GPU_fixed
+   ```
+6. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
 
 **🌐 Interactive Interfaces**:
 - **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations
 - **Survival**: `survival_analysis_results/interactive_survival_clusters/survival_index.html` - Survival outcome associations
+- **🌟 Ultimate UMAP + Survival**: `interactive_survival_umap_results/interactive_survival_umap.html` - UMAP spatial + survival + morphology
 
 For detailed examples and troubleshooting, see the comprehensive guides above.
 
@@ -688,39 +788,6 @@ python cluster_diagnostic_analysis.py \
     --output-dir ./diagnostic_analysis_results \
     --all-clusters
 ```
-
-#### 5b. Single Cluster Analysis
-```bash
-python cluster_diagnostic_analysis.py \
-    --clustering-results ./output/clustering_results.csv \
-    --single-cluster 15 \
-    --output-dir ./single_cluster_analysis
-```
-
-#### 5c. Interactive Survival Analysis (NEW! 💊)
-```bash
-python survival_clustering_analysis_simplified.py \
-    --clustering-results ./output/clustering_results.csv \
-    --survival-data ./data_clinical_outcomes.xlsx \
-    --survival-threshold 12 \
-    --output-dir ./survival_analysis_results \
-    --cluster-samples-dir ./cluster_samples
-```
-
-**Features**:
-- **Interactive HTML Interface**: Navigate survival-associated clusters with 50 tiles each
-- **Good vs Bad Survival Analysis**: Automatic threshold-based survival grouping  
-- **Mann-Whitney Statistics**: Non-parametric survival association testing
-- **Kaplan-Meier Curves**: Survival curve generation for significant clusters
-- **Color-coded Navigation**: 🟢 Good survival, 🔴 Bad survival associations
-- **Auto-detection**: Finds clustering results and survival data automatically
-
-**Prerequisites**: 
-- Clustering results available
-- Cluster sample tiles directory (auto-detected)
-- Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
-
-
 
 ## 🌩️ Advanced Features
 
