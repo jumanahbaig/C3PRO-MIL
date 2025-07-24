@@ -220,6 +220,9 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     print(f"\n🔥 FILTERING OUT NON-CANCERS for survival analysis...")
     initial_count = len(clustering_df)
     
+    # Save original indices before filtering (CRITICAL for UMAP alignment)
+    clustering_df['original_index'] = clustering_df.index
+    
     # Normalize diagnostic categories to lowercase for consistent filtering
     clustering_df['diagnostic_normalized'] = clustering_df['diagnostic_category'].str.lower()
     
@@ -584,6 +587,33 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     output_path = Path(output_dir)
     output_path.mkdir(exist_ok=True)
     
+    # CRITICAL: Align UMAP coordinates with clustering data
+    # clustering_df has been filtered to cancer-only, but umap_coords includes all cells
+    print(f"   🔍 Aligning UMAP coordinates with clustering data...")
+    print(f"      Original clustering_df shape: {clustering_df.shape}")
+    print(f"      UMAP coordinates shape: {umap_coords.shape}")
+    
+    # If there's a mismatch, we need to filter UMAP coordinates to match clustering_df
+    if len(umap_coords) != len(clustering_df):
+        print(f"   ⚠️  Size mismatch detected - filtering UMAP coordinates...")
+        
+        # Get the original indices before filtering (if available)
+        if 'original_index' in clustering_df.columns:
+            # Use original indices to map back to UMAP coordinates
+            original_indices = clustering_df['original_index'].values
+            umap_coords_filtered = umap_coords.iloc[original_indices].reset_index(drop=True)
+        else:
+            # Fallback: use the first N coordinates (assumes same order)
+            print(f"      Using first {len(clustering_df)} UMAP coordinates (assuming same order)")
+            umap_coords_filtered = umap_coords.iloc[:len(clustering_df)].reset_index(drop=True)
+        
+        umap_coords = umap_coords_filtered
+        print(f"      Aligned UMAP coordinates shape: {umap_coords.shape}")
+    
+    # Reset indices to ensure alignment
+    clustering_df = clustering_df.reset_index(drop=True)
+    umap_coords = umap_coords.reset_index(drop=True)
+    
     # Prepare UMAP data with cluster information
     umap_data = []
     
@@ -606,11 +636,20 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         cluster_summary['favors'] = 'unknown'
         cluster_summary['significant_mw'] = False
     
+    print(f"   🔄 Processing clusters for UMAP visualization...")
+    print(f"   📊 Available clusters: {cluster_summary['cluster'].tolist()}")
+    print(f"   📊 UMAP coordinates shape: {umap_coords.shape}")
+    print(f"   📊 Clustering data shape: {clustering_df.shape}")
+    
     # Sample UMAP points for each cluster
+    processed_clusters = 0
+    total_points_added = 0
+    
     for cluster_id in cluster_summary['cluster']:
         cluster_cells = clustering_df[clustering_df['global_cluster_id'] == cluster_id]
         
         if len(cluster_cells) == 0:
+            print(f"      ⚠️ No cells found for cluster {cluster_id}")
             continue
         
         # Sample up to 1000 points per cluster for visualization
@@ -619,29 +658,62 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         else:
             cluster_sample = cluster_cells
         
-        # Get corresponding UMAP coordinates
+        # Get corresponding UMAP coordinates using aligned indices
         sample_indices = cluster_sample.index
-        if len(umap_coords) > max(sample_indices):
-            cluster_umap = umap_coords.iloc[sample_indices]
+        
+        # Check if indices are valid
+        if len(sample_indices) == 0:
+            print(f"      ⚠️ No valid indices for cluster {cluster_id}")
+            continue
             
-            # Get cluster info
-            cluster_info = cluster_summary[cluster_summary['cluster'] == cluster_id].iloc[0]
-            
-            for idx, (_, umap_row) in enumerate(cluster_umap.iterrows()):
-                umap_data.append({
-                    'x': umap_row['umap_x'],
-                    'y': umap_row['umap_y'],
-                    'cluster': cluster_id,
-                    'n_cases': cluster_info['n_cases'],
-                    'n_cells': cluster_info['n_cells'],
-                    'p_value': cluster_info['mann_whitney_p'] if not pd.isna(cluster_info['mann_whitney_p']) else 1.0,
-                    'effect_size': cluster_info['effect_size_d'],
-                    'favors': cluster_info['favors'],
-                    'significant': cluster_info['significant_mw'],
-                    'point_id': f"{cluster_id}_{idx}"
-                })
+        max_index = max(sample_indices)
+        if max_index >= len(umap_coords):
+            print(f"      ⚠️ Index out of bounds for cluster {cluster_id}: max_index={max_index}, umap_coords.shape={umap_coords.shape}")
+            continue
+        
+        # Get UMAP coordinates for this cluster's cells
+        cluster_umap = umap_coords.iloc[sample_indices]
+        
+        # Get cluster info
+        cluster_info = cluster_summary[cluster_summary['cluster'] == cluster_id].iloc[0]
+        
+        cluster_points = 0
+        for idx, (_, umap_row) in enumerate(cluster_umap.iterrows()):
+            umap_data.append({
+                'x': umap_row['umap_x'],
+                'y': umap_row['umap_y'],
+                'cluster': cluster_id,
+                'n_cases': cluster_info['n_cases'],
+                'n_cells': cluster_info['n_cells'],
+                'p_value': cluster_info['mann_whitney_p'] if not pd.isna(cluster_info['mann_whitney_p']) else 1.0,
+                'effect_size': cluster_info['effect_size_d'],
+                'favors': cluster_info['favors'],
+                'significant': cluster_info['significant_mw'],
+                'point_id': f"{cluster_id}_{idx}"
+            })
+            cluster_points += 1
+        
+        processed_clusters += 1
+        total_points_added += cluster_points
+        
+        if processed_clusters % 10 == 0:
+            print(f"      Processed {processed_clusters} clusters, {total_points_added} points so far...")
+    
+    print(f"   ✅ Processed {processed_clusters} clusters, total {total_points_added} UMAP points")
     
     umap_df = pd.DataFrame(umap_data)
+    
+    print(f"   📊 UMAP DataFrame shape: {umap_df.shape}")
+    print(f"   📊 UMAP DataFrame columns: {list(umap_df.columns)}")
+    if len(umap_df) > 0:
+        print(f"   📊 Sample UMAP data:")
+        print(f"      X range: {umap_df['x'].min():.2f} to {umap_df['x'].max():.2f}")
+        print(f"      Y range: {umap_df['y'].min():.2f} to {umap_df['y'].max():.2f}")
+        print(f"      Unique clusters: {umap_df['cluster'].nunique()}")
+        print(f"      Survival associations: {umap_df['favors'].value_counts().to_dict()}")
+    else:
+        print(f"   ❌ UMAP DataFrame is empty!")
+        return None
     
     # Create Plotly UMAP visualization
     fig = px.scatter(
@@ -683,12 +755,17 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     
     # Save UMAP as JSON and HTML components
     import plotly
-    umap_json = plotly.io.to_json(fig)
+    import json
+    
+    # Convert Plotly figure to JSON with proper encoding
+    fig_dict = fig.to_dict()
     
     # Create the plot div and script separately for better control
     umap_div_id = 'umap-plot'
     umap_js = f"""
-    var plotData = {umap_json};
+    console.log('Creating UMAP with data points:', {len(umap_df)});
+    var plotData = {json.dumps(fig_dict)};
+    console.log('Plot data:', plotData);
     Plotly.newPlot('{umap_div_id}', plotData.data, plotData.layout, {{responsive: true}});
     """
     
