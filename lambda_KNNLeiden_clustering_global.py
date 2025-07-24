@@ -907,7 +907,13 @@ def create_visualizations(features, global_labels, metadata, output_dir):
         # Create heatmap data matrix: clusters x diagnostics with association strength
         cluster_ids = sorted(test_results_df['global_cluster_id'].unique())
         
-        # Create association strength matrix
+        # Calculate cluster proportions per diagnosis (like cluster_diagnostic_analysis.py)
+        # For each diagnostic: what proportion of that diagnostic's tiles are in each cluster
+        
+        # Count total tiles per diagnostic
+        cancer_total = len(analysis_df[analysis_df['diagnostic_normalized'] == 'cancer'])
+        no_cancer_total = len(analysis_df[analysis_df['diagnostic_normalized'] == 'no_cancer'])
+        
         heatmap_data = []
         cluster_labels = []
         
@@ -916,35 +922,44 @@ def create_visualizations(features, global_labels, metadata, output_dir):
             if len(cluster_row) > 0:
                 row = cluster_row.iloc[0]
                 
-                # Use log odds ratio as association strength, with sign for direction
-                if row['significant_fisher']:
-                    if row['enriched_in'] == 'cancer':
-                        cancer_strength = row['association_strength']
-                        no_cancer_strength = -row['association_strength']
-                    else:
-                        cancer_strength = -row['association_strength']
-                        no_cancer_strength = row['association_strength']
-                else:
-                    # Non-significant = neutral (0)
-                    cancer_strength = 0
-                    no_cancer_strength = 0
+                # Calculate what proportion of each diagnostic is in this cluster
+                cancer_in_cluster = row['cluster_cancer']
+                no_cancer_in_cluster = row['cluster_no_cancer']
                 
-                heatmap_data.append([cancer_strength, no_cancer_strength])
+                cancer_proportion = cancer_in_cluster / cancer_total if cancer_total > 0 else 0
+                no_cancer_proportion = no_cancer_in_cluster / no_cancer_total if no_cancer_total > 0 else 0
+                
+                heatmap_data.append([cancer_proportion, no_cancer_proportion])
                 cluster_labels.append(f"C{cluster_id}")
         
         if len(heatmap_data) > 0:
             heatmap_matrix = np.array(heatmap_data)
             
-            # Limit to top 20 most associated clusters for readability
-            max_abs_associations = np.max(np.abs(heatmap_matrix), axis=1)
-            top_indices = np.argsort(max_abs_associations)[-20:]
+            # Sort by significance first, then by proportion variance (most polarized clusters)
+            # Calculate variance of proportions for each cluster (high variance = more polarized)
+            proportion_variances = np.var(heatmap_matrix, axis=1)
+            
+            # Get significance info for sorting
+            significance_scores = []
+            for cluster_id in cluster_ids:
+                cluster_row = test_results_df[test_results_df['global_cluster_id'] == cluster_id]
+                if len(cluster_row) > 0:
+                    row = cluster_row.iloc[0]
+                    # Higher score for more significant + more polarized
+                    sig_score = (1 if row['significant_fisher'] else 0) * 1000 + proportion_variances[len(significance_scores)]
+                    significance_scores.append(sig_score)
+                else:
+                    significance_scores.append(0)
+            
+            # Take top 20 most significant and polarized clusters
+            top_indices = np.argsort(significance_scores)[-20:]
             
             heatmap_matrix_top = heatmap_matrix[top_indices]
             cluster_labels_top = [cluster_labels[i] for i in top_indices]
             
-            # Create heatmap
-            im = ax3.imshow(heatmap_matrix_top, cmap='RdBu_r', aspect='auto', 
-                           vmin=-2, vmax=2)  # Center around 0
+            # Create heatmap with proportion colorscale
+            im = ax3.imshow(heatmap_matrix_top, cmap='YlOrRd', aspect='auto', 
+                           vmin=0, vmax=1)  # Proportions from 0 to 1
             
             # Set ticks and labels
             ax3.set_xticks([0, 1])
@@ -954,18 +969,20 @@ def create_visualizations(features, global_labels, metadata, output_dir):
             
             # Add colorbar
             cbar = plt.colorbar(im, ax=ax3, shrink=0.8)
-            cbar.set_label('Association Strength\n(+ = enriched, - = depleted)')
+            cbar.set_label('Proportion of Diagnostic\nin Cluster')
             
-            # Add text annotations for significant associations
+            # Add text annotations for all proportions
             for i in range(len(cluster_labels_top)):
                 for j in range(2):
                     value = heatmap_matrix_top[i, j]
-                    if abs(value) > 0.5:  # Only annotate strong associations
-                        color = 'white' if abs(value) > 1.0 else 'black'
-                        ax3.text(j, i, f'{value:.1f}', ha='center', va='center', 
-                               color=color, fontsize=8, fontweight='bold')
+                    # Show percentage (only if > 1% to avoid clutter)
+                    if value > 0.01:
+                        percentage = value * 100
+                        color = 'white' if value > 0.05 else 'black'
+                        ax3.text(j, i, f'{percentage:.1f}%', ha='center', va='center', 
+                               color=color, fontsize=7, fontweight='bold')
             
-            ax3.set_title('Cluster-Diagnostic Association Heatmap')
+            ax3.set_title('Cluster Proportions per Diagnosis')
             ax3.set_xlabel('Diagnostic Category')
             ax3.set_ylabel('Global Clusters')
         else:
