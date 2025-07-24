@@ -629,6 +629,64 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     return map_structure
 
+def extract_diagnostic_from_metadata(metadata):
+    """Extract diagnostic category from metadata (filename, diagnostic, etc.)"""
+    print(f"   🔍 Extracting diagnostic information...")
+    
+    # Check if diagnostic columns already exist
+    if 'diagnostic_category' in metadata.columns:
+        print(f"      ✅ Found 'diagnostic_category' column")
+        return metadata['diagnostic_category']
+    elif 'diagnostic' in metadata.columns:
+        print(f"      ✅ Found 'diagnostic' column, extracting category")
+        def extract_category(diagnostic):
+            if pd.isna(diagnostic):
+                return 'unknown'
+            diag_str = str(diagnostic).lower()
+            if diag_str.startswith('cancer'):
+                return 'cancer'
+            elif diag_str.startswith('nocancer'):
+                return 'no_cancer'
+            else:
+                return 'unknown'
+        return metadata['diagnostic'].apply(extract_category)
+    elif 'tile_filename' in metadata.columns:
+        print(f"      ✅ Found 'tile_filename' column, extracting from filenames")
+        def extract_from_filename(filename):
+            if pd.isna(filename):
+                return 'unknown'
+            filename_str = str(filename).lower()
+            if any(pattern in filename_str for pattern in ['nocancer100', 'nocancer200', 'nocancer']):
+                return 'no_cancer'
+            elif any(pattern in filename_str for pattern in ['cancer100', 'cancer200', 'cancer300', 'cancer']):
+                return 'cancer'
+            else:
+                return 'unknown'
+        return metadata['tile_filename'].apply(extract_from_filename)
+    else:
+        print(f"      ⚠️  No diagnostic information found, checking all columns...")
+        # Check if any column contains diagnostic info
+        for col in metadata.columns:
+            if col.lower() in ['filename', 'file_path', 'path']:
+                print(f"      🔍 Trying column: {col}")
+                def extract_from_path(path):
+                    if pd.isna(path):
+                        return 'unknown'
+                    path_str = str(path).lower()
+                    if any(pattern in path_str for pattern in ['nocancer100', 'nocancer200', 'nocancer']):
+                        return 'no_cancer'
+                    elif any(pattern in path_str for pattern in ['cancer100', 'cancer200', 'cancer300', 'cancer']):
+                        return 'cancer'
+                    else:
+                        return 'unknown'
+                diagnostic_extracted = metadata[col].apply(extract_from_path)
+                if (diagnostic_extracted != 'unknown').any():
+                    print(f"      ✅ Successfully extracted from {col}")
+                    return diagnostic_extracted
+        
+        print(f"      ❌ No diagnostic information found")
+        return pd.Series(['unknown'] * len(metadata), index=metadata.index)
+
 def create_visualizations(features, global_labels, metadata, output_dir):
     """Create comprehensive visualizations"""
     if not VISUALIZATION_AVAILABLE:
@@ -649,6 +707,14 @@ def create_visualizations(features, global_labels, metadata, output_dir):
         viz_features = features
         viz_labels = global_labels
         viz_metadata = metadata
+    
+    # Extract diagnostic information
+    diagnostic_categories = extract_diagnostic_from_metadata(viz_metadata)
+    print(f"   📊 Diagnostic distribution:")
+    diagnostic_counts = diagnostic_categories.value_counts()
+    for diag, count in diagnostic_counts.items():
+        percentage = (count / len(diagnostic_categories)) * 100
+        print(f"      {diag}: {count:,} tiles ({percentage:.1f}%)")
     
     # Dimensionality reduction for visualization
     print(f"   🔄 Computing 2D projection...")
@@ -675,19 +741,30 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     ax1.set_ylabel(f'{method} 2')
     plt.colorbar(scatter, ax=ax1, shrink=0.8)
     
-    # Plot 2: Slides
+    # Plot 2: Diagnostic Distribution (Cancer vs No Cancer)
     ax2 = axes[0, 1]
-    slide_names = viz_metadata['slide_name'].unique()
-    slide_colors = plt.cm.Set3(np.linspace(0, 1, len(slide_names)))
-    for i, slide in enumerate(slide_names[:20]):  # Limit to 20 slides for clarity
-        slide_mask = viz_metadata['slide_name'] == slide
-        if slide_mask.any():
-            ax2.scatter(embedding_2d[slide_mask, 0], embedding_2d[slide_mask, 1], 
-                       c=[slide_colors[i]], label=slide, s=1, alpha=0.7)
-    ax2.set_title(f'Slides Distribution ({method} projection)')
+    
+    # Define colors: Red for cancer, Blue for no cancer
+    diagnostic_colors = {
+        'cancer': '#d62728',      # Rouge
+        'no_cancer': '#1f77b4',   # Bleu
+        'unknown': '#808080'      # Gris pour inconnu
+    }
+    
+    # Plot each diagnostic category
+    for diagnostic in diagnostic_categories.unique():
+        if pd.notna(diagnostic):
+            diagnostic_mask = diagnostic_categories == diagnostic
+            if diagnostic_mask.any():
+                color = diagnostic_colors.get(diagnostic, '#808080')
+                label = diagnostic.replace('_', ' ').title()
+                ax2.scatter(embedding_2d[diagnostic_mask, 0], embedding_2d[diagnostic_mask, 1], 
+                           c=color, label=label, s=1, alpha=0.7)
+    
+    ax2.set_title(f'Diagnostic Distribution ({method} projection)')
     ax2.set_xlabel(f'{method} 1')
     ax2.set_ylabel(f'{method} 2')
-    ax2.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=8)
+    ax2.legend()
     
     # Plot 3: Cluster size distribution
     ax3 = axes[1, 0]
@@ -709,6 +786,39 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'global_clustering_visualization.png', dpi=300, bbox_inches='tight')
+    plt.close()
+    
+    # Create dedicated diagnostic visualization (as requested)
+    plt.figure(figsize=(12, 10))
+    
+    # Define colors: Red for cancer, Blue for no cancer
+    diagnostic_colors = {
+        'cancer': '#d62728',      # Rouge
+        'no_cancer': '#1f77b4',   # Bleu
+        'unknown': '#808080'      # Gris pour inconnu
+    }
+    
+    # Plot each diagnostic category with larger points for better visibility
+    legend_elements = []
+    for diagnostic in diagnostic_categories.unique():
+        if pd.notna(diagnostic):
+            diagnostic_mask = diagnostic_categories == diagnostic
+            if diagnostic_mask.any():
+                color = diagnostic_colors.get(diagnostic, '#808080')
+                label = diagnostic.replace('_', ' ').title()
+                count = diagnostic_mask.sum()
+                plt.scatter(embedding_2d[diagnostic_mask, 0], embedding_2d[diagnostic_mask, 1], 
+                           c=color, label=f'{label} ({count:,} tiles)', s=2, alpha=0.7)
+    
+    plt.title(f'Global Clusters: Diagnostic Distribution\n({method} projection)', 
+              fontsize=16, fontweight='bold', pad=20)
+    plt.xlabel(f'{method} 1', fontsize=12)
+    plt.ylabel(f'{method} 2', fontsize=12)
+    plt.legend(fontsize=12, markerscale=3)  # Larger markers in legend
+    plt.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig(Path(output_dir) / 'global_clustering_diagnostic_visualization.png', dpi=300, bbox_inches='tight')
     plt.close()
     
     # Summary statistics plot
@@ -738,7 +848,7 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     plt.close()
     
     print(f"   ✅ Visualizations saved")
-    print(f"   📁 Files: global_clustering_visualization.png, clustering_statistics.png")
+    print(f"   📁 Files: global_clustering_visualization.png, global_clustering_diagnostic_visualization.png, clustering_statistics.png")
 
 def save_global_results(features, metadata, global_labels, knn_info, clustering_metrics, 
                        mapping_df, map_structure, args, total_time, output_dir):
