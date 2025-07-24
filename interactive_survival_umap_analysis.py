@@ -824,10 +824,23 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     
     # Recreate traces as standard scatter (not scattergl)  
     new_traces = []
-    for trace in fig.data:
+    for i, trace in enumerate(fig.data):
+        print(f"   🔍 Converting trace {i}: {trace.name}")
+        print(f"      Original x data type: {type(trace.x)}, length: {len(trace.x) if hasattr(trace.x, '__len__') else 'N/A'}")
+        print(f"      Original y data type: {type(trace.y)}, length: {len(trace.y) if hasattr(trace.y, '__len__') else 'N/A'}")
+        
+        # Extract data properly - handle plotly's internal data format
+        x_data = list(trace.x) if hasattr(trace.x, '__iter__') else trace.x
+        y_data = list(trace.y) if hasattr(trace.y, '__iter__') else trace.y
+        
+        # Verify data
+        if len(x_data) > 0 and len(y_data) > 0:
+            print(f"      X sample: {x_data[:3]}")
+            print(f"      Y sample: {y_data[:3]}")
+        
         new_trace = go.Scatter(
-            x=trace.x,
-            y=trace.y,
+            x=x_data,
+            y=y_data,
             mode='markers',
             marker=dict(
                 color=trace.marker.color,
@@ -845,6 +858,19 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     fig = go.Figure(data=new_traces, layout=fig.layout)
     
     print(f"   🎨 Figure converted to standard scatter with {len(fig.data)} traces")
+    
+    # Final verification of converted figure data
+    print(f"   🔍 Final figure verification:")
+    for i, trace in enumerate(fig.data):
+        if hasattr(trace, 'x') and hasattr(trace, 'y'):
+            x_len = len(trace.x) if hasattr(trace.x, '__len__') else 0
+            y_len = len(trace.y) if hasattr(trace.y, '__len__') else 0
+            print(f"      Trace {i} ({trace.name}): {x_len} x-points, {y_len} y-points")
+            if x_len > 0 and y_len > 0:
+                x_range = f"{min(trace.x):.2f} to {max(trace.x):.2f}"
+                y_range = f"{min(trace.y):.2f} to {max(trace.y):.2f}"
+                print(f"         X range: {x_range}")
+                print(f"         Y range: {y_range}")
     
     # Save UMAP as JSON and HTML components
     import plotly
