@@ -818,20 +818,11 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     
     print(f"\n🎨 Creating Visualizations")
     
-    # Sample for visualization if too large
-    max_points = 50000
-    if len(features) > max_points:
-        print(f"   📊 Sampling {max_points:,} points for visualization")
-        # Fix random seed for reproducible visualization
-        np.random.seed(42)
-        indices = np.random.choice(len(features), max_points, replace=False)
-        viz_features = features[indices]
-        viz_labels = global_labels[indices]
-        viz_metadata = metadata.iloc[indices]
-    else:
-        viz_features = features
-        viz_labels = global_labels
-        viz_metadata = metadata
+    # Use all data for visualization (no sampling)
+    print(f"   📊 Using all {len(features):,} points for visualization")
+    viz_features = features
+    viz_labels = global_labels
+    viz_metadata = metadata
     
     # Extract diagnostic information
     diagnostic_categories = extract_diagnostic_from_metadata(viz_metadata)
