@@ -491,7 +491,7 @@ def create_survival_curves_for_clusters(analysis_df, results_df, output_dir):
     
     output_path = Path(output_dir)
     survival_curves_dir = output_path / 'survival_curves'
-    survival_curves_dir.mkdir(exist_ok=True)
+    survival_curves_dir.mkdir(parents=True, exist_ok=True)
     
     cluster_cols = [col for col in analysis_df.columns if isinstance(col, (int, float)) or str(col).isdigit()]
     survival_data = {}
