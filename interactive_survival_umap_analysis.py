@@ -934,19 +934,74 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         print(f"   ❌ UMAP DataFrame is empty!")
         return None
     
-    # Create Plotly UMAP visualization
+    # Calculate survival intensity for gradient coloring
+    print(f"   🎨 Creating survival intensity gradient...")
+    
+    def calculate_survival_intensity(row):
+        """Calculate survival intensity score for gradient coloring"""
+        p_val = row['p_value'] if not pd.isna(row['p_value']) else 1.0
+        effect_size = abs(row['effect_size']) if not pd.isna(row['effect_size']) else 0.0
+        favors = row['favors']
+        significant = row['significant']
+        
+        # Calculate intensity based on significance and effect size
+        if not significant:
+            return 0.0  # Neutral (gray)
+        
+        # -log10(p_value) for significance strength
+        log_p = -np.log10(max(p_val, 1e-10))  # Avoid log(0)
+        
+        # Normalize effect size (cap at 3.0 for extreme values)
+        norm_effect = min(effect_size, 3.0) / 3.0
+        
+        # Combine significance and effect size
+        intensity = (log_p / 10.0 + norm_effect) / 2.0  # Scale to [0,1]
+        intensity = min(intensity, 1.0)  # Cap at 1.0
+        
+        # Direction: positive for good survival, negative for bad survival
+        if favors == 'good_survival':
+            return intensity  # Positive (blue direction)
+        elif favors == 'bad_survival':
+            return -intensity  # Negative (red direction)
+        else:
+            return 0.0  # Neutral
+    
+    # Apply intensity calculation
+    umap_df['survival_intensity'] = umap_df.apply(calculate_survival_intensity, axis=1)
+    
+    # Create custom colors based on intensity
+    def intensity_to_color(intensity):
+        """Convert survival intensity to color"""
+        if intensity == 0:
+            return '#808080'  # Gray for non-significant
+        elif intensity > 0:
+            # Blue gradient for good survival (darker = more significant)
+            alpha = abs(intensity)
+            blue_val = int(255 * (1 - alpha * 0.7))  # From light blue to dark blue
+            return f'rgb({blue_val}, {blue_val}, 255)'
+        else:
+            # Red gradient for bad survival (darker = more significant)
+            alpha = abs(intensity)
+            red_val = int(255 * (1 - alpha * 0.7))  # From light red to dark red
+            return f'rgb(255, {red_val}, {red_val})'
+    
+    umap_df['color'] = umap_df['survival_intensity'].apply(intensity_to_color)
+    
+    print(f"   📊 Intensity range: {umap_df['survival_intensity'].min():.3f} to {umap_df['survival_intensity'].max():.3f}")
+    
+    # Create Plotly UMAP visualization with gradient coloring
     fig = px.scatter(
         umap_df, 
         x='x', y='y', 
-        color='favors',
-        color_discrete_map={
-            'good_survival': '#28a745',
-            'bad_survival': '#dc3545', 
-            'unknown': '#6c757d'
-        },
-        # Remove size variation - make all points visible
-        hover_data=['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size'],
-        title="Interactive UMAP - Clusters by Survival Association"
+        color='survival_intensity',
+        color_continuous_scale=[
+            [0, '#FF6B6B'],      # Red for bad survival
+            [0.5, '#808080'],    # Gray for neutral
+            [1, '#4ECDC4']       # Teal/Blue for good survival
+        ],
+        color_continuous_midpoint=0,
+        hover_data=['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors'],
+        title="Interactive UMAP - Survival Association Intensity"
     )
     
     fig.update_traces(
@@ -960,18 +1015,73 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                      "Cells: %{customdata[2]}<br>" +
                      "p-value: %{customdata[3]:.3f}<br>" +
                      "Effect size: %{customdata[4]:.3f}<br>" +
+                     "Association: %{customdata[5]}<br>" +
                      "<extra></extra>"
     )
+    
+    # Add aura effect for significant clusters
+    print(f"   ✨ Adding aura effects for significant clusters...")
+    
+    # Find cluster centers for significant clusters
+    significant_clusters = umap_df[umap_df['significant'] == True]
+    if len(significant_clusters) > 0:
+        cluster_centers = significant_clusters.groupby('cluster').agg({
+            'x': 'mean',
+            'y': 'mean',
+            'survival_intensity': 'first',
+            'favors': 'first',
+            'p_value': 'first'
+        }).reset_index()
+        
+        print(f"   ✨ Adding aura for {len(cluster_centers)} significant clusters")
+        
+        # Add aura circles
+        for _, center in cluster_centers.iterrows():
+            cluster_id = center['cluster']
+            x_center = center['x']
+            y_center = center['y']
+            intensity = abs(center['survival_intensity'])
+            
+            # Determine aura color based on survival association
+            if center['favors'] == 'good_survival':
+                aura_color = 'rgba(76, 205, 196, 0.2)'  # Teal with transparency
+            else:
+                aura_color = 'rgba(255, 107, 107, 0.2)'  # Red with transparency
+            
+            # Aura size based on significance (larger = more significant)
+            aura_size = 15 + (intensity * 25)  # Base size + intensity scaling
+            
+            # Add aura circle
+            fig.add_shape(
+                type="circle",
+                xref="x", yref="y",
+                x0=x_center - aura_size, y0=y_center - aura_size,
+                x1=x_center + aura_size, y1=y_center + aura_size,
+                fillcolor=aura_color,
+                line=dict(color=aura_color.replace('0.2', '0.4'), width=1),
+                layer="below"
+            )
+            
+        print(f"   ✨ Aura effects added for significant clusters")
+    else:
+        print(f"   ⚠️  No significant clusters found for aura effects")
     
     fig.update_layout(
         width=800,
         height=600,
-        showlegend=True,
-        legend=dict(title="Survival Association"),
+        showlegend=False,  # Hide legend since we have colorbar
         xaxis_title="UMAP 1",
         yaxis_title="UMAP 2",
         # Optimize for large datasets
-        hovermode='closest'
+        hovermode='closest',
+        coloraxis_colorbar=dict(
+            title="Survival Association<br>Intensity",
+            titleside="right",
+            tickmode="array",
+            tickvals=[-1, -0.5, 0, 0.5, 1],
+            ticktext=["Strong<br>Bad Survival", "Weak<br>Bad Survival", "Neutral", "Weak<br>Good Survival", "Strong<br>Good Survival"],
+            len=0.7
+        )
     )
     
     # Convert to regular scatter for better compatibility
@@ -1091,6 +1201,28 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 margin: 0;
                 font-size: 24px;
                 text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+            }}
+            
+            .legend-info {{
+                background: rgba(255,255,255,0.95);
+                padding: 10px;
+                border-radius: 8px;
+                margin: 10px 0;
+                font-size: 12px;
+                box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            }}
+            
+            .color-legend {{
+                display: flex;
+                align-items: center;
+                margin: 5px 0;
+            }}
+            
+            .color-dot {{
+                width: 12px;
+                height: 12px;
+                border-radius: 50%;
+                margin-right: 8px;
             }}
             
             .container {{
@@ -1235,13 +1367,31 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     <body>
         <div class="header">
             <h1>🔬 Interactive Survival UMAP Analysis</h1>
-            <p>Click on clusters in the UMAP to explore survival curves and cell samples</p>
+            <p>Gradient heatmap showing survival association intensity • Click clusters to explore curves and samples</p>
         </div>
         
         <div class="container">
             <div class="left-panel">
+                <div class="legend-info">
+                    <h4 style="margin: 0 0 8px 0;">🎨 Color Legend</h4>
+                    <div class="color-legend">
+                        <div class="color-dot" style="background: #FF6B6B;"></div>
+                        <span><strong>Red:</strong> Associated with bad survival (darker = stronger)</span>
+                    </div>
+                    <div class="color-legend">
+                        <div class="color-dot" style="background: #4ECDC4;"></div>
+                        <span><strong>Blue:</strong> Associated with good survival (darker = stronger)</span>
+                    </div>
+                    <div class="color-legend">
+                        <div class="color-dot" style="background: #808080;"></div>
+                        <span><strong>Gray:</strong> No significant survival association</span>
+                    </div>
+                    <div style="margin-top: 8px; font-style: italic;">
+                        ✨ <strong>Aura effects:</strong> Significant clusters have glowing halos
+                    </div>
+                </div>
                 <div id="umap-container">
-                    <div id="{umap_div_id}" style="width:100%; height:100%;"></div>
+                    <div id="{umap_div_id}" style="width:100%; height:calc(100% - 120px);"></div>
                 </div>
             </div>
             
