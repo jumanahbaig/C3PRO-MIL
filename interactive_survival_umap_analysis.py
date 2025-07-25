@@ -1018,6 +1018,9 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     # BETTER APPROACH: Use different markers and sizes for significant clusters
     print(f"   ⭐ Styling significant clusters with enhanced markers...")
     
+    # Import plotly.graph_objects locally to avoid scope issues
+    import plotly.graph_objects as go
+    
     # Prepare marker properties based on significance
     umap_df['marker_size'] = umap_df.apply(lambda row: 
         8 if row['significant'] else 3, axis=1)  # Larger for significant
