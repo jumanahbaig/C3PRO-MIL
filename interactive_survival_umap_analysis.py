@@ -1075,12 +1075,16 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         # Optimize for large datasets
         hovermode='closest',
         coloraxis_colorbar=dict(
-            title="Survival Association<br>Intensity",
-            titleside="right",
+            title=dict(
+                text="Survival Association<br>Intensity",
+                side="right"
+            ),
             tickmode="array",
             tickvals=[-1, -0.5, 0, 0.5, 1],
             ticktext=["Strong<br>Bad Survival", "Weak<br>Bad Survival", "Neutral", "Weak<br>Good Survival", "Strong<br>Good Survival"],
-            len=0.7
+            len=0.7,
+            thickness=15,
+            x=1.02
         )
     )
     
