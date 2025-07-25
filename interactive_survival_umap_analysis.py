@@ -1025,7 +1025,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     umap_df['marker_size'] = umap_df.apply(lambda row: 
         12 if row['significant'] else 4, axis=1)  # Much larger for significant
     
-    # Create symbol array for all points
+    # Create symbol array for all points - ensure they're Python lists, not numpy arrays
     symbols = []
     sizes = []
     line_widths = []
@@ -1043,6 +1043,14 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             line_widths.append(0)
             line_colors.append('rgba(0,0,0,0)')  # No border
     
+    # Ensure all data is JSON-serializable (convert numpy arrays to lists)
+    x_coords = umap_df['x'].tolist()
+    y_coords = umap_df['y'].tolist()
+    colors = umap_df['survival_intensity'].tolist()
+    
+    # Convert customdata to lists
+    customdata_list = umap_df[['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors', 'significant']].values.tolist()
+    
     print(f"   📊 Total points: {len(umap_df)}")
     print(f"   ⭐ Significant points: {sum(umap_df['significant'])}")
     
@@ -1050,11 +1058,11 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
     fig.data = []
     
     fig.add_trace(go.Scatter(
-        x=umap_df['x'],
-        y=umap_df['y'],
+        x=x_coords,  # Use converted lists
+        y=y_coords,  # Use converted lists
         mode='markers',
         marker=dict(
-            color=umap_df['survival_intensity'],
+            color=colors,  # Use converted list
             colorscale=[
                 [0.0, '#8B0000'],    # Dark red for strong bad survival
                 [0.2, '#DC143C'],    # Medium red
@@ -1066,10 +1074,10 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
             ],
             cmin=-intensity_range,
             cmax=intensity_range,
-            symbol=symbols,  # Stars for significant, circles for others
-            size=sizes,      # Larger for significant
+            symbol=symbols,  # Already Python lists
+            size=sizes,      # Already Python lists
             opacity=0.8,
-            line=dict(width=line_widths, color=line_colors),  # Gold border for significant
+            line=dict(width=line_widths, color=line_colors),  # Already Python lists
             colorbar=dict(
                 title=dict(
                     text="Survival Association Intensity",
@@ -1085,7 +1093,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 ticktext=["Strong Bad", "Weak Bad", "Neutral", "Weak Good", "Strong Good"]
             )
         ),
-        customdata=umap_df[['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors', 'significant']].values,
+        customdata=customdata_list,  # Use converted list
         hovertemplate="<b>%{customdata[6]|ternary:⭐ SIGNIFICANT:|} Cluster %{customdata[0]}</b><br>" +
                      "Cases: %{customdata[1]}<br>" +
                      "Cells: %{customdata[2]}<br>" +
