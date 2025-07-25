@@ -680,6 +680,8 @@ def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, outpu
                         for idx, row in sampled.iterrows():
                             if 'tile_filename' in row and pd.notna(row['tile_filename']):
                                 source_path = Path(row['tile_filename'])
+                                print(f"            🔍 Checking source: {source_path}")
+                                
                                 if source_path.exists():
                                     dest_filename = f"global_{global_cluster_id:02d}_phase1_{slide_name}_{phase1_cluster_id:03d}_{source_path.name}"
                                     dest_path = dest_dir / dest_filename
@@ -689,13 +691,54 @@ def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, outpu
                                         shutil.copy2(source_path, dest_path)
                                         collected_samples.append(f'cluster_samples/cluster_{global_cluster_id:02d}/{dest_filename}')
                                         total_collected += 1
+                                        print(f"            ✅ Copied: {source_path.name} → {dest_filename}")
                                     except Exception as e:
                                         print(f"         ⚠️  Failed to copy {source_path.name}: {e}")
+                                else:
+                                    print(f"            ❌ Source not found: {source_path}")
+                                    # Try alternative path constructions
+                                    alternative_paths = [
+                                        # Maybe the path is relative to phase1_dir
+                                        phase1_path / row['tile_filename'],
+                                        # Maybe it's just the filename in the cluster dir
+                                        cluster_dir / source_path.name,
+                                        # Maybe it's relative to slide dir
+                                        phase1_path / slide_name / source_path.name,
+                                        # Maybe the tile_filename is just relative path without extension
+                                        Path(str(source_path) + '.jpg') if not source_path.suffix else source_path
+                                    ]
+                                    
+                                    for alt_path in alternative_paths:
+                                        if alt_path.exists():
+                                            print(f"            🔄 Found alternative: {alt_path}")
+                                            dest_filename = f"global_{global_cluster_id:02d}_phase1_{slide_name}_{phase1_cluster_id:03d}_{alt_path.name}"
+                                            dest_path = dest_dir / dest_filename
+                                            
+                                            try:
+                                                import shutil
+                                                shutil.copy2(alt_path, dest_path)
+                                                collected_samples.append(f'cluster_samples/cluster_{global_cluster_id:02d}/{dest_filename}')
+                                                total_collected += 1
+                                                print(f"            ✅ Copied (alt): {alt_path.name} → {dest_filename}")
+                                                break
+                                            except Exception as e:
+                                                print(f"         ⚠️  Failed to copy alternative {alt_path.name}: {e}")
+                                                continue
                         
                 except Exception as e:
                     print(f"         ⚠️  Failed to load {cluster_npz}: {e}")
                     continue
             
+        # If no samples collected, create dummy entries for testing
+        if len(collected_samples) == 0:
+            print(f"         ⚠️  No samples found for global cluster {global_cluster_id}, creating dummy placeholder")
+            # Create a dummy placeholder to test the interface
+            dummy_dir = samples_output / f"cluster_{global_cluster_id:02d}"
+            dummy_dir.mkdir(exist_ok=True)
+            dummy_file = dummy_dir / f"dummy_cluster_{global_cluster_id:02d}.txt"
+            dummy_file.write_text(f"No images available for cluster {global_cluster_id}")
+            collected_samples.append(f'cluster_samples/cluster_{global_cluster_id:02d}/dummy_cluster_{global_cluster_id:02d}.txt')
+        
         cluster_samples_info[str(global_cluster_id)] = collected_samples
         print(f"         ✅ Collected {len(collected_samples)} samples for global cluster {global_cluster_id}")
     
@@ -1368,12 +1411,21 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                 console.log('Available sample keys:', Object.keys(clusterSamples));
                 
                 if (clusterSamples[clusterKey]) {{
+                    console.log('Found samples for cluster:', clusterKey, 'Count:', clusterSamples[clusterKey].length);
+                    console.log('Sample paths:', clusterSamples[clusterKey]);
                     html += '<h4>🔬 Representative Cell Samples</h4>';
                     html += '<div class="samples-container">';
                     
                     clusterSamples[clusterKey].forEach((imagePath, index) => {{
                         html += `<div class="sample-tile">`;
-                        html += `<img src="${{imagePath}}" alt="Sample ${{index + 1}}" loading="lazy">`;
+                        if (imagePath.endsWith('.txt')) {{
+                            // Handle dummy placeholders
+                            html += `<div style="padding: 10px; text-align: center; background: #f0f0f0; border-radius: 4px;">No images available</div>`;
+                        }} else {{
+                            html += `<img src="${{imagePath}}" alt="Sample ${{index + 1}}" loading="lazy" 
+                                       onerror="this.style.display='none'; this.nextSibling.style.display='block';">`;
+                            html += `<div style="display:none; padding: 10px; text-align: center; background: #ffebee; border-radius: 4px; font-size: 11px;">Image not found<br/>${{imagePath}}</div>`;
+                        }}
                         html += '</div>';
                     }});
                     
