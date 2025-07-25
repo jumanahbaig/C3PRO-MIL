@@ -1584,7 +1584,7 @@ def main():
     parser.add_argument('--survival-data', help='Path to survival data (auto-detected if not provided)')
     parser.add_argument('--survival-threshold', type=float, default=12, help='Survival threshold in months (default: 12)')
     parser.add_argument('--output-dir', default='interactive_survival_analysis', help='Output directory')
-    parser.add_argument('--phase1-dir', help='Path to Phase 1 results directory for tile samples (auto-detected if not specified)')
+    parser.add_argument('--phase1-dir', help='Path to Phase 1 per-slide clustering results (e.g., ./output/KNN_perslide) for tile samples extraction')
     
     args = parser.parse_args()
     
@@ -1639,10 +1639,14 @@ def main():
         
         # Add default search paths for Phase 1
         possible_dirs.extend([
+            'output/KNN_perslide',                     # NEW: Actual Phase 1 location
             'output/phase1_results',
             'phase1_results', 
             'output/hierarchical_results/phase1_results',
-            '../phase1_results'
+            'output/per_slide_results',                # Alternative name
+            '../phase1_results',
+            './KNN_perslide',                         # Direct path variation
+            'KNN_perslide'
         ])
         
         for dir_path in possible_dirs:
@@ -1654,6 +1658,7 @@ def main():
         print(f"✅ Auto-detected Phase 1 results for tile samples: {phase1_dir}")
     else:
         print("⚠️  No Phase 1 results directory found - samples will be skipped")
+        print("   💡 To specify manually, use: --phase1-dir ./output/KNN_perslide")
     
     print(f"Clustering directory: {args.clustering_dir or 'Auto-detected'}")
     print(f"Clustering results: {clustering_file}")
