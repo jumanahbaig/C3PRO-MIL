@@ -1015,218 +1015,119 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         title="Interactive UMAP - Survival Association Intensity"
     )
     
-    # BETTER APPROACH: Use different markers and sizes for significant clusters
-    print(f"   ⭐ Styling significant clusters with enhanced markers...")
+    # CORRECTED: Single trace with conditional markers
+    print(f"   ⭐ Creating unified scatter with conditional markers...")
     
     # Import plotly.graph_objects locally to avoid scope issues
     import plotly.graph_objects as go
     
     # Prepare marker properties based on significance
     umap_df['marker_size'] = umap_df.apply(lambda row: 
-        8 if row['significant'] else 3, axis=1)  # Larger for significant
+        12 if row['significant'] else 4, axis=1)  # Much larger for significant
     
-    umap_df['marker_symbol'] = umap_df.apply(lambda row: 
-        'star' if row['significant'] else 'circle', axis=1)  # Stars for significant
+    # Create symbol array for all points
+    symbols = []
+    sizes = []
+    line_widths = []
+    line_colors = []
     
-    umap_df['marker_line_width'] = umap_df.apply(lambda row: 
-        2 if row['significant'] else 0, axis=1)  # Border for significant
+    for _, row in umap_df.iterrows():
+        if row['significant']:
+            symbols.append('star')
+            sizes.append(12)
+            line_widths.append(2)
+            line_colors.append('#FFD700')  # Gold border
+        else:
+            symbols.append('circle')
+            sizes.append(4)
+            line_widths.append(0)
+            line_colors.append('rgba(0,0,0,0)')  # No border
     
-    umap_df['marker_line_color'] = umap_df.apply(lambda row: 
-        '#FFD700' if row['significant'] else 'rgba(0,0,0,0)', axis=1)  # Gold border for significant
+    print(f"   📊 Total points: {len(umap_df)}")
+    print(f"   ⭐ Significant points: {sum(umap_df['significant'])}")
     
-    # Clear the figure and recreate with custom markers
+    # Clear the figure and create single unified trace
     fig.data = []
     
-    # Separate significant and non-significant points
-    significant_mask = umap_df['significant'] == True
-    non_significant = umap_df[~significant_mask]
-    significant = umap_df[significant_mask]
-    
-    print(f"   📊 Non-significant points: {len(non_significant)}")
-    print(f"   ⭐ Significant points: {len(significant)}")
-    
-    # Add non-significant points first (so they appear behind)
-    if len(non_significant) > 0:
-        fig.add_trace(go.Scatter(
-            x=non_significant['x'],
-            y=non_significant['y'],
-            mode='markers',
-            marker=dict(
-                color=non_significant['survival_intensity'],
-                colorscale=[
-                    [0, '#DC143C'],      # Dark red for bad survival
-                    [0.2, '#FF6B6B'],    # Light red
-                    [0.4, '#FFB6B6'],    # Very light red
-                    [0.5, '#D3D3D3'],    # Light gray for neutral
-                    [0.6, '#B6E5E5'],    # Very light blue
-                    [0.8, '#4ECDC4'],    # Light blue
-                    [1, '#008B8B']       # Dark teal for good survival
-                ],
-                cmin=-intensity_range,
-                cmax=intensity_range,
-                size=3,
-                opacity=0.6,
-                line=dict(width=0),
-                colorbar=dict(
-                    title=dict(
-                        text="Survival Association<br>Intensity",
-                        side="right"
-                    ),
-                    tickmode="array",
-                    tickvals=[-intensity_range, -intensity_range/2, 0, intensity_range/2, intensity_range],
-                    ticktext=["Strong<br>Bad", "Weak<br>Bad", "Neutral", "Weak<br>Good", "Strong<br>Good"],
-                    len=0.7,
-                    thickness=15,
-                    x=1.02
-                )
-            ),
-            customdata=non_significant[['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors']].values,
-            hovertemplate="<b>Cluster %{customdata[0]}</b><br>" +
-                         "Cases: %{customdata[1]}<br>" +
-                         "Cells: %{customdata[2]}<br>" +
-                         "p-value: %{customdata[3]:.3f}<br>" +
-                         "Effect size: %{customdata[4]:.3f}<br>" +
-                         "Association: %{customdata[5]}<br>" +
-                         "<extra></extra>",
-            name="Non-significant",
-            showlegend=False
-        ))
-    
-    # Add significant points with special styling
-    if len(significant) > 0:
-        fig.add_trace(go.Scatter(
-            x=significant['x'],
-            y=significant['y'],
-            mode='markers',
-            marker=dict(
-                color=significant['survival_intensity'],
-                colorscale=[
-                    [0, '#DC143C'],      # Dark red for bad survival
-                    [0.2, '#FF6B6B'],    # Light red
-                    [0.4, '#FFB6B6'],    # Very light red
-                    [0.5, '#D3D3D3'],    # Light gray for neutral
-                    [0.6, '#B6E5E5'],    # Very light blue
-                    [0.8, '#4ECDC4'],    # Light blue
-                    [1, '#008B8B']       # Dark teal for good survival
-                ],
-                cmin=-intensity_range,
-                cmax=intensity_range,
-                symbol='star',  # Stars for significant clusters!
-                size=8,  # Larger size
-                opacity=0.9,
-                line=dict(width=2, color='#FFD700'),  # Gold border
-                colorbar=dict(
-                    title=dict(
-                        text="Survival Association<br>Intensity",
-                        side="right"
-                    ),
-                    tickmode="array",
-                    tickvals=[-intensity_range, -intensity_range/2, 0, intensity_range/2, intensity_range],
-                    ticktext=["Strong<br>Bad", "Weak<br>Bad", "Neutral", "Weak<br>Good", "Strong<br>Good"],
-                    len=0.7,
-                    thickness=15,
-                    x=1.02
-                )
-            ),
-            customdata=significant[['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors']].values,
-            hovertemplate="<b>⭐ SIGNIFICANT Cluster %{customdata[0]}</b><br>" +
-                         "Cases: %{customdata[1]}<br>" +
-                         "Cells: %{customdata[2]}<br>" +
-                         "p-value: %{customdata[3]:.3f}<br>" +
-                         "Effect size: %{customdata[4]:.3f}<br>" +
-                         "Association: %{customdata[5]}<br>" +
-                         "<extra></extra>",
-            name="Significant (p<0.05)",
-            showlegend=True
-        ))
+    fig.add_trace(go.Scatter(
+        x=umap_df['x'],
+        y=umap_df['y'],
+        mode='markers',
+        marker=dict(
+            color=umap_df['survival_intensity'],
+            colorscale=[
+                [0.0, '#8B0000'],    # Dark red for strong bad survival
+                [0.2, '#DC143C'],    # Medium red
+                [0.4, '#FF6B6B'],    # Light red  
+                [0.5, '#D3D3D3'],    # Gray for neutral
+                [0.6, '#87CEEB'],    # Light blue
+                [0.8, '#4ECDC4'],    # Medium blue
+                [1.0, '#006400']     # Dark green for strong good survival
+            ],
+            cmin=-intensity_range,
+            cmax=intensity_range,
+            symbol=symbols,  # Stars for significant, circles for others
+            size=sizes,      # Larger for significant
+            opacity=0.8,
+            line=dict(width=line_widths, color=line_colors),  # Gold border for significant
+            colorbar=dict(
+                title=dict(
+                    text="Survival Association Intensity",
+                    side="top"
+                ),
+                orientation="h",  # Horizontal colorbar
+                x=0.1,
+                y=-0.15,  # Below the plot
+                len=0.8,
+                thickness=20,
+                tickmode="array",
+                tickvals=[-intensity_range, -intensity_range/2, 0, intensity_range/2, intensity_range],
+                ticktext=["Strong Bad", "Weak Bad", "Neutral", "Weak Good", "Strong Good"]
+            )
+        ),
+        customdata=umap_df[['cluster', 'n_cases', 'n_cells', 'p_value', 'effect_size', 'favors', 'significant']].values,
+        hovertemplate="<b>%{customdata[6]|ternary:⭐ SIGNIFICANT:|} Cluster %{customdata[0]}</b><br>" +
+                     "Cases: %{customdata[1]}<br>" +
+                     "Cells: %{customdata[2]}<br>" +
+                     "p-value: %{customdata[3]:.3f}<br>" +
+                     "Effect size: %{customdata[4]:.3f}<br>" +
+                     "Association: %{customdata[5]}<br>" +
+                     "Intensity: %{marker.color:.3f}<br>" +
+                     "<extra></extra>",
+        name="All Clusters",
+        showlegend=False
+    ))
         
-        print(f"   ⭐ Enhanced {len(significant)} significant clusters with stars and gold borders")
+    print(f"   ✅ Created unified scatter with gradient coloring and star markers for significant clusters")
     
     fig.update_layout(
         width=800,
-        height=600,
-        showlegend=True,  # Show legend for significant clusters
+        height=650,  # Increased height for bottom colorbar
+        showlegend=False,  # No legend needed since we have colorbar
         xaxis_title="UMAP 1",
         yaxis_title="UMAP 2",
         # Optimize for large datasets
         hovermode='closest',
-        legend=dict(
-            x=0.02,
-            y=0.98,
-            bgcolor="rgba(255,255,255,0.8)",
-            bordercolor="gray",
-            borderwidth=1
+        margin=dict(b=100),  # Bottom margin for colorbar
+        title=dict(
+            text="Interactive UMAP - Survival Association Intensity",
+            x=0.5,
+            xanchor='center'
         )
     )
     
-    # Convert to regular scatter for better compatibility
-    import plotly.graph_objects as go
+    # Figure is already properly created with go.Scatter
+    print(f"   🎨 Figure created with single trace containing {len(umap_df)} points")
     
-    # Recreate traces as standard scatter (not scattergl)  
-    new_traces = []
-    for i, trace in enumerate(fig.data):
-        print(f"   🔍 Converting trace {i}: {trace.name}")
-        print(f"      Original x data type: {type(trace.x)}, length: {len(trace.x) if hasattr(trace.x, '__len__') else 'N/A'}")
-        print(f"      Original y data type: {type(trace.y)}, length: {len(trace.y) if hasattr(trace.y, '__len__') else 'N/A'}")
-        
-        # Extract data properly - handle plotly's internal data format
-        x_data = [float(x) for x in trace.x] if hasattr(trace.x, '__iter__') else trace.x
-        y_data = [float(y) for y in trace.y] if hasattr(trace.y, '__iter__') else trace.y
-        
-        # Verify data
-        if len(x_data) > 0 and len(y_data) > 0:
-            print(f"      X sample (converted to float): {x_data[:3]}")
-            print(f"      Y sample (converted to float): {y_data[:3]}")
-            print(f"      X data types: {[type(x).__name__ for x in x_data[:3]]}")
-            print(f"      Y data types: {[type(y).__name__ for y in y_data[:3]]}")
-        
-        # Extract and convert customdata properly
-        customdata = None
-        if hasattr(trace, 'customdata') and trace.customdata is not None:
-            if hasattr(trace.customdata, '__iter__') and len(trace.customdata) > 0:
-                # Convert numpy arrays to lists of native Python types
-                customdata = []
-                for row in trace.customdata:
-                    if hasattr(row, '__iter__'):
-                        converted_row = [float(x) if isinstance(x, (int, float, np.number)) else x for x in row]
-                        customdata.append(converted_row)
-                    else:
-                        customdata.append(row)
-                print(f"      Customdata sample: {customdata[0] if customdata else 'None'}")
-        
-        new_trace = go.Scatter(
-            x=x_data,
-            y=y_data,
-            mode='markers',
-            marker=dict(
-                color=trace.marker.color,
-                size=4,
-                opacity=0.8,
-                line=dict(width=0)
-            ),
-            name=trace.name,
-            customdata=customdata,
-            hovertemplate=trace.hovertemplate
-        )
-        new_traces.append(new_trace)
-    
-    # Create new figure with standard scatter traces
-    fig = go.Figure(data=new_traces, layout=fig.layout)
-    
-    print(f"   🎨 Figure converted to standard scatter with {len(fig.data)} traces")
-    
-    # Final verification of converted figure data
-    print(f"   🔍 Final figure verification:")
-    for i, trace in enumerate(fig.data):
-        if hasattr(trace, 'x') and hasattr(trace, 'y'):
-            x_len = len(trace.x) if hasattr(trace.x, '__len__') else 0
-            y_len = len(trace.y) if hasattr(trace.y, '__len__') else 0
-            print(f"      Trace {i} ({trace.name}): {x_len} x-points, {y_len} y-points")
-            if x_len > 0 and y_len > 0:
-                x_range = f"{min(trace.x):.2f} to {max(trace.x):.2f}"
-                y_range = f"{min(trace.y):.2f} to {max(trace.y):.2f}"
-                print(f"         X range: {x_range}")
-                print(f"         Y range: {y_range}")
+    # Final verification
+    if len(fig.data) > 0:
+        trace = fig.data[0]
+        print(f"   🔍 Final figure verification:")
+        print(f"      Total points: {len(trace.x) if hasattr(trace.x, '__len__') else 0}")
+        print(f"      Marker symbols: {len(set(trace.marker.symbol)) if hasattr(trace.marker, 'symbol') else 'single type'} unique types")
+        print(f"      Color range: {min(trace.marker.color):.3f} to {max(trace.marker.color):.3f}")
+    else:
+        print(f"   ⚠️  No traces in figure!")
     
     # Save UMAP as JSON and HTML components
     import plotly
@@ -1447,24 +1348,27 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
         
         <div class="container">
             <div class="left-panel">
-                <div class="legend-info">
-                    <h4 style="margin: 0 0 8px 0;">🎨 Color Legend</h4>
-                    <div class="color-legend">
-                        <div class="color-dot" style="background: #FF6B6B;"></div>
-                        <span><strong>Red:</strong> Associated with bad survival (darker = stronger)</span>
+                                    <div class="legend-info">
+                        <h4 style="margin: 0 0 8px 0;">🎨 Survival Association Heatmap</h4>
+                        <div class="color-legend">
+                            <div class="color-dot" style="background: #8B0000;"></div>
+                            <span><strong>Dark Red:</strong> Strong association with bad survival</span>
+                        </div>
+                        <div class="color-legend">
+                            <div class="color-dot" style="background: #D3D3D3;"></div>
+                            <span><strong>Gray:</strong> No significant survival association</span>
+                        </div>
+                        <div class="color-legend">
+                            <div class="color-dot" style="background: #006400;"></div>
+                            <span><strong>Dark Green:</strong> Strong association with good survival</span>
+                        </div>
+                        <div style="margin-top: 8px; font-style: italic;">
+                            ⭐ <strong>Significant clusters:</strong> Shown as large gold-bordered stars
+                        </div>
+                        <div style="margin-top: 4px; font-size: 11px; color: #666;">
+                            Color scale shown in horizontal bar below the plot
+                        </div>
                     </div>
-                    <div class="color-legend">
-                        <div class="color-dot" style="background: #4ECDC4;"></div>
-                        <span><strong>Blue:</strong> Associated with good survival (darker = stronger)</span>
-                    </div>
-                    <div class="color-legend">
-                        <div class="color-dot" style="background: #808080;"></div>
-                        <span><strong>Gray:</strong> No significant survival association</span>
-                    </div>
-                    <div style="margin-top: 8px; font-style: italic;">
-                        ⭐ <strong>Significant clusters:</strong> Shown as gold-bordered stars (p < 0.05)
-                    </div>
-                </div>
                 <div id="umap-container">
                     <div id="{umap_div_id}" style="width:100%; height:calc(100% - 120px);"></div>
                 </div>
