@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
 """
-Phase 2: Global KNN + Leiden Clustering - Hierarchical Pipeline
-Consolidation of Phase 1 results into global "Map Ultime" structure
+Phase 2: Global Crude + High Resolution Clustering - Hierarchical Pipeline
+Consolidation of Phase 1 results with global crude+high clustering approach
 
-This script aggregates representative tiles from Phase 1 per-slide clustering
-and performs global KNN + Leiden clustering for biological consolidation.
+This script aggregates representative tiles from Phase 1 crude+high clustering
+and performs global crude+high clustering for final biological consolidation.
 
 Usage:
     python lambda_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --k-neighbors 40 \
-        --leiden-resolution 1.0 \
+        --crude-resolutions 0.1,0.2,0.3 \
+        --high-resolution-factor 1.5 \
         --output-dir global_clustering_results \
-        --create-map-structure \
+        --seed-cluster-validation \
         --gpu-mode
 
 Key Features:
-    - Aggregates all Phase 1 sampled tiles (~100K tiles expected)
-    - Global KNN graph construction (K=40 for consolidation)
-    - Leiden clustering on representative tiles
-    - Creates "Map Ultime" structure for David Knapp integration
-    - Traceability: local_cluster → global_cluster mapping
+    - Aggregates all Phase 1 sampled tiles (~100K-200K tiles expected)
+    - Global crude clustering with LISI optimization
+    - High resolution clustering on crude cluster subsets
+    - seedCluster validation for reproducibility assessment
+    - Traceability: slide → local_cluster → global_cluster mapping
     - GPU acceleration with CPU fallback
-    - Remapping API for new tile assignment
+    - Enhanced biological discovery through two-stage approach
 
 Copyright (c) 2024 Maxence PELLOUX
 """
@@ -45,6 +46,27 @@ from collections import defaultdict
 import shutil
 warnings.filterwarnings("ignore")
 
+# LISI score computation (adapted from R implementation)
+try:
+    from sklearn.metrics.pairwise import pairwise_distances
+    from scipy.spatial.distance import pdist, squareform
+    LISI_AVAILABLE = True
+    print("LISI score computation available")
+except ImportError:
+    LISI_AVAILABLE = False
+    print("LISI score computation not available")
+
+# seedCluster implementation (adapted from R)
+try:
+    from scipy.stats import pearsonr, spearmanr
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
+    SEED_CLUSTER_AVAILABLE = True
+    print("seedCluster validation available")
+except ImportError:
+    SEED_CLUSTER_AVAILABLE = False
+    print("seedCluster validation not available")
+
 # Core ML and graph libraries
 try:
     import scanpy as sc
@@ -53,9 +75,9 @@ try:
     from sklearn.metrics import silhouette_score
     from scipy.sparse import csr_matrix
     SCANPY_AVAILABLE = True
-    print("✅ Scanpy + igraph available for Leiden clustering")
+    print("Scanpy + igraph available for Leiden clustering")
 except ImportError as e:
-    print(f"❌ Scanpy/igraph not available: {e}")
+    print(f"Scanpy/igraph not available: {e}")
     print("Install with: pip install scanpy igraph-python leidenalg")
     sys.exit(1)
 
@@ -78,29 +100,29 @@ except ImportError:
 try:
     from scipy.stats import fisher_exact, chi2_contingency
     SCIPY_AVAILABLE = True
-    print("✅ Scipy available for statistical tests")
+    print("Scipy available for statistical tests")
 except ImportError:
     SCIPY_AVAILABLE = False
-    print("⚠️  Scipy not available - statistical tests will be limited")
+    print("Scipy not available - statistical tests will be limited")
 
 # GPU acceleration imports (optional)
 try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
     import cupy as cp
     GPU_AVAILABLE = True
-    print("✅ GPU libraries (cuML) loaded successfully")
+    print("GPU libraries (cuML) loaded successfully")
 except ImportError:
     GPU_AVAILABLE = False
-    print("⚠️  GPU libraries not available - using CPU fallback")
+    print("GPU libraries not available - using CPU fallback")
 
 # Rapids-singlecell for GPU Leiden (optional)
 try:
     import rapids_singlecell as rsc
     GPU_LEIDEN_AVAILABLE = True
-    print("✅ Rapids-singlecell available for GPU Leiden clustering")
+    print("Rapids-singlecell available for GPU Leiden clustering")
 except ImportError:
     GPU_LEIDEN_AVAILABLE = False
-    print("⚠️  Rapids-singlecell not available - using CPU Leiden")
+    print("Rapids-singlecell not available - using CPU Leiden")
 
 class GPUMemoryManager:
     """GPU memory monitoring and optimization"""
@@ -135,6 +157,206 @@ class GPUMemoryManager:
                 gc.collect()
             except:
                 pass
+
+def compute_lisi_score(features, cluster_labels, k_neighbors=30):
+    """
+    Compute LISI (Local Inverse Simpson's Index) score for clustering evaluation
+    Adapted from R lisi package implementation
+    """
+    if not LISI_AVAILABLE:
+        print("LISI computation not available - install required dependencies")
+        return None
+    
+    n_cells = len(features)
+    if n_cells < k_neighbors:
+        k_neighbors = max(1, n_cells - 1)
+    
+    # Build KNN graph
+    knn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
+    knn.fit(features)
+    distances, indices = knn.kneighbors(features)
+    
+    # Remove self (first neighbor)
+    indices = indices[:, 1:]
+    distances = distances[:, 1:]
+    
+    lisi_scores = np.zeros(n_cells)
+    
+    for i in range(n_cells):
+        neighbor_labels = cluster_labels[indices[i]]
+        neighbor_distances = distances[i]
+        
+        # Compute weights based on Gaussian kernel
+        sigma = np.median(neighbor_distances) / 3.0
+        if sigma == 0:
+            sigma = 1.0
+        weights = np.exp(-neighbor_distances**2 / (2 * sigma**2))
+        weights = weights / np.sum(weights)
+        
+        # Compute Simpson's index
+        unique_labels, inverse_indices = np.unique(neighbor_labels, return_inverse=True)
+        
+        simpson_index = 0.0
+        for j, label in enumerate(unique_labels):
+            label_weights = weights[inverse_indices == j]
+            simpson_index += np.sum(label_weights)**2
+        
+        # LISI is 1 / Simpson's index
+        lisi_scores[i] = 1.0 / simpson_index if simpson_index > 0 else 1.0
+    
+    return lisi_scores
+
+def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30):
+    """Evaluate clustering quality using LISI scores"""
+    lisi_scores = compute_lisi_score(features, cluster_labels, k_neighbors)
+    
+    if lisi_scores is None:
+        return None
+    
+    n_clusters = len(np.unique(cluster_labels))
+    mean_lisi = np.mean(lisi_scores)
+    normalized_lisi = mean_lisi / n_clusters
+    
+    return {
+        'mean_lisi': mean_lisi,
+        'normalized_lisi': normalized_lisi,
+        'n_clusters': n_clusters,
+        'lisi_scores': lisi_scores
+    }
+
+def seed_cluster_assignment(query_features, reference_features, reference_labels, 
+                          method='euclidean', use_pca=True, n_components=30, scale_data=True):
+    """
+    Assign cluster labels to query data based on reference clustering
+    Adapted from R seedCluster function
+    
+    Args:
+        query_features: Features to assign labels to
+        reference_features: Reference features with known labels
+        reference_labels: Known cluster labels for reference
+        method: Distance metric ('euclidean', 'pearson', 'spearman')
+        use_pca: Whether to use PCA dimensionality reduction
+        n_components: Number of PCA components
+        scale_data: Whether to scale data before clustering
+    
+    Returns:
+        predicted_labels: Predicted cluster labels for query data
+    """
+    if not SEED_CLUSTER_AVAILABLE:
+        print("seedCluster not available - install required dependencies")
+        return None
+    
+    # Preprocessing
+    if scale_data:
+        scaler = StandardScaler()
+        reference_scaled = scaler.fit_transform(reference_features)
+        query_scaled = scaler.transform(query_features)
+    else:
+        reference_scaled = reference_features.copy()
+        query_scaled = query_features.copy()
+    
+    # PCA if requested
+    if use_pca:
+        n_components = min(n_components, reference_scaled.shape[1], reference_scaled.shape[0])
+        pca = PCA(n_components=n_components)
+        reference_pca = pca.fit_transform(reference_scaled)
+        query_pca = pca.transform(query_scaled)
+    else:
+        reference_pca = reference_scaled
+        query_pca = query_scaled
+    
+    # Compute cluster centroids
+    unique_labels = np.unique(reference_labels)
+    cluster_centroids = {}
+    
+    for label in unique_labels:
+        mask = reference_labels == label
+        centroid = np.mean(reference_pca[mask], axis=0)
+        cluster_centroids[label] = centroid
+    
+    # Assign labels based on similarity to centroids
+    predicted_labels = np.zeros(len(query_features), dtype=int)
+    
+    for i, query_point in enumerate(query_pca):
+        best_label = None
+        best_similarity = -np.inf
+        
+        for label, centroid in cluster_centroids.items():
+            if method == 'euclidean':
+                similarity = -np.linalg.norm(query_point - centroid)
+            elif method == 'pearson':
+                similarity, _ = pearsonr(query_point, centroid)
+                similarity = similarity if not np.isnan(similarity) else -1
+            elif method == 'spearman':
+                similarity, _ = spearmanr(query_point, centroid)
+                similarity = similarity if not np.isnan(similarity) else -1
+            else:
+                raise ValueError(f"Unknown method: {method}")
+            
+            if similarity > best_similarity:
+                best_similarity = similarity
+                best_label = label
+        
+        predicted_labels[i] = best_label
+    
+    return predicted_labels
+
+def validate_clustering_reproducibility(features, labels, method='euclidean', 
+                                     use_pca=True, n_components=30, test_fraction=0.3):
+    """
+    Validate clustering reproducibility using seedCluster approach
+    
+    Returns:
+        accuracy: Fraction of correctly assigned labels
+        confusion_metrics: Detailed assignment statistics
+    """
+    n_samples = len(features)
+    n_test = int(n_samples * test_fraction)
+    
+    # Random split
+    np.random.seed(42)
+    test_indices = np.random.choice(n_samples, n_test, replace=False)
+    train_indices = np.setdiff1d(np.arange(n_samples), test_indices)
+    
+    train_features = features[train_indices]
+    train_labels = labels[train_indices]
+    test_features = features[test_indices]
+    test_labels = labels[test_indices]
+    
+    # Predict test labels
+    predicted_labels = seed_cluster_assignment(
+        test_features, train_features, train_labels,
+        method=method, use_pca=use_pca, n_components=n_components
+    )
+    
+    if predicted_labels is None:
+        return None, None
+    
+    # Calculate accuracy
+    accuracy = np.mean(predicted_labels == test_labels)
+    
+    # Detailed metrics
+    unique_labels = np.unique(labels)
+    confusion_metrics = {}
+    
+    for label in unique_labels:
+        true_mask = test_labels == label
+        pred_mask = predicted_labels == label
+        
+        true_positive = np.sum(true_mask & pred_mask)
+        false_positive = np.sum(~true_mask & pred_mask)
+        false_negative = np.sum(true_mask & ~pred_mask)
+        
+        precision = true_positive / (true_positive + false_positive) if (true_positive + false_positive) > 0 else 0
+        recall = true_positive / (true_positive + false_negative) if (true_positive + false_negative) > 0 else 0
+        
+        confusion_metrics[label] = {
+            'precision': precision,
+            'recall': recall,
+            'support': np.sum(true_mask)
+        }
+    
+    return accuracy, confusion_metrics
 
 def load_phase1_results(phase1_dir):
     """Load and aggregate all Phase 1 results"""
@@ -452,21 +674,116 @@ def create_global_scanpy_object(features, metadata, k_neighbors, use_gpu=True):
     
     return adata
 
+def perform_global_crude_clustering_optimization(adata, crude_resolutions, k_neighbors=40, use_gpu=True):
+    """
+    Perform global crude clustering with multiple resolutions and LISI optimization
+    """
+    print(f"\nGlobal Crude Clustering Optimization")
+    print(f"   Testing resolutions: {crude_resolutions}")
+    print(f"   Processing {adata.n_obs:,} tiles")
+    
+    optimization_results = []
+    best_score = -np.inf
+    optimal_resolution = crude_resolutions[0]
+    best_crude_labels = None
+    
+    for resolution in crude_resolutions:
+        print(f"      Testing global resolution {resolution:.1f}...")
+        
+        # Perform clustering
+        leiden_labels, clustering_metrics = perform_global_leiden_clustering(
+            adata, resolution=resolution, use_gpu=use_gpu
+        )
+        
+        # Compute LISI scores
+        lisi_metrics = evaluate_clustering_with_lisi(
+            adata.X, leiden_labels, k_neighbors=k_neighbors
+        )
+        
+        if lisi_metrics is not None:
+            score = lisi_metrics['normalized_lisi']
+            print(f"         Global LISI score: {lisi_metrics['mean_lisi']:.3f}, "
+                  f"Normalized: {score:.3f}, Clusters: {lisi_metrics['n_clusters']}")
+            
+            optimization_results.append({
+                'resolution': resolution,
+                'n_clusters': lisi_metrics['n_clusters'],
+                'mean_lisi': lisi_metrics['mean_lisi'],
+                'normalized_lisi': score,
+                'clustering_metrics': clustering_metrics
+            })
+            
+            if score > best_score:
+                best_score = score
+                optimal_resolution = resolution
+                best_crude_labels = leiden_labels.copy()
+        else:
+            print(f"         Global LISI computation failed")
+    
+    print(f"   Optimal global crude resolution: {optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
+    
+    return optimal_resolution, best_crude_labels, optimization_results
+
+def perform_global_high_resolution_clustering(adata_subset, crude_cluster_id, base_resolution, 
+                                            resolution_factor=1.5, k_neighbors=40, use_gpu=True):
+    """
+    Perform high resolution clustering on a global crude cluster subset
+    """
+    high_resolution = base_resolution * resolution_factor
+    
+    print(f"      Global high resolution clustering on crude cluster {crude_cluster_id}")
+    print(f"      Resolution: {high_resolution:.1f}, Tiles: {adata_subset.n_obs}")
+    
+    # Recompute neighbors for the subset
+    try:
+        if use_gpu and GPU_LEIDEN_AVAILABLE:
+            import rapids_singlecell as rsc
+            rsc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
+        else:
+            sc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
+    except Exception as e:
+        print(f"         Warning: neighbors computation failed: {e}")
+        return None, None
+    
+    # Perform high resolution clustering
+    high_labels, clustering_metrics = perform_global_leiden_clustering(
+        adata_subset, resolution=high_resolution, use_gpu=use_gpu
+    )
+    
+    # Compute LISI scores for high resolution clustering
+    lisi_metrics = evaluate_clustering_with_lisi(
+        adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1)
+    )
+    
+    high_metrics = {
+        'crude_cluster_id': crude_cluster_id,
+        'high_resolution': high_resolution,
+        'clustering_metrics': clustering_metrics,
+        'lisi_metrics': lisi_metrics
+    }
+    
+    if lisi_metrics is not None:
+        print(f"         High res LISI: {lisi_metrics['mean_lisi']:.3f}, "
+              f"Normalized: {lisi_metrics['normalized_lisi']:.3f}, "
+              f"Clusters: {lisi_metrics['n_clusters']}")
+    
+    return high_labels, high_metrics
+
 def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     """Perform global Leiden clustering"""
-    print(f"\n🎯 Global Leiden Clustering (resolution={resolution})")
-    print(f"   📊 Processing {adata.n_obs:,} tiles")
+    print(f"   Global Leiden Clustering (resolution={resolution})")
+    print(f"   Processing {adata.n_obs:,} tiles")
     
     start_time = time.time()
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"   🚀 Using GPU Leiden clustering...")
+            print(f"      Using GPU Leiden clustering...")
             rsc.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
             leiden_labels = adata.obs['global_leiden'].astype(int).values
             method = "GPU"
         else:
-            print(f"   💾 Using CPU Leiden clustering...")
+            print(f"      Using CPU Leiden clustering...")
             sc.tl.leiden(
                 adata,
                 resolution=resolution,
@@ -482,11 +799,11 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         unique_clusters, counts = np.unique(leiden_labels, return_counts=True)
         n_clusters = len(unique_clusters)
         
-        print(f"   ✅ Global Leiden clustering completed in {clustering_time:.1f}s ({method})")
-        print(f"   📊 Global clusters found: {n_clusters}")
-        print(f"   📊 Largest cluster: {max(counts):,} tiles")
-        print(f"   📊 Smallest cluster: {min(counts):,} tiles")
-        print(f"   📊 Average cluster size: {np.mean(counts):.1f} tiles")
+        print(f"      Global Leiden clustering completed in {clustering_time:.1f}s ({method})")
+        print(f"      Global clusters found: {n_clusters}")
+        print(f"      Largest cluster: {max(counts):,} tiles")
+        print(f"      Smallest cluster: {min(counts):,} tiles")
+        print(f"      Average cluster size: {np.mean(counts):.1f} tiles")
         
         # Show cluster distribution
         if n_clusters <= 30:
@@ -1222,25 +1539,51 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     print(f"      • map_structure.json - David Knapp integration structure")
 
 def main():
-    parser = argparse.ArgumentParser(description="Phase 2: Global KNN + Leiden Clustering")
+    parser = argparse.ArgumentParser(description="Phase 2: Global Crude + High Resolution Clustering")
     parser.add_argument('--phase1-dir', required=True, help='Phase 1 results directory')
     parser.add_argument('--k-neighbors', type=int, default=40, help='Number of KNN neighbors for global clustering (default: 40)')
-    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Leiden resolution (default: 1.0)')
+    parser.add_argument('--crude-resolutions', type=str, default='0.1,0.2,0.3', 
+                       help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3)')
+    parser.add_argument('--high-resolution-factor', type=float, default=1.5, 
+                       help='Multiplication factor for high resolution clustering (default: 1.5)')
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
-    parser.add_argument('--create-map-structure', action='store_true', help='Create map structure for David Knapp integration')
+    parser.add_argument('--seed-cluster-validation', action='store_true', help='Enable seedCluster validation for reproducibility')
+    parser.add_argument('--seed-cluster-methods', type=str, default='euclidean,pearson,spearman',
+                       help='Comma-separated methods for seedCluster validation (default: euclidean,pearson,spearman)')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--skip-visualizations', action='store_true', help='Skip visualization generation')
     
+    # Legacy parameters for backward compatibility
+    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
+    parser.add_argument('--create-map-structure', action='store_true', help='Legacy parameter - always enabled now')
+    
     args = parser.parse_args()
     
+    # Parse crude resolutions
+    try:
+        args.crude_resolutions = [float(x.strip()) for x in args.crude_resolutions.split(',')]
+    except ValueError:
+        print("Error: --crude-resolutions must be comma-separated floats (e.g., 0.1,0.2,0.3)")
+        sys.exit(1)
+    
+    # Parse seedCluster methods
+    try:
+        args.seed_cluster_methods = [x.strip() for x in args.seed_cluster_methods.split(',')]
+    except ValueError:
+        print("Error: --seed-cluster-methods must be comma-separated strings")
+        sys.exit(1)
+    
     print("="*70)
-    print("🚀 PHASE 2: GLOBAL KNN + LEIDEN CLUSTERING")
+    print("PHASE 2: GLOBAL CRUDE + HIGH RESOLUTION CLUSTERING")
     print("="*70)
     print(f"Phase 1 directory: {args.phase1_dir}")
     print(f"K neighbors: {args.k_neighbors}")
-    print(f"Leiden resolution: {args.leiden_resolution}")
+    print(f"Crude resolutions: {args.crude_resolutions}")
+    print(f"High resolution factor: {args.high_resolution_factor}")
     print(f"Output directory: {args.output_dir}")
-    print(f"Create map structure: {args.create_map_structure}")
+    print(f"seedCluster validation: {args.seed_cluster_validation}")
+    if args.seed_cluster_validation:
+        print(f"seedCluster methods: {args.seed_cluster_methods}")
     print(f"GPU mode: {args.gpu_mode}")
     print("="*70)
     
@@ -1256,6 +1599,103 @@ def main():
     # Step 2: Create global scanpy object with neighbors computation
     adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
     
+    # Step 3: Global crude clustering with LISI optimization
+    print(f"\nStep 3: Global Crude Clustering with LISI Optimization")
+    optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization(
+        adata, args.crude_resolutions, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
+    )
+    
+    # Step 4: Global high resolution clustering on each crude cluster
+    print(f"\nStep 4: Global High Resolution Clustering")
+    unique_crude_clusters = np.unique(crude_labels)
+    all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
+    high_clustering_results = []
+    total_high_clusters = 0
+    
+    for crude_cluster_id in unique_crude_clusters:
+        crude_mask = crude_labels == crude_cluster_id
+        crude_indices = np.where(crude_mask)[0]
+        
+        if len(crude_indices) < 20:  # Skip very small crude clusters
+            print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} tiles)")
+            all_high_labels[crude_mask] = total_high_clusters
+            total_high_clusters += 1
+            continue
+        
+        # Create subset for this crude cluster
+        adata_subset = adata[crude_indices].copy()
+        
+        # Perform high resolution clustering
+        high_labels, high_metrics = perform_global_high_resolution_clustering(
+            adata_subset, crude_cluster_id, optimal_crude_resolution, 
+            resolution_factor=args.high_resolution_factor,
+            k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
+        )
+        
+        if high_labels is not None:
+            # Map high resolution labels to global indices
+            global_high_labels = high_labels + total_high_clusters
+            all_high_labels[crude_mask] = global_high_labels
+            total_high_clusters += len(np.unique(high_labels))
+            
+            high_clustering_results.append(high_metrics)
+        else:
+            # Fallback: assign crude cluster ID
+            all_high_labels[crude_mask] = total_high_clusters
+            total_high_clusters += 1
+    
+    final_labels = all_high_labels
+    
+    # Step 5: seedCluster validation (if requested)
+    validation_results = None
+    if args.seed_cluster_validation:
+        print(f"\nStep 5: seedCluster Validation")
+        validation_results = {}
+        
+        for method in args.seed_cluster_methods:
+            print(f"   Testing method: {method}")
+            accuracy, confusion_metrics = validate_clustering_reproducibility(
+                features, final_labels, method=method, use_pca=True, n_components=30
+            )
+            
+            if accuracy is not None:
+                print(f"      Accuracy: {accuracy:.3f} ({accuracy*100:.1f}%)")
+                validation_results[method] = {
+                    'accuracy': accuracy,
+                    'confusion_metrics': confusion_metrics
+                }
+            else:
+                print(f"      Validation failed for method {method}")
+        
+        # Report best method
+        if validation_results:
+            best_method = max(validation_results.keys(), key=lambda k: validation_results[k]['accuracy'])
+            best_accuracy = validation_results[best_method]['accuracy']
+            print(f"   Best method: {best_method} (accuracy: {best_accuracy:.3f})")
+            
+            if best_accuracy > 0.9:
+                print(f"   Clustering is highly reproducible (>90%)")
+            elif best_accuracy > 0.8:
+                print(f"   Clustering is adequately reproducible (>80%)")
+            else:
+                print(f"   Warning: Low clustering reproducibility (<80%)")
+    
+    # Combine clustering metrics
+    clustering_metrics = {
+        'crude_clustering': {
+            'optimal_resolution': optimal_crude_resolution,
+            'n_crude_clusters': len(unique_crude_clusters),
+            'optimization_results': crude_optimization
+        },
+        'high_clustering': {
+            'resolution_factor': args.high_resolution_factor,
+            'n_final_clusters': len(np.unique(final_labels)),
+            'clustering_results': high_clustering_results
+        },
+        'validation_results': validation_results,
+        'clustering_method': 'global_crude_high'
+    }
+    
     # Create knn_info for compatibility
     knn_info = {
         'build_time': 0,  # Integrated in scanpy object creation
@@ -1264,45 +1704,40 @@ def main():
         'n_tiles': len(features)
     }
     
-    # Step 3: Global Leiden clustering
-    global_labels, clustering_metrics = perform_global_leiden_clustering(
-        adata, 
-        resolution=args.leiden_resolution,
-        use_gpu=args.gpu_mode
-    )
+    # Step 6: Create cluster mapping
+    mapping_df, metadata_with_global = create_cluster_mapping(metadata, final_labels, slide_cluster_mapping)
     
-    # Step 4: Create cluster mapping
-    mapping_df, metadata_with_global = create_cluster_mapping(metadata, global_labels, slide_cluster_mapping)
+    # Step 7: Create map structure (always enabled for crude+high)
+    map_structure = create_map_structure(features, knn_info, final_labels, metadata_with_global, output_dir)
     
-    # Step 5: Create map structure (if requested)
-    if args.create_map_structure:
-        map_structure = create_map_structure(features, knn_info, global_labels, metadata_with_global, output_dir)
-    else:
-        map_structure = None
-    
-    # Step 6: Create visualizations
+    # Step 8: Create visualizations
     if not args.skip_visualizations:
-        create_visualizations(features, global_labels, metadata_with_global, output_dir)
+        create_visualizations(features, final_labels, metadata_with_global, output_dir)
     
-    # Step 7: Save results
+    # Step 9: Save results
     total_time = time.time() - total_start_time
     save_global_results(
-        features, metadata_with_global, global_labels, knn_info, clustering_metrics,
+        features, metadata_with_global, final_labels, knn_info, clustering_metrics,
         mapping_df, map_structure, args, total_time, output_dir
     )
     
     print("\n" + "="*70)
-    print("✅ PHASE 2 COMPLETED SUCCESSFULLY!")
+    print("PHASE 2 COMPLETED SUCCESSFULLY!")
     print("="*70)
-    print(f"📊 Total tiles processed: {len(features):,}")
-    print(f"📊 Global clusters found: {len(np.unique(global_labels)):,}")
-    print(f"📊 Granularity improvement: {len(np.unique(global_labels))}x vs K=40")
-    print(f"⏱️  Total processing time: {total_time/60:.1f} minutes")
-    print(f"📁 Results saved to: {args.output_dir}")
+    print(f"Total tiles processed: {len(features):,}")
+    print(f"Global clusters found: {len(np.unique(final_labels)):,}")
+    print(f"Crude clusters: {len(unique_crude_clusters)}")
+    print(f"Final high-res clusters: {len(np.unique(final_labels))}")
+    if validation_results:
+        best_method = max(validation_results.keys(), key=lambda k: validation_results[k]['accuracy'])
+        best_accuracy = validation_results[best_method]['accuracy']
+        print(f"Best reproducibility: {best_accuracy:.1%} ({best_method})")
+    print(f"Total processing time: {total_time/60:.1f} minutes")
+    print(f"Results saved to: {args.output_dir}")
     
     # Display diagnostic statistics if available
     if 'diagnostic' in metadata_with_global.columns:
-        print(f"\n📊 DIAGNOSTIC STATISTICS:")
+        print(f"\nDIAGNOSTIC STATISTICS:")
         diagnostic_counts = metadata_with_global['diagnostic'].value_counts()
         for diagnostic, count in diagnostic_counts.items():
             if 'diagnostic_category' in metadata_with_global.columns:
@@ -1313,15 +1748,15 @@ def main():
                 print(f"   {diagnostic}: {count:,} tiles")
         
         # Global cluster distribution per diagnostic
-        print(f"\n📊 GLOBAL CLUSTERS PER DIAGNOSTIC:")
+        print(f"\nGLOBAL CLUSTERS PER DIAGNOSTIC:")
         for diagnostic in diagnostic_counts.index:
             diag_mask = metadata_with_global['diagnostic'] == diagnostic
             diag_clusters = len(np.unique(metadata_with_global[diag_mask]['global_cluster_id']))
             print(f"   {diagnostic}: {diag_clusters} unique global clusters")
     
     print("="*70)
-    print("\n🎯 HIERARCHICAL PIPELINE COMPLETED!")
-    print("Ready for biological analysis and David Knapp integration.")
+    print("\nHIERARCHICAL CRUDE+HIGH PIPELINE COMPLETED!")
+    print("Ready for biological analysis and downstream applications.")
 
 if __name__ == "__main__":
     main() 

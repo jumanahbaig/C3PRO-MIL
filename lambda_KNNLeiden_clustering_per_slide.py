@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
 """
-Phase 1: KNN + Leiden Clustering Per Slide - Hierarchical Pipeline
-Optimized for high granularity biological clustering with Lambda Labs GPU support
+Phase 1: Crude + High Resolution Clustering Per Slide - Hierarchical Pipeline
 
-This script processes each slide individually with KNN + Leiden clustering to capture
-fine-grained cellular subtypes, then samples representative tiles for Phase 2.
+This script processes each slide individually with a two-stage clustering approach:
+1. Crude clustering with low resolution to identify major cell types
+2. High resolution clustering within each crude cluster for fine-grained subtypes
+3. LISI score optimization for parameter selection
+4. Representative tile sampling for Phase 2 global consolidation
 
 Usage:
     python lambda_KNNLeiden_clustering_per_slide.py \
-        --npz-file features.npz \
+        --features-dir ./output/features/ \
         --k-neighbors 30 \
-        --leiden-resolution 1.0 \
+        --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
+        --high-resolution-factor 2.0 \
         --samples-per-cluster 50 \
         --output-dir phase1_results \
-        --gpu-mode \
-        --chunk-size-gb 8
+        --gpu-mode
 
 Key Features:
-    - Per-slide KNN graph construction (K=30 default)
-    - Leiden clustering with configurable resolution (1.0 default)
-    - Representative tile sampling (50 per cluster default)
+    - Two-stage clustering: crude (low res) then high resolution
+    - LISI score computation for parameter optimization
+    - Automated resolution selection based on normalized LISI scores
     - GPU acceleration with CPU fallback
-    - Memory-efficient chunked processing for large slides (150K+ cells)
+    - Memory-efficient processing for large slides
     - Hierarchical output structure for Phase 2 consolidation
 
 Copyright (c) 2024 Maxence PELLOUX
@@ -45,6 +47,16 @@ import shutil
 from collections import defaultdict
 warnings.filterwarnings("ignore")
 
+# LISI score computation (adapted from R implementation)
+try:
+    from sklearn.metrics.pairwise import pairwise_distances
+    from scipy.spatial.distance import pdist, squareform
+    LISI_AVAILABLE = True
+    print("LISI score computation available")
+except ImportError:
+    LISI_AVAILABLE = False
+    print("LISI score computation not available")
+
 # Core ML and graph libraries
 try:
     import scanpy as sc
@@ -52,9 +64,9 @@ try:
     from sklearn.neighbors import NearestNeighbors
     from sklearn.metrics import silhouette_score
     SCANPY_AVAILABLE = True
-    print("✅ Scanpy + igraph available for Leiden clustering")
+    print("Scanpy + igraph available for Leiden clustering")
 except ImportError as e:
-    print(f"❌ Scanpy/igraph not available: {e}")
+    print(f"Scanpy/igraph not available: {e}")
     print("Install with: pip install scanpy igraph-python leidenalg")
     sys.exit(1)
 
@@ -63,19 +75,19 @@ try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
     import cupy as cp
     GPU_AVAILABLE = True
-    print("✅ GPU libraries (cuML) loaded successfully")
+    print("GPU libraries (cuML) loaded successfully")
 except ImportError:
     GPU_AVAILABLE = False
-    print("⚠️  GPU libraries not available - using CPU fallback")
+    print("GPU libraries not available - using CPU fallback")
 
 # Rapids-singlecell for GPU Leiden (optional)
 try:
     import rapids_singlecell as rsc
     GPU_LEIDEN_AVAILABLE = True
-    print("✅ Rapids-singlecell available for GPU Leiden clustering")
+    print("Rapids-singlecell available for GPU Leiden clustering")
 except ImportError:
     GPU_LEIDEN_AVAILABLE = False
-    print("⚠️  Rapids-singlecell not available - using CPU Leiden")
+    print("Rapids-singlecell not available - using CPU Leiden")
 
 class GPUMemoryManager:
     """GPU memory monitoring and optimization"""
@@ -111,9 +123,88 @@ class GPUMemoryManager:
             except:
                 pass
 
+def compute_lisi_score(features, cluster_labels, k_neighbors=30):
+    """
+    Compute LISI (Local Inverse Simpson's Index) score for clustering evaluation
+    Adapted from R lisi package implementation
+    
+    Args:
+        features: np.array of shape (n_cells, n_features)
+        cluster_labels: np.array of cluster assignments
+        k_neighbors: number of neighbors to consider
+    
+    Returns:
+        lisi_scores: np.array of LISI scores per cell
+    """
+    if not LISI_AVAILABLE:
+        print("LISI computation not available - install required dependencies")
+        return None
+    
+    n_cells = len(features)
+    if n_cells < k_neighbors:
+        k_neighbors = max(1, n_cells - 1)
+    
+    # Build KNN graph
+    knn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
+    knn.fit(features)
+    distances, indices = knn.kneighbors(features)
+    
+    # Remove self (first neighbor)
+    indices = indices[:, 1:]
+    distances = distances[:, 1:]
+    
+    lisi_scores = np.zeros(n_cells)
+    
+    for i in range(n_cells):
+        neighbor_labels = cluster_labels[indices[i]]
+        neighbor_distances = distances[i]
+        
+        # Compute weights based on Gaussian kernel
+        sigma = np.median(neighbor_distances) / 3.0
+        if sigma == 0:
+            sigma = 1.0
+        weights = np.exp(-neighbor_distances**2 / (2 * sigma**2))
+        weights = weights / np.sum(weights)
+        
+        # Compute Simpson's index
+        unique_labels, inverse_indices = np.unique(neighbor_labels, return_inverse=True)
+        
+        simpson_index = 0.0
+        for j, label in enumerate(unique_labels):
+            label_weights = weights[inverse_indices == j]
+            simpson_index += np.sum(label_weights)**2
+        
+        # LISI is 1 / Simpson's index
+        lisi_scores[i] = 1.0 / simpson_index if simpson_index > 0 else 1.0
+    
+    return lisi_scores
+
+def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30):
+    """
+    Evaluate clustering quality using LISI scores
+    
+    Returns:
+        dict with LISI metrics including normalized score
+    """
+    lisi_scores = compute_lisi_score(features, cluster_labels, k_neighbors)
+    
+    if lisi_scores is None:
+        return None
+    
+    n_clusters = len(np.unique(cluster_labels))
+    mean_lisi = np.mean(lisi_scores)
+    normalized_lisi = mean_lisi / n_clusters
+    
+    return {
+        'mean_lisi': mean_lisi,
+        'normalized_lisi': normalized_lisi,
+        'n_clusters': n_clusters,
+        'lisi_scores': lisi_scores
+    }
+
 def save_data_cache(features, sample_info, cache_file="data_cache.pkl"):
     """Save loaded data to cache for faster subsequent runs"""
-    print(f"💾 Saving data cache to {cache_file}...")
+    print(f"Saving data cache to {cache_file}...")
     start_time = time.time()
     
     cache_data = {
@@ -128,8 +219,8 @@ def save_data_cache(features, sample_info, cache_file="data_cache.pkl"):
         pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
     
     cache_time = time.time() - start_time
-    print(f"✅ Data cache saved in {cache_time:.1f}s")
-    print(f"   📁 Cache file size: {Path(cache_file).stat().st_size / 1e9:.1f} GB")
+    print(f"Data cache saved in {cache_time:.1f}s")
+    print(f"   Cache file size: {Path(cache_file).stat().st_size / 1e9:.1f} GB")
 
 def load_data_cache(cache_file="data_cache.pkl"):
     """Load data from cache (much faster than reloading NPZ)"""
@@ -664,12 +755,125 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         }
         
     except Exception as e:
-        print(f"   ❌ Leiden clustering failed: {e}")
+        print(f"   Leiden clustering failed: {e}")
         raise
+
+def perform_crude_clustering_optimization(adata, crude_resolutions, k_neighbors=30, use_gpu=True):
+    """
+    Perform crude clustering with multiple resolutions and LISI optimization
+    
+    Args:
+        adata: AnnData object with computed neighbors
+        crude_resolutions: list of resolutions to test
+        k_neighbors: neighbors for LISI computation
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        optimal_resolution, best_crude_labels, optimization_results
+    """
+    print(f"   Testing crude clustering resolutions: {crude_resolutions}")
+    
+    optimization_results = []
+    best_score = -np.inf
+    optimal_resolution = crude_resolutions[0]
+    best_crude_labels = None
+    
+    for resolution in crude_resolutions:
+        print(f"      Testing resolution {resolution:.1f}...")
+        
+        # Perform clustering
+        leiden_labels, clustering_metrics = perform_leiden_clustering(
+            adata, resolution=resolution, use_gpu=use_gpu
+        )
+        
+        # Compute LISI scores
+        lisi_metrics = evaluate_clustering_with_lisi(
+            adata.X, leiden_labels, k_neighbors=k_neighbors
+        )
+        
+        if lisi_metrics is not None:
+            score = lisi_metrics['normalized_lisi']
+            print(f"         LISI score: {lisi_metrics['mean_lisi']:.3f}, "
+                  f"Normalized: {score:.3f}, Clusters: {lisi_metrics['n_clusters']}")
+            
+            optimization_results.append({
+                'resolution': resolution,
+                'n_clusters': lisi_metrics['n_clusters'],
+                'mean_lisi': lisi_metrics['mean_lisi'],
+                'normalized_lisi': score,
+                'clustering_metrics': clustering_metrics
+            })
+            
+            if score > best_score:
+                best_score = score
+                optimal_resolution = resolution
+                best_crude_labels = leiden_labels.copy()
+        else:
+            print(f"         LISI computation failed")
+    
+    print(f"   Optimal crude resolution: {optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
+    
+    return optimal_resolution, best_crude_labels, optimization_results
+
+def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_resolution, 
+                                     resolution_factor=2.0, k_neighbors=30, use_gpu=True):
+    """
+    Perform high resolution clustering on a crude cluster subset
+    
+    Args:
+        adata_subset: AnnData object for the crude cluster subset
+        crude_cluster_id: ID of the crude cluster
+        base_resolution: base resolution from crude clustering
+        resolution_factor: multiplication factor for high resolution
+        k_neighbors: neighbors for LISI computation
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        high_labels, high_metrics
+    """
+    high_resolution = base_resolution * resolution_factor
+    
+    print(f"      High resolution clustering on crude cluster {crude_cluster_id}")
+    print(f"      Resolution: {high_resolution:.1f}, Cells: {adata_subset.n_obs}")
+    
+    # Recompute neighbors for the subset
+    try:
+        if use_gpu and GPU_LEIDEN_AVAILABLE:
+            import rapids_singlecell as rsc
+            rsc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
+        else:
+            sc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
+    except Exception as e:
+        print(f"         Warning: neighbors computation failed: {e}")
+        return None, None
+    
+    # Perform high resolution clustering
+    high_labels, clustering_metrics = perform_leiden_clustering(
+        adata_subset, resolution=high_resolution, use_gpu=use_gpu
+    )
+    
+    # Compute LISI scores for high resolution clustering
+    lisi_metrics = evaluate_clustering_with_lisi(
+        adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1)
+    )
+    
+    high_metrics = {
+        'crude_cluster_id': crude_cluster_id,
+        'high_resolution': high_resolution,
+        'clustering_metrics': clustering_metrics,
+        'lisi_metrics': lisi_metrics
+    }
+    
+    if lisi_metrics is not None:
+        print(f"         High res LISI: {lisi_metrics['mean_lisi']:.3f}, "
+              f"Normalized: {lisi_metrics['normalized_lisi']:.3f}, "
+              f"Clusters: {lisi_metrics['n_clusters']}")
+    
+    return high_labels, high_metrics
 
 def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n_samples=50):
     """Sample representative tiles from each cluster"""
-    print(f"   🎯 Sampling {n_samples} tiles per cluster...")
+    print(f"   Sampling {n_samples} tiles per cluster...")
     
     unique_clusters = np.unique(leiden_labels)
     sampled_data = {}
@@ -704,7 +908,7 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
         
         total_sampled += len(sampled_indices)
     
-    print(f"   ✅ Sampling completed: {total_sampled:,} tiles from {len(unique_clusters)} clusters")
+    print(f"   Sampling completed: {total_sampled:,} tiles from {len(unique_clusters)} clusters")
     
     return sampled_data
 
@@ -713,7 +917,7 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
     slide_dir = Path(output_dir) / slide_name
     slide_dir.mkdir(parents=True, exist_ok=True)
     
-    print(f"   💾 Saving results to {slide_dir}")
+    print(f"   Saving results to {slide_dir}")
     
     # Save each cluster's sampled tiles
     all_sampled_tiles = []
@@ -973,13 +1177,13 @@ def smart_subsample_slide(features_slide, sample_info_slide, max_cells, slide_na
     return subsampled_features, subsampled_info, subsample_ratio
 
 def process_single_slide(slide_name, features_slide, sample_info_slide, args, slide_idx, total_slides):
-    """Process a single slide with KNN + Leiden clustering"""
+    """Process a single slide with crude + high resolution clustering"""
     print(f"\n{'='*70}")
-    print(f"📊 PROCESSING SLIDE {slide_idx}/{total_slides}: {slide_name}")
+    print(f"PROCESSING SLIDE {slide_idx}/{total_slides}: {slide_name}")
     print(f"{'='*70}")
-    print(f"   📊 Original cells: {len(features_slide):,}")
-    print(f"   📊 Features: {features_slide.shape[1]}")
-    print(f"   📊 Memory: {features_slide.nbytes / 1e9:.1f} GB")
+    print(f"   Original cells: {len(features_slide):,}")
+    print(f"   Features: {features_slide.shape[1]}")
+    print(f"   Memory: {features_slide.nbytes / 1e9:.1f} GB")
     
     slide_start_time = time.time()
     
@@ -994,25 +1198,63 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     # Auto-adjust K for small slides
     adjusted_k = min(args.k_neighbors, len(features_slide) - 1)
     if adjusted_k != args.k_neighbors:
-        print(f"   ⚠️  Adjusting K from {args.k_neighbors} to {adjusted_k} (slide too small)")
+        print(f"   Warning: Adjusting K from {args.k_neighbors} to {adjusted_k} (slide too small)")
     
     try:
         # Step 1: Create scanpy object and compute neighbors
-        print(f"\n🧬 Step 1: Creating Scanpy Object & Computing Neighbors")
+        print(f"\nStep 1: Creating Scanpy Object & Computing Neighbors")
         adata = create_scanpy_object(features_slide, sample_info_slide, adjusted_k, use_gpu=args.gpu_mode)
         
-        # Step 2: Leiden clustering
-        print(f"\n🎯 Step 2: Leiden Clustering")
-        leiden_labels, clustering_metrics = perform_leiden_clustering(
-            adata, 
-            resolution=args.leiden_resolution,
-            use_gpu=(args.gpu_mode and GPU_LEIDEN_AVAILABLE)
+        # Step 2: Crude clustering with LISI optimization
+        print(f"\nStep 2: Crude Clustering with LISI Optimization")
+        optimal_crude_resolution, crude_labels, crude_optimization = perform_crude_clustering_optimization(
+            adata, args.crude_resolutions, k_neighbors=adjusted_k, use_gpu=args.gpu_mode
         )
         
-        # Step 3: Sample representative tiles
-        print(f"\n🎲 Step 3: Tile Sampling")
+        # Step 3: High resolution clustering on each crude cluster
+        print(f"\nStep 3: High Resolution Clustering")
+        unique_crude_clusters = np.unique(crude_labels)
+        all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
+        high_clustering_results = []
+        total_high_clusters = 0
+        
+        for crude_cluster_id in unique_crude_clusters:
+            crude_mask = crude_labels == crude_cluster_id
+            crude_indices = np.where(crude_mask)[0]
+            
+            if len(crude_indices) < 10:  # Skip very small crude clusters
+                print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} cells)")
+                all_high_labels[crude_mask] = total_high_clusters
+                total_high_clusters += 1
+                continue
+            
+            # Create subset for this crude cluster
+            adata_subset = adata[crude_indices].copy()
+            
+            # Perform high resolution clustering
+            high_labels, high_metrics = perform_high_resolution_clustering(
+                adata_subset, crude_cluster_id, optimal_crude_resolution, 
+                resolution_factor=args.high_resolution_factor,
+                k_neighbors=adjusted_k, use_gpu=args.gpu_mode
+            )
+            
+            if high_labels is not None:
+                # Map high resolution labels to global indices
+                global_high_labels = high_labels + total_high_clusters
+                all_high_labels[crude_mask] = global_high_labels
+                total_high_clusters += len(np.unique(high_labels))
+                
+                high_clustering_results.append(high_metrics)
+            else:
+                # Fallback: assign crude cluster ID
+                all_high_labels[crude_mask] = total_high_clusters
+                total_high_clusters += 1
+        
+        # Step 4: Sample representative tiles from final clusters
+        print(f"\nStep 4: Tile Sampling from Final Clusters")
+        final_labels = all_high_labels
         sampled_data = sample_tiles_per_cluster(
-            leiden_labels, 
+            final_labels, 
             sample_info_slide, 
             features_slide, 
             n_samples=args.samples_per_cluster
@@ -1025,20 +1267,30 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'subsample_ratio': subsample_ratio,
             'subsampling_used': subsample_ratio < 1.0,
             'k_neighbors': adjusted_k,
-            'neighbors_build_time': clustering_metrics.get('clustering_time', 0),  # Use clustering time as neighbors time
-            **clustering_metrics
+            'crude_clustering': {
+                'optimal_resolution': optimal_crude_resolution,
+                'n_crude_clusters': len(unique_crude_clusters),
+                'optimization_results': crude_optimization
+            },
+            'high_clustering': {
+                'resolution_factor': args.high_resolution_factor,
+                'n_final_clusters': len(np.unique(final_labels)),
+                'clustering_results': high_clustering_results
+            },
+            'clustering_method': 'crude_high'
         }
         
-        # Step 4: Save results
-        print(f"\n💾 Step 4: Saving Results")
+        # Step 5: Save results
+        print(f"\nStep 5: Saving Results")
         slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args.output_dir)
         
         slide_time = time.time() - slide_start_time
         
-        print(f"\n✅ SLIDE COMPLETED: {slide_name}")
-        print(f"   ⏱️  Total time: {slide_time:.1f}s ({slide_time/60:.1f}min)")
-        print(f"   📊 Clusters: {clustering_metrics['n_clusters']}")
-        print(f"   📊 Sampled tiles: {len(slide_tiles_df):,}")
+        print(f"\nSLIDE COMPLETED: {slide_name}")
+        print(f"   Total time: {slide_time:.1f}s ({slide_time/60:.1f}min)")
+        print(f"   Crude clusters: {len(unique_crude_clusters)}")
+        print(f"   Final clusters: {len(np.unique(final_labels))}")
+        print(f"   Sampled tiles: {len(slide_tiles_df):,}")
         
         return {
             'slide_name': slide_name,
@@ -1051,7 +1303,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         
     except Exception as e:
         slide_time = time.time() - slide_start_time
-        print(f"\n❌ SLIDE FAILED: {slide_name}")
+        print(f"\nSLIDE FAILED: {slide_name}")
         print(f"   Error: {str(e)}")
         print(f"   Time: {slide_time:.1f}s")
         
@@ -1068,7 +1320,7 @@ def save_global_results(all_results, args, total_time):
     """Save global Phase 1 results and metadata"""
     output_dir = Path(args.output_dir)
     
-    print(f"\n💾 Saving global Phase 1 results...")
+    print(f"\nSaving global Phase 1 results...")
     
     # Combine all sampled tiles
     all_tiles_dfs = []
@@ -1089,10 +1341,10 @@ def save_global_results(all_results, args, total_time):
         global_tiles_df['global_tile_id'] = range(len(global_tiles_df))
         global_tiles_df.to_csv(output_dir / 'sampled_tiles_index.csv', index=False)
         
-        print(f"   ✅ Global tiles index: {len(global_tiles_df):,} tiles")
+        print(f"   Global tiles index: {len(global_tiles_df):,} tiles")
     else:
         global_tiles_df = pd.DataFrame()
-        print(f"   ⚠️  No tiles to save")
+        print(f"   Warning: No tiles to save")
     
     # Calculate diagnostic statistics if available
     diagnostic_stats = {}
@@ -1192,7 +1444,7 @@ def save_global_results(all_results, args, total_time):
     return phase1_metadata
 
 def main():
-    parser = argparse.ArgumentParser(description="Phase 1: KNN + Leiden Clustering Per Slide - Hierarchical Pipeline")
+    parser = argparse.ArgumentParser(description="Phase 1: Crude + High Resolution Clustering Per Slide - Hierarchical Pipeline")
     
     # Data source arguments (mutually exclusive)
     data_group = parser.add_mutually_exclusive_group(required=True)
@@ -1205,8 +1457,14 @@ def main():
     
     # Clustering parameters
     parser.add_argument('--k-neighbors', type=int, default=30, help='Number of KNN neighbors (default: 30)')
-    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Leiden resolution (default: 1.0)')
+    parser.add_argument('--crude-resolutions', type=str, default='0.1,0.2,0.3,0.4,0.5', 
+                       help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3,0.4,0.5)')
+    parser.add_argument('--high-resolution-factor', type=float, default=2.0, 
+                       help='Multiplication factor for high resolution clustering (default: 2.0)')
     parser.add_argument('--samples-per-cluster', type=int, default=50, help='Number of tiles to sample per cluster (default: 50)')
+    
+    # Legacy parameter for backward compatibility
+    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
     
     # Output and performance
     parser.add_argument('--output-dir', default='phase1_results', help='Output directory')
@@ -1222,30 +1480,37 @@ def main():
     
     args = parser.parse_args()
     
+    # Parse crude resolutions
+    try:
+        args.crude_resolutions = [float(x.strip()) for x in args.crude_resolutions.split(',')]
+    except ValueError:
+        print("Error: --crude-resolutions must be comma-separated floats (e.g., 0.1,0.2,0.3)")
+        sys.exit(1)
+    
     print("="*70)
-    print("🚀 PHASE 1: KNN + LEIDEN CLUSTERING PER SLIDE - HIERARCHICAL PIPELINE")
+    print("PHASE 1: CRUDE + HIGH RESOLUTION CLUSTERING PER SLIDE")
     print("="*70)
     
     # Display data source
     if args.features_dir:
-        print(f"🚀 CSV hierarchical mode (recommended)")
+        print(f"CSV hierarchical mode")
         print(f"Features directory: {args.features_dir}")
         if args.diagnostics:
             print(f"Diagnostic filter: {args.diagnostics}")
         if args.slides_subset:
             print(f"Slides filter: {args.slides_subset}")
     else:
-        print(f"⚠️  NPZ mode (legacy)")
+        print(f"NPZ mode (legacy)")
         print(f"NPZ file: {args.npz_file}")
         if args.slides_subset:
             print(f"Slides filter: {args.slides_subset}")
     
     print(f"K neighbors: {args.k_neighbors}")
-    print(f"Leiden resolution: {args.leiden_resolution}")
+    print(f"Crude resolutions: {args.crude_resolutions}")
+    print(f"High resolution factor: {args.high_resolution_factor}")
     print(f"Samples per cluster: {args.samples_per_cluster}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
-    print(f"Chunk size: {args.chunk_size_gb}GB")
     print(f"Use cache: {not args.no_cache}")
     print(f"Cache file: {args.cache_file}")
     print("="*70)
@@ -1258,11 +1523,11 @@ def main():
     
     # Stream processing mode: process each slide individually
     if args.features_dir:
-        print(f"\n🚀 CSV hierarchical streaming mode...")
+        print(f"\nCSV hierarchical streaming mode...")
         all_results = process_slides_streaming(args)
     else:
         # NPZ legacy mode (load all at once)
-        print(f"\n⚠️  NPZ legacy mode (load all at once)...")
+        print(f"\nNPZ legacy mode (load all at once)...")
         use_cache = not args.no_cache
         features, sample_info = load_npz_data(args.npz_file, use_cache=use_cache, cache_file=args.cache_file)
         
@@ -1310,10 +1575,10 @@ def main():
     phase1_metadata = save_global_results(all_results, args, total_time)
     
     print("\n" + "="*70)
-    print("✅ PHASE 1 COMPLETED SUCCESSFULLY!")
+    print("PHASE 1 COMPLETED SUCCESSFULLY!")
     print("="*70)
-    print(f"📁 Results saved to: {args.output_dir}")
-    print(f"📊 Ready for Phase 2 global clustering")
+    print(f"Results saved to: {args.output_dir}")
+    print(f"Ready for Phase 2 global clustering")
     print("="*70)
 
 if __name__ == "__main__":
@@ -1324,72 +1589,76 @@ if __name__ == "__main__":
 # ====================================================================
 
 """
-HIERARCHICAL CSV MODE EXAMPLES:
+CRUDE + HIGH RESOLUTION CLUSTERING EXAMPLES:
 
-# 1. Process all diagnostics and slides
+# 1. Basic usage with default crude resolutions (0.1-0.5)
 python lambda_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
     --gpu-mode
 
-# 2. Process specific diagnostics only
+# 2. Custom crude resolutions and high resolution factor
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --crude-resolutions 0.1,0.3,0.5,0.7 \
+    --high-resolution-factor 3.0 \
+    --gpu-mode
+
+# 3. Process specific diagnostics with LISI optimization
 python lambda_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
     --diagnostics Cancer100 Cancer200 \
-    --gpu-mode
-
-# 3. Process specific slides only  
-python lambda_KNNLeiden_clustering_per_slide.py \
-    --features-dir ./output/features/ \
-    --slides-subset 22HI050183-1-A02-1 22HI050189-1-A02-1 \
-    --gpu-mode
-
-# 4. Custom clustering parameters
-python lambda_KNNLeiden_clustering_per_slide.py \
-    --features-dir ./output/features/ \
-    --k-neighbors 40 \
-    --leiden-resolution 0.8 \
+    --crude-resolutions 0.2,0.4,0.6 \
     --samples-per-cluster 100 \
     --gpu-mode
 
-# 5. No caching (force reload)
+# 4. Process specific slides with custom parameters
 python lambda_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
-    --no-cache \
-    --gpu-mode
-
-LEGACY NPZ MODE EXAMPLES:
-
-# 1. Process NPZ file (legacy)
-python lambda_KNNLeiden_clustering_per_slide.py \
-    --npz-file combined_features.npz \
-    --gpu-mode
-
-# 2. NPZ with slide filtering
-python lambda_KNNLeiden_clustering_per_slide.py \
-    --npz-file combined_features.npz \
     --slides-subset 22HI050183-1-A02-1 22HI050189-1-A02-1 \
+    --k-neighbors 40 \
+    --high-resolution-factor 2.5 \
+    --gpu-mode
+
+# 5. CPU mode with conservative settings
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --crude-resolutions 0.1,0.2,0.3 \
+    --high-resolution-factor 1.5 \
+    --max-cells-per-slide 50000
+
+LEGACY NPZ MODE (still supported):
+
+# NPZ mode with crude+high clustering
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --npz-file combined_features.npz \
+    --crude-resolutions 0.1,0.2,0.3,0.4 \
+    --high-resolution-factor 2.0 \
     --gpu-mode
 
 EXPECTED OUTPUT STRUCTURE:
 
 phase1_results/
-├── 22HI050183-1-A02-1/            # slide_name (full identifier)
-│   ├── cluster_000/
-│   │   ├── cluster_data.npz      # Features + diagnostic metadata
-│   │   └── cluster_metadata.csv  # CSV with diagnostic, category, subtype
+├── 22HI050183-1-A02-1/            # slide_name
+│   ├── cluster_000/               # Final clusters after crude+high
+│   │   ├── cluster_data.npz      # Features + metadata
+│   │   └── cluster_metadata.csv  # Cluster info
 │   ├── cluster_001/
 │   │   └── ...
-│   ├── slide_metadata.json       # Includes diagnostic info
-│   └── sampled_tiles_index.csv   # All tiles with diagnostic columns
-├── 22HI050189-1-A02-1/
-│   └── ...
-├── phase1_metadata.json          # Global metadata with diagnostic stats
-└── sampled_tiles_index.csv       # Global index with diagnostic columns
+│   ├── slide_metadata.json       # Includes crude+high clustering metrics
+│   └── sampled_tiles_index.csv   # All sampled tiles
+├── phase1_metadata.json          # Global metadata with LISI optimization results
+└── sampled_tiles_index.csv       # Global index for Phase 2
 
-DIAGNOSTIC METADATA COLUMNS:
-- diagnostic: Cancer100, Cancer200, Cancer300, NoCancer100
-- diagnostic_category: Cancer, NoCancer
-- diagnostic_subtype: 100, 200, 300
-- tile_filename: Original tile filename
-- slide_name: Slide identifier (e.g., 22HI050183-1-A02-1)
+CLUSTERING WORKFLOW:
+1. Per-slide crude clustering with LISI optimization (tests multiple resolutions)
+2. High resolution clustering on each crude cluster subset
+3. LISI score computation for parameter validation
+4. Representative tile sampling from final clusters
+5. Preparation for Phase 2 global consolidation
+
+NEW FEATURES:
+- LISI score optimization for automatic parameter selection
+- Two-stage clustering: crude (low res) → high resolution
+- Enhanced clustering metrics and validation
+- Backward compatibility with existing pipeline
 """ 

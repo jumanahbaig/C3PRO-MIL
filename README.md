@@ -460,7 +460,7 @@ python survival_clustering_analysis_simplified.py \
     --survival-data ./data_clinical_outcomes.xlsx \
     --survival-threshold 12 \
     --output-dir ./survival_analysis_results \
-    --cluster-samples-dir ./cluster_samples
+    --phase1-dir ./output/KNN_perslide
 ```
 
 **Features**:
@@ -483,17 +483,19 @@ python survival_clustering_analysis_simplified.py \
 The most advanced analysis tool that integrates spatial clustering visualization with survival outcomes and morphological exploration:
 
 ```bash
-# Basic usage (auto-detects everything)
+# Basic usage (auto-detects clustering and survival data)
 python interactive_survival_umap_analysis.py \
-    --clustering-dir output/global_clustering_GPU_fixed \
+    --clustering-dir output/global_clustering_results_whole_dataset \
+    --phase1-dir ./output/KNN_perslide \
     --output-dir interactive_survival_umap_results
 
-# Custom parameters
+# Custom parameters with specific survival threshold
 python interactive_survival_umap_analysis.py \
-    --clustering-dir output/your_clustering_directory \
+    --clustering-dir output/global_clustering_results_whole_dataset \
+    --phase1-dir ./output/KNN_perslide \
     --survival-threshold 18 \
-    --output-dir survival_umap_analysis_18months \
-    --cluster-samples-dir cluster_samples
+    --survival-data data_clinical_outcomes.xlsx \
+    --output-dir survival_umap_analysis_18months
 ```
 
 **🎨 Interactive Interface Features**:
@@ -526,21 +528,24 @@ python interactive_survival_umap_analysis.py \
 
 **Prerequisites**: 
 - Global clustering results completed (`final_clusters.csv`)
+- Phase 1 per-slide clustering results (`./output/KNN_perslide/`)
 - UMAP coordinates available (auto-generated if missing)
 - Clinical outcomes data (`data_clinical_outcomes.xlsx`)
-- Cluster sample tiles (optional, auto-detected)
+- Original tile files accessible from Phase 1 results
 
 **🎯 Usage Examples**:
 ```bash
 # For your 971k clustering results
 python interactive_survival_umap_analysis.py \
-    --clustering-dir output/global_clustering_GPU_fixed \
+    --clustering-dir output/global_clustering_results_whole_dataset \
+    --phase1-dir ./output/KNN_perslide \
     --survival-threshold 12 \
     --output-dir survival_umap_971k_12months
 
 # Test with different survival thresholds
 python interactive_survival_umap_analysis.py \
-    --clustering-dir output/global_clustering_GPU_fixed \
+    --clustering-dir output/global_clustering_results_whole_dataset \
+    --phase1-dir ./output/KNN_perslide \
     --survival-threshold 24 \
     --output-dir survival_umap_971k_24months
 ```
