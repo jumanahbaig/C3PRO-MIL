@@ -244,17 +244,41 @@ def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
         print(f"      📢 Falling back to CPU LISI computation...")
         return None
 
+def compute_lisi_single_cell(args):
+    """Helper function for parallel LISI computation"""
+    i, neighbor_labels, neighbor_distances = args
+    
+    # Compute weights based on Gaussian kernel
+    sigma = np.median(neighbor_distances) / 3.0
+    if sigma == 0:
+        sigma = 1.0
+    weights = np.exp(-neighbor_distances**2 / (2 * sigma**2))
+    weights = weights / np.sum(weights)
+    
+    # Compute Simpson's index
+    unique_labels, inverse_indices = np.unique(neighbor_labels, return_inverse=True)
+    
+    simpson_index = 0.0
+    for j, label in enumerate(unique_labels):
+        label_weights = weights[inverse_indices == j]
+        simpson_index += np.sum(label_weights)**2
+    
+    # LISI is 1 / Simpson's index
+    lisi_score = 1.0 / simpson_index if simpson_index > 0 else 1.0
+    return i, lisi_score
+
 def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
     """
-    CPU fallback LISI computation with optimized progress tracking
+    CPU LISI computation with TRUE multiprocessing (all cores)
     """
-    print(f"      💾 Using CPU LISI computation...")
+    print(f"      💾 Using CPU LISI computation (multiprocessing)...")
     
     n_cells = len(features)
     if n_cells < k_neighbors:
         k_neighbors = max(1, n_cells - 1)
     
     # Build KNN graph on CPU
+    print(f"      🔗 Building KNN graph...")
     knn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean', n_jobs=-1)
     knn.fit(features.astype('float32'))
     distances, indices = knn.kneighbors(features.astype('float32'))
@@ -263,35 +287,70 @@ def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
     indices = indices[:, 1:]
     distances = distances[:, 1:]
     
-    lisi_scores = np.zeros(n_cells)
+    print(f"      🚀 Parallel LISI computation on {psutil.cpu_count()} cores...")
     
-    # Progress tracking with dynamic update
-    progress_interval = max(1000, n_cells // 200)  # Update ~200 times total
-    
+    # Prepare arguments for parallel processing
+    args_list = []
     for i in range(n_cells):
-        if i % progress_interval == 0 or i == n_cells - 1:
-            print(f"\r      LISI CPU progress: {i+1:,}/{n_cells:,} cells ({(i+1)/n_cells*100:.1f}%)", end="", flush=True)
-        
         neighbor_labels = cluster_labels[indices[i]]
         neighbor_distances = distances[i]
+        args_list.append((i, neighbor_labels, neighbor_distances))
+    
+    # Parallel processing with progress tracking
+    lisi_scores = np.zeros(n_cells)
+    
+    from multiprocessing import Pool, cpu_count
+    import sys
+    
+    n_cores = min(cpu_count(), 64)  # Limit to 64 cores max
+    chunk_size = max(1, n_cells // (n_cores * 4))  # Optimal chunk size
+    
+    print(f"      📊 Processing {n_cells:,} cells with {n_cores} cores (chunk_size={chunk_size})...")
+    
+    try:
+        with Pool(n_cores) as pool:
+            # Use imap for better progress tracking
+            results = pool.imap(compute_lisi_single_cell, args_list, chunksize=chunk_size)
+            
+            completed = 0
+            for result in results:
+                i, lisi_score = result
+                lisi_scores[i] = lisi_score
+                completed += 1
+                
+                # Progress update every 1000 cells
+                if completed % 1000 == 0 or completed == n_cells:
+                    print(f"\r      LISI CPU progress: {completed:,}/{n_cells:,} cells ({completed/n_cells*100:.1f}%)", end="", flush=True)
+    
+    except Exception as e:
+        print(f"\n      ⚠️  Multiprocessing failed: {e}")
+        print(f"      📢 Falling back to single-threaded computation...")
         
-        # Compute weights based on Gaussian kernel
-        sigma = np.median(neighbor_distances) / 3.0
-        if sigma == 0:
-            sigma = 1.0
-        weights = np.exp(-neighbor_distances**2 / (2 * sigma**2))
-        weights = weights / np.sum(weights)
-        
-        # Compute Simpson's index
-        unique_labels, inverse_indices = np.unique(neighbor_labels, return_inverse=True)
-        
-        simpson_index = 0.0
-        for j, label in enumerate(unique_labels):
-            label_weights = weights[inverse_indices == j]
-            simpson_index += np.sum(label_weights)**2
-        
-        # LISI is 1 / Simpson's index
-        lisi_scores[i] = 1.0 / simpson_index if simpson_index > 0 else 1.0
+        # Fallback to single-threaded
+        for i in range(n_cells):
+            if i % 1000 == 0 or i == n_cells - 1:
+                print(f"\r      LISI CPU progress: {i+1:,}/{n_cells:,} cells ({(i+1)/n_cells*100:.1f}%)", end="", flush=True)
+            
+            neighbor_labels = cluster_labels[indices[i]]
+            neighbor_distances = distances[i]
+            
+            # Compute weights based on Gaussian kernel
+            sigma = np.median(neighbor_distances) / 3.0
+            if sigma == 0:
+                sigma = 1.0
+            weights = np.exp(-neighbor_distances**2 / (2 * sigma**2))
+            weights = weights / np.sum(weights)
+            
+            # Compute Simpson's index
+            unique_labels, inverse_indices = np.unique(neighbor_labels, return_inverse=True)
+            
+            simpson_index = 0.0
+            for j, label in enumerate(unique_labels):
+                label_weights = weights[inverse_indices == j]
+                simpson_index += np.sum(label_weights)**2
+            
+            # LISI is 1 / Simpson's index
+            lisi_scores[i] = 1.0 / simpson_index if simpson_index > 0 else 1.0
     
     print()  # New line after progress
     print(f"      ✅ CPU LISI computation completed")
