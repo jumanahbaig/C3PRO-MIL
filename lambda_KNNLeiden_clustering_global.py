@@ -413,7 +413,7 @@ def load_tiles_from_index(phase1_path, global_tiles_df, phase1_metadata):
     
     for group_idx, ((slide_name, cluster_id), group_df) in enumerate(slides_data, 1):
         if group_idx % 50 == 0 or group_idx == total_groups:
-            print(f"      Progress: {group_idx}/{total_groups} groups processed")
+            print(f"\r      Progress: {group_idx}/{total_groups} groups processed ({group_idx/total_groups*100:.1f}%)", end="", flush=True)
         
         # Load cluster data
         cluster_dir = phase1_path / slide_name / f"cluster_{cluster_id:03d}"
@@ -459,6 +459,7 @@ def load_tiles_from_index(phase1_path, global_tiles_df, phase1_metadata):
         combined_features = np.vstack(all_features)
         combined_metadata = pd.concat(all_metadata, ignore_index=True)
         
+        print()  # New line after progress
         load_time = time.time() - time.time()  # Reset timing
         
         print(f"   ✅ All tiles loaded successfully")
