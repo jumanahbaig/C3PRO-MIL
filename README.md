@@ -190,18 +190,18 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 🧬 Hierarchical KNN + Leiden Clustering (ADVANCED)
+#### 🧬 Crude + High Resolution Clustering (ADVANCED - RECOMMENDED)
 
-**🎯 For High-Granularity Biological Discovery**
+**🎯 For Scientific-Grade Biological Discovery**
 
-Traditional K-means clustering (K=40) often loses rare cellular subtypes. Our hierarchical approach provides **7-12x more granular clustering** while maintaining biological coherence.
+Traditional single-resolution clustering often loses rare cellular subtypes and lacks reproducibility validation. Our **crude + high resolution approach** with LISI optimization and seedCluster validation provides scientifically robust clustering following best practices.
 
-**🚀 Latest Improvements (2024)**:
-- **Integrated diagnostic analysis**: Automatic cancer vs no-cancer classification
-- **Volcano plot visualization**: Statistical significance vs effect size
-- **All-data visualization**: No sampling, displays full 971k+ cells
-- **Enhanced UMAP plots**: Diagnostic coloring with robust color mapping
-- **Statistical robustness**: Fisher's exact tests with Bonferroni correction
+**🚀 New Implementation (2024)**:
+- **Two-stage clustering**: Crude (low resolution) → High resolution on subsets
+- **LISI score optimization**: Automatic parameter selection for optimal clustering
+- **seedCluster validation**: Reproducibility assessment (>90% target)
+- **Multiple method testing**: euclidean, pearson, spearman distance metrics
+- **Scientific robustness**: Follows published best practices for single-cell clustering
 
 ##### Features:
 - **300-500 clusters** vs 40 with K-means
@@ -222,25 +222,39 @@ python test_hierarchical_pipeline.py --npz-file your_features.npz --test-slides 
 bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
 ```
 
-##### Phase 1: Per-Slide Fine Clustering
+##### Phase 1: Per-Slide Crude + High Resolution Clustering
 ```bash
+# Basic usage with LISI optimization
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
+    --high-resolution-factor 2.0 \
+    --gpu-mode
+
+# Legacy NPZ mode (still supported)
 python lambda_KNNLeiden_clustering_per_slide.py \
     --npz-file combined_features.npz \
-    --k-neighbors 30 \
-    --leiden-resolution 1.0 \
-    --samples-per-cluster 50 \
-    --output-dir phase1_results \
+    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
+    --high-resolution-factor 2.0 \
     --gpu-mode
 ```
 
-##### Phase 2: Global Consolidation
+##### Phase 2: Global Crude + High Resolution Clustering
 ```bash
+# With seedCluster validation (recommended)
 python lambda_KNNLeiden_clustering_global.py \
     --phase1-dir phase1_results \
-    --k-neighbors 40 \
-    --leiden-resolution 1.0 \
-    --output-dir global_clustering_results \
-    --create-map-structure \
+    --crude-resolutions 0.1,0.2,0.3 \
+    --high-resolution-factor 1.5 \
+    --seed-cluster-validation \
+    --seed-cluster-methods euclidean,pearson,spearman \
+    --gpu-mode
+
+# Basic usage without validation
+python lambda_KNNLeiden_clustering_global.py \
+    --phase1-dir phase1_results \
+    --crude-resolutions 0.1,0.2,0.3 \
+    --high-resolution-factor 1.5 \
     --gpu-mode
 ```
 
@@ -762,17 +776,27 @@ For questions and support:
 ---
 
 **⚡ Quick Start**: 
-1. **Basic Pipeline**: Follow Steps 0-4 for core analysis
-2. **🧬 NEW: Hierarchical Clustering**: Use advanced KNN + Leiden for 7-12x more granular clustering
+1. **Basic Pipeline**: Follow Steps 0-3 for feature extraction
+2. **🧬 NEW: Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
    ```bash
-   bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
+   # Phase 1: Per-slide crude+high clustering
+   python lambda_KNNLeiden_clustering_per_slide.py \
+       --features-dir ./output/features/ \
+       --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
+       --high-resolution-factor 2.0 \
+       --gpu-mode
+   
+   # Phase 2: Global crude+high with validation
+   python lambda_KNNLeiden_clustering_global.py \
+       --phase1-dir phase1_results \
+       --crude-resolutions 0.1,0.2,0.3 \
+       --high-resolution-factor 1.5 \
+       --seed-cluster-validation \
+       --gpu-mode
    ```
 3. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
 4. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
-5. **🎯 NEW: Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
-   ```bash
-   python interactive_survival_umap_analysis.py --clustering-dir output/global_clustering_GPU_fixed
-   ```
+5. **🎯 Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
 6. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
 
 **🌐 Interactive Interfaces**:
