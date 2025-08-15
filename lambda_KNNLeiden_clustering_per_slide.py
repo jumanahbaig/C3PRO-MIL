@@ -123,31 +123,94 @@ class GPUMemoryManager:
             except:
                 pass
 
-def compute_lisi_score(features, cluster_labels, k_neighbors=30):
+def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
     """
-    Compute LISI (Local Inverse Simpson's Index) score for clustering evaluation
-    Adapted from R lisi package implementation
-    
-    Args:
-        features: np.array of shape (n_cells, n_features)
-        cluster_labels: np.array of cluster assignments
-        k_neighbors: number of neighbors to consider
-    
-    Returns:
-        lisi_scores: np.array of LISI scores per cell
+    GPU-accelerated LISI computation using cuML and CuPy
     """
-    if not LISI_AVAILABLE:
-        print("LISI computation not available - install required dependencies")
+    try:
+        import cupy as cp
+        from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
+        
+        n_cells = len(features)
+        if n_cells < k_neighbors:
+            k_neighbors = max(1, n_cells - 1)
+        
+        # Transfer data to GPU
+        features_gpu = cp.asarray(features.astype('float32'))
+        cluster_labels_gpu = cp.asarray(cluster_labels)
+        
+        # Build KNN graph on GPU
+        knn_gpu = cuNearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
+        knn_gpu.fit(features_gpu)
+        distances_gpu, indices_gpu = knn_gpu.kneighbors(features_gpu)
+        
+        # Remove self (first neighbor)
+        indices_gpu = indices_gpu[:, 1:]
+        distances_gpu = distances_gpu[:, 1:]
+        
+        # Initialize LISI scores on GPU
+        lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
+        
+        # Process in chunks for per-slide (smaller datasets)
+        chunk_size = min(5000, n_cells)
+        n_chunks = (n_cells + chunk_size - 1) // chunk_size
+        
+        for chunk_idx in range(n_chunks):
+            start_idx = chunk_idx * chunk_size
+            end_idx = min((chunk_idx + 1) * chunk_size, n_cells)
+            
+            chunk_indices = indices_gpu[start_idx:end_idx]
+            chunk_distances = distances_gpu[start_idx:end_idx]
+            
+            # Vectorized computation for chunk
+            for i in range(chunk_indices.shape[0]):
+                global_idx = start_idx + i
+                neighbor_labels = cluster_labels_gpu[chunk_indices[i]]
+                neighbor_distances = chunk_distances[i]
+                
+                # Compute weights (vectorized)
+                sigma = cp.median(neighbor_distances) / 3.0
+                if sigma == 0:
+                    sigma = 1.0
+                weights = cp.exp(-neighbor_distances**2 / (2 * sigma**2))
+                weights = weights / cp.sum(weights)
+                
+                # Compute Simpson's index (vectorized)
+                unique_labels = cp.unique(neighbor_labels)
+                simpson_index = 0.0
+                
+                for label in unique_labels:
+                    label_mask = neighbor_labels == label
+                    label_weights = weights[label_mask]
+                    simpson_index += cp.sum(label_weights)**2
+                
+                # LISI is 1 / Simpson's index
+                lisi_scores_gpu[global_idx] = 1.0 / simpson_index if simpson_index > 0 else 1.0
+        
+        # Transfer back to CPU
+        lisi_scores = cp.asnumpy(lisi_scores_gpu)
+        
+        # Cleanup GPU memory
+        del features_gpu, cluster_labels_gpu, distances_gpu, indices_gpu, lisi_scores_gpu
+        GPUMemoryManager.cleanup_gpu_memory()
+        
+        return lisi_scores
+        
+    except Exception as e:
         return None
-    
+
+def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
+    """
+    CPU fallback LISI computation
+    """
     n_cells = len(features)
     if n_cells < k_neighbors:
         k_neighbors = max(1, n_cells - 1)
     
-    # Build KNN graph
-    knn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
-    knn.fit(features)
-    distances, indices = knn.kneighbors(features)
+    # Build KNN graph on CPU
+    knn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean', n_jobs=-1)
+    knn.fit(features.astype('float32'))
+    distances, indices = knn.kneighbors(features.astype('float32'))
     
     # Remove self (first neighbor)
     indices = indices[:, 1:]
@@ -179,14 +242,40 @@ def compute_lisi_score(features, cluster_labels, k_neighbors=30):
     
     return lisi_scores
 
-def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30):
+def compute_lisi_score(features, cluster_labels, k_neighbors=30, use_gpu=True):
+    """
+    Compute LISI (Local Inverse Simpson's Index) score with GPU acceleration and CPU fallback
+    
+    Args:
+        features: np.array of shape (n_cells, n_features)
+        cluster_labels: np.array of cluster assignments
+        k_neighbors: number of neighbors to consider
+        use_gpu: whether to try GPU acceleration first
+    
+    Returns:
+        lisi_scores: np.array of LISI scores per cell
+    """
+    if not LISI_AVAILABLE:
+        print("LISI computation not available - install required dependencies")
+        return None
+    
+    # Try GPU first if available and requested
+    if use_gpu and GPU_AVAILABLE:
+        lisi_scores = compute_lisi_score_gpu(features, cluster_labels, k_neighbors)
+        if lisi_scores is not None:
+            return lisi_scores
+    
+    # Fallback to CPU
+    return compute_lisi_score_cpu(features, cluster_labels, k_neighbors)
+
+def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_gpu=True):
     """
     Evaluate clustering quality using LISI scores
     
     Returns:
         dict with LISI metrics including normalized score
     """
-    lisi_scores = compute_lisi_score(features, cluster_labels, k_neighbors)
+    lisi_scores = compute_lisi_score(features, cluster_labels, k_neighbors, use_gpu=use_gpu)
     
     if lisi_scores is None:
         return None
@@ -788,7 +877,7 @@ def perform_crude_clustering_optimization(adata, crude_resolutions, k_neighbors=
         
         # Compute LISI scores
         lisi_metrics = evaluate_clustering_with_lisi(
-            adata.X, leiden_labels, k_neighbors=k_neighbors
+            adata.X, leiden_labels, k_neighbors=k_neighbors, use_gpu=use_gpu
         )
         
         if lisi_metrics is not None:
@@ -854,7 +943,7 @@ def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_reso
     
     # Compute LISI scores for high resolution clustering
     lisi_metrics = evaluate_clustering_with_lisi(
-        adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1)
+        adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1), use_gpu=use_gpu
     )
     
     high_metrics = {
