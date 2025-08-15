@@ -970,13 +970,16 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
     slide_metadata = {
         'slide_name': slide_name,
         'total_cells': slide_metrics['total_cells'],
-        'n_clusters': slide_metrics['n_clusters'],
-        'clustering_time': slide_metrics['clustering_time'],
+        'n_clusters': slide_metrics['high_clustering']['n_final_clusters'],
+        'clustering_time': slide_metrics.get('clustering_time', 0),
         'neighbors_build_time': slide_metrics.get('neighbors_build_time', 0),
-        'method': slide_metrics['method'],
-        'resolution': slide_metrics['resolution'],
+        'method': slide_metrics.get('method', slide_metrics['clustering_method']),
+        'resolution': slide_metrics['crude_clustering']['optimal_resolution'],
         'k_neighbors': slide_metrics['k_neighbors'],
         'clusters': cluster_summaries,
+        'clustering_method': slide_metrics['clustering_method'],
+        'crude_clustering': slide_metrics['crude_clustering'],
+        'high_clustering': slide_metrics['high_clustering'],
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
         **diagnostic_metadata  # Add diagnostic info if available
     }
@@ -1260,6 +1263,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             n_samples=args.samples_per_cluster
         )
         
+        # Calculate timing before building metrics
+        slide_time = time.time() - slide_start_time
+        
         # Combine metrics
         slide_metrics = {
             'total_cells': len(features_slide),
@@ -1267,6 +1273,8 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'subsample_ratio': subsample_ratio,
             'subsampling_used': subsample_ratio < 1.0,
             'k_neighbors': adjusted_k,
+            'clustering_time': slide_time,
+            'method': 'crude_high_GPU' if args.gpu_mode else 'crude_high_CPU',
             'crude_clustering': {
                 'optimal_resolution': optimal_crude_resolution,
                 'n_crude_clusters': len(unique_crude_clusters),
@@ -1283,8 +1291,6 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Step 5: Save results
         print(f"\nStep 5: Saving Results")
         slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args.output_dir)
-        
-        slide_time = time.time() - slide_start_time
         
         print(f"\nSLIDE COMPLETED: {slide_name}")
         print(f"   Total time: {slide_time:.1f}s ({slide_time/60:.1f}min)")
@@ -1380,8 +1386,8 @@ def save_global_results(all_results, args, total_time):
             'successful_slides': len(successful_slides),
             'failed_slides': len(failed_slides),
             'total_sampled_tiles': len(global_tiles_df),
-            'total_clusters_found': sum(r['metrics']['n_clusters'] for r in successful_slides),
-            'average_clusters_per_slide': np.mean([r['metrics']['n_clusters'] for r in successful_slides]) if successful_slides else 0,
+            'total_clusters_found': sum(r['metrics']['high_clustering']['n_final_clusters'] for r in successful_slides),
+            'average_clusters_per_slide': np.mean([r['metrics']['high_clustering']['n_final_clusters'] for r in successful_slides]) if successful_slides else 0,
             **diagnostic_stats  # Add diagnostic statistics if available
         },
         'slide_results': []
@@ -1399,9 +1405,9 @@ def save_global_results(all_results, args, total_time):
         if result['success']:
             slide_summary.update({
                 'total_cells': result['metrics']['total_cells'],
-                'n_clusters': result['metrics']['n_clusters'],
-                'clustering_time': result['metrics']['clustering_time'],
-                'method': result['metrics']['method']
+                'n_clusters': result['metrics']['high_clustering']['n_final_clusters'],
+                'clustering_time': result['metrics'].get('clustering_time', 0),
+                'method': result['metrics'].get('method', result['metrics']['clustering_method'])
             })
         else:
             slide_summary['error'] = result['error']
