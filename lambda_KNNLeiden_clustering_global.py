@@ -188,8 +188,8 @@ def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
         # Initialize LISI scores on GPU
         lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
         
-        # Process in chunks to avoid memory issues
-        chunk_size = min(10000, n_cells)
+        # Process in large chunks optimized for IRIC infrastructure (49GB GPU)
+        chunk_size = min(1000000, n_cells)  # 1M cells chunks for massive GPU
         n_chunks = (n_cells + chunk_size - 1) // chunk_size
         
         for chunk_idx in range(n_chunks):
@@ -265,8 +265,8 @@ def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
     
     lisi_scores = np.zeros(n_cells)
     
-    # Progress tracking with dynamic update
-    progress_interval = max(1000, n_cells // 200)  # Update ~200 times total
+    # Progress tracking optimized for large datasets (IRIC infrastructure)
+    progress_interval = max(10000, n_cells // 100)  # Update ~100 times for massive datasets
     
     for i in range(n_cells):
         if i % progress_interval == 0 or i == n_cells - 1:
@@ -520,7 +520,8 @@ def load_tiles_from_index(phase1_path, global_tiles_df, phase1_metadata):
     print(f"   📦 Processing {total_groups} slide-cluster groups...")
     
     for group_idx, ((slide_name, cluster_id), group_df) in enumerate(slides_data, 1):
-        if group_idx % 50 == 0 or group_idx == total_groups:
+        # Optimized progress for IRIC infrastructure (fast I/O)
+        if group_idx % 500 == 0 or group_idx == total_groups:
             print(f"\r      Progress: {group_idx}/{total_groups} groups processed ({group_idx/total_groups*100:.1f}%)", end="", flush=True)
         
         # Load cluster data
@@ -662,14 +663,15 @@ def build_global_knn_graph(features, k_neighbors, use_gpu=True):
     
     start_time = time.time()
     
-    # Determine method based on data size and GPU availability
-    if use_gpu and GPU_AVAILABLE and len(features) > 10000:
-        print(f"   🚀 Using GPU KNN...")
+    # Optimized for IRIC RTX 6000 Ada (49GB) - always use GPU for large datasets
+    if use_gpu and GPU_AVAILABLE and len(features) > 1000:  # Lower threshold for RTX 6000 Ada
+        print(f"   🚀 Using GPU KNN (RTX 6000 Ada optimized)...")
         try:
-            # GPU KNN using cuML
+            # GPU KNN using cuML with optimized settings for massive GPU
             knn_gpu = cuNearestNeighbors(
                 n_neighbors=k_neighbors + 1,  # +1 for self
-                metric='euclidean'
+                metric='euclidean',
+                algorithm='brute'  # Optimal for large datasets on powerful GPU
             )
             
             # Convert to GPU
@@ -747,12 +749,15 @@ def create_global_scanpy_object(features, metadata, k_neighbors, use_gpu=True):
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
-            print(f"   🚀 Using GPU neighbors computation...")
+            print(f"   🚀 Using GPU neighbors computation (rapids-singlecell + RTX 6000 Ada)...")
             import rapids_singlecell as rsc
             rsc.pp.neighbors(
                 adata,
                 n_neighbors=k_neighbors,
-                metric='euclidean'
+                metric='euclidean',
+                use_rep='X',  # Use features directly
+                # Optimized for RTX 6000 Ada massive memory
+                random_state=42
             )
             method = "GPU"
         else:
@@ -887,10 +892,16 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"      Using GPU Leiden clustering...")
-            rsc.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
+            print(f"      Using GPU Leiden clustering (rapids-singlecell + RTX 6000 Ada)...")
+            rsc.tl.leiden(
+                adata, 
+                resolution=resolution, 
+                key_added='global_leiden',
+                random_state=42,  # Reproducibility
+                n_iterations=-1   # Auto-convergence for optimal results
+            )
             leiden_labels = adata.obs['global_leiden'].astype(int).values
-            method = "GPU"
+            method = "GPU_rapids"
         else:
             print(f"      Using CPU Leiden clustering...")
             sc.tl.leiden(

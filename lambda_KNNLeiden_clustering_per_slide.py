@@ -151,8 +151,8 @@ def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
         # Initialize LISI scores on GPU
         lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
         
-        # Process in chunks for per-slide (smaller datasets)
-        chunk_size = min(5000, n_cells)
+        # Process in larger chunks optimized for IRIC RTX 6000 Ada
+        chunk_size = min(200000, n_cells)  # 200K chunks for per-slide with massive GPU
         n_chunks = (n_cells + chunk_size - 1) // chunk_size
         
         for chunk_idx in range(n_chunks):
@@ -742,12 +742,14 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True)
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
-            print(f"   🚀 Using GPU neighbors computation...")
+            print(f"   🚀 Using GPU neighbors computation (IRIC RTX 6000 Ada)...")
             import rapids_singlecell as rsc
             rsc.pp.neighbors(
                 adata,
                 n_neighbors=k_neighbors,
-                metric='euclidean'
+                metric='euclidean',
+                use_rep='X',  # Direct feature usage
+                random_state=42  # Reproducibility
             )
             method = "GPU"
         else:
@@ -787,11 +789,17 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"   🚀 Using GPU Leiden clustering...")
-            # GPU Leiden using rapids-singlecell
-            rsc.tl.leiden(adata, resolution=resolution, key_added='leiden')
+            print(f"   🚀 Using GPU Leiden clustering (IRIC RTX 6000 Ada)...")
+            # GPU Leiden using rapids-singlecell optimized for massive GPU
+            rsc.tl.leiden(
+                adata, 
+                resolution=resolution, 
+                key_added='leiden',
+                random_state=42,  # Reproducibility
+                n_iterations=-1   # Auto-convergence
+            )
             leiden_labels = adata.obs['leiden'].astype(int).values
-            method = "GPU"
+            method = "GPU_rapids"
         else:
             if n_cells > 50000:
                 print(f"   💾 Using CPU Leiden clustering (large dataset)...")
@@ -925,11 +933,16 @@ def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_reso
     print(f"      High resolution clustering on crude cluster {crude_cluster_id}")
     print(f"      Resolution: {high_resolution:.1f}, Cells: {adata_subset.n_obs}")
     
-    # Recompute neighbors for the subset
+    # Recompute neighbors for the subset with IRIC GPU optimization
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
             import rapids_singlecell as rsc
-            rsc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
+            rsc.pp.neighbors(
+                adata_subset, 
+                n_neighbors=min(k_neighbors, adata_subset.n_obs-1),
+                use_rep='X',
+                random_state=42  # Consistent results
+            )
         else:
             sc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
     except Exception as e:
@@ -1565,7 +1578,7 @@ def main():
     parser.add_argument('--output-dir', default='phase1_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
-    parser.add_argument('--max-cells-per-slide', type=int, default=1000000, help='Max cells per slide for clustering (subsample if larger, default: 1000000 - effectively disabled)')
+    parser.add_argument('--max-cells-per-slide', type=int, default=5000000, help='Max cells per slide for clustering - IRIC optimized (5M cells, default: 5000000)')
     parser.add_argument('--force-cpu-optimization', action='store_true', help='Force CPU optimization even with small datasets')
     
     # Caching arguments
