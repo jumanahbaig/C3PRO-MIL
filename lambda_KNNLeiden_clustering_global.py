@@ -364,7 +364,13 @@ def compute_lisi_score(features, cluster_labels, k_neighbors=30, use_gpu=True):
         print("LISI computation not available - install required dependencies")
         return None
     
-    # Try GPU first if available and requested
+    # TEMPORARY: Force CPU multiprocessing for better performance
+    # GPU LISI still has sequential Python loop bottleneck
+    if len(features) > 100000:  # For large datasets, force CPU multiprocessing
+        print("      📊 Large dataset detected - using CPU multiprocessing for optimal performance")
+        return compute_lisi_score_cpu(features, cluster_labels, k_neighbors)
+    
+    # Try GPU first if available and requested (for smaller datasets)
     if use_gpu and GPU_AVAILABLE:
         lisi_scores = compute_lisi_score_gpu(features, cluster_labels, k_neighbors)
         if lisi_scores is not None:
