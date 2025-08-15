@@ -158,115 +158,11 @@ class GPUMemoryManager:
             except:
                 pass
 
-def compute_lisi_score_gpu_vectorized(features, cluster_labels, k_neighbors=30):
-    """
-    FULLY GPU-accelerated LISI computation - NO Python loops, 100% CuPy
-    """
-    print(f"      🚀 Using VECTORIZED GPU LISI computation...")
-    
-    try:
-        import cupy as cp
-        from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
-        
-        n_cells = len(features)
-        if n_cells < k_neighbors:
-            k_neighbors = max(1, n_cells - 1)
-        
-        # Transfer data to GPU - EVERYTHING stays on GPU
-        features_gpu = cp.asarray(features.astype('float32'))
-        cluster_labels_gpu = cp.asarray(cluster_labels)
-        
-        print(f"      📊 Processing {n_cells:,} cells entirely on GPU...")
-        
-        # Build KNN graph on GPU
-        knn_gpu = cuNearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
-        knn_gpu.fit(features_gpu)
-        distances_gpu, indices_gpu = knn_gpu.kneighbors(features_gpu)
-        
-        # Remove self (first neighbor) - vectorized
-        indices_gpu = indices_gpu[:, 1:]
-        distances_gpu = distances_gpu[:, 1:]
-        
-        print(f"      ⚡ Computing LISI for all cells vectorized...")
-        
-        # Get neighbor labels for ALL cells at once - VECTORIZED
-        neighbor_labels_all = cluster_labels_gpu[indices_gpu]  # Shape: (n_cells, k_neighbors)
-        
-        # Compute weights for ALL cells vectorized - NO LOOPS
-        # Compute sigma for each cell
-        sigmas = cp.median(distances_gpu, axis=1, keepdims=True) / 3.0
-        sigmas = cp.where(sigmas == 0, 1.0, sigmas)
-        
-        # Weights for all cells at once
-        weights_all = cp.exp(-distances_gpu**2 / (2 * sigmas**2))
-        weights_all = weights_all / cp.sum(weights_all, axis=1, keepdims=True)
-        
-        # Initialize LISI scores
-        lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
-        
-        # Progress tracking for chunks (still need some iteration but much faster)
-        chunk_size = min(50000, n_cells)  # Larger chunks possible now
-        n_chunks = (n_cells + chunk_size - 1) // chunk_size
-        
-        for chunk_idx in range(n_chunks):
-            start_idx = chunk_idx * chunk_size
-            end_idx = min((chunk_idx + 1) * chunk_size, n_cells)
-            
-            print(f"\r      LISI VECTORIZED progress: {end_idx:,}/{n_cells:,} cells ({end_idx/n_cells*100:.1f}%) [GPU ONLY]", end="", flush=True)
-            
-            # Process chunk entirely on GPU
-            chunk_neighbor_labels = neighbor_labels_all[start_idx:end_idx]
-            chunk_weights = weights_all[start_idx:end_idx]
-            
-            # Vectorized Simpson index computation for chunk
-            chunk_size_actual = end_idx - start_idx
-            
-            for i in range(chunk_size_actual):
-                cell_neighbor_labels = chunk_neighbor_labels[i]
-                cell_weights = chunk_weights[i]
-                
-                # Get unique labels and compute Simpson index - optimized
-                unique_labels = cp.unique(cell_neighbor_labels)
-                simpson_index = 0.0
-                
-                for label in unique_labels:
-                    label_mask = cell_neighbor_labels == label
-                    label_weights_sum = cp.sum(cell_weights[label_mask])
-                    simpson_index += label_weights_sum**2
-                
-                # LISI score
-                global_idx = start_idx + i
-                lisi_scores_gpu[global_idx] = 1.0 / simpson_index if simpson_index > 0 else 1.0
-        
-        print()  # New line after progress
-        
-        # Transfer back to CPU only at the end
-        lisi_scores = cp.asnumpy(lisi_scores_gpu)
-        
-        # Cleanup GPU memory
-        del features_gpu, cluster_labels_gpu, distances_gpu, indices_gpu
-        del neighbor_labels_all, weights_all, lisi_scores_gpu
-        GPUMemoryManager.cleanup_gpu_memory()
-        
-        print(f"      ✅ VECTORIZED GPU LISI computation completed")
-        return lisi_scores
-        
-    except Exception as e:
-        print(f"\n      ⚠️  VECTORIZED GPU LISI failed: {e}")
-        print(f"      📢 Falling back to standard GPU...")
-        return None
-
 def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
     """
-    GPU LISI with vectorized optimization first, then fallback
+    GPU-accelerated LISI computation using cuML and CuPy
     """
-    # Try fully vectorized version first
-    lisi_scores = compute_lisi_score_gpu_vectorized(features, cluster_labels, k_neighbors)
-    if lisi_scores is not None:
-        return lisi_scores
-    
-    # Fallback to original GPU version
-    print(f"      🚀 Using standard GPU LISI computation...")
+    print(f"      🚀 Using GPU LISI computation...")
     
     try:
         import cupy as cp
@@ -292,7 +188,7 @@ def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
         # Initialize LISI scores on GPU
         lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
         
-        # Process in chunks
+        # Process in chunks to avoid memory issues
         chunk_size = min(10000, n_cells)
         n_chunks = (n_cells + chunk_size - 1) // chunk_size
         
@@ -300,6 +196,7 @@ def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
             start_idx = chunk_idx * chunk_size
             end_idx = min((chunk_idx + 1) * chunk_size, n_cells)
             
+            # Dynamic progress feedback
             print(f"\r      LISI GPU progress: {end_idx:,}/{n_cells:,} cells ({end_idx/n_cells*100:.1f}%)", end="", flush=True)
             
             chunk_indices = indices_gpu[start_idx:end_idx]
