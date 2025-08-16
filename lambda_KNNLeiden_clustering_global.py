@@ -46,6 +46,26 @@ from collections import defaultdict
 import shutil
 warnings.filterwarnings("ignore")
 
+def convert_numpy_types_for_json(obj):
+    """
+    Recursively convert NumPy types to Python native types for JSON serialization
+    """
+    if isinstance(obj, np.integer):
+        return int(obj)
+    elif isinstance(obj, np.floating):
+        return float(obj)
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, dict):
+        return {str(k) if not isinstance(k, (str, int, float, bool, type(None))) else k: 
+                convert_numpy_types_for_json(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [convert_numpy_types_for_json(item) for item in obj]
+    elif isinstance(obj, tuple):
+        return tuple(convert_numpy_types_for_json(item) for item in obj)
+    else:
+        return obj
+
 # LISI score computation (adapted from R implementation)
 try:
     from sklearn.metrics.pairwise import pairwise_distances
@@ -1070,7 +1090,7 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     # Save map structure metadata
     map_file = Path(output_dir) / 'map_structure.json'
     with open(map_file, 'w') as f:
-        json.dump(map_structure, f, indent=2)
+        json.dump(convert_numpy_types_for_json(map_structure), f, indent=2)
     
     # Save pre-computed data for fast remapping
     print(f"   💾 Saving pre-computed remapping data...")
@@ -1085,7 +1105,7 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     centroids_file = Path(output_dir) / 'global_cluster_centroids.json'
     with open(centroids_file, 'w') as f:
-        json.dump(cluster_centroids, f)
+        json.dump(convert_numpy_types_for_json(cluster_centroids), f)
     
     # Save feature index mapping
     feature_mapping = {
@@ -1098,7 +1118,7 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     mapping_file = Path(output_dir) / 'feature_index_mapping.json'
     with open(mapping_file, 'w') as f:
-        json.dump(feature_mapping, f)
+        json.dump(convert_numpy_types_for_json(feature_mapping), f)
     
     print(f"   ✅ Map structure created and saved")
     print(f"   📁 Files: map_structure.json, global_cluster_centroids.json, feature_index_mapping.json")
@@ -1646,7 +1666,7 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     # Save detailed centroids (all values are now Python native types)
     centroids_data = {c['global_cluster_id']: c['centroid'] for c in cluster_centers}
     with open(output_path / 'cluster_centroids_detailed.json', 'w') as f:
-        json.dump(centroids_data, f)
+        json.dump(convert_numpy_types_for_json(centroids_data), f)
     
     # Comprehensive metadata
     print(f"   📋 Saving metadata...")
@@ -1676,7 +1696,7 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     }
     
     with open(output_path / 'metadata.json', 'w') as f:
-        json.dump(global_metadata, f, indent=2)
+        json.dump(convert_numpy_types_for_json(global_metadata), f, indent=2)
     
     print(f"   ✅ Global results saved successfully!")
     print(f"   📁 Main files:")
