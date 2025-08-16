@@ -1704,6 +1704,10 @@ def main():
     parser.add_argument('--seed-cluster-validation', action='store_true', help='Enable seedCluster validation for reproducibility')
     parser.add_argument('--seed-cluster-methods', type=str, default='euclidean,pearson,spearman',
                        help='Comma-separated methods for seedCluster validation (default: euclidean,pearson,spearman)')
+    parser.add_argument('--validation-test-fraction', type=float, default=0.2,
+                       help='Fraction of data to use for validation testing (default: 0.2, lower = easier validation)')
+    parser.add_argument('--validation-pca-components', type=int, default=50,
+                       help='Number of PCA components for validation (default: 50, higher may improve accuracy)')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration (auto-detect)')
     parser.add_argument('--skip-visualizations', action='store_true', help='Skip visualization generation')
     
@@ -1850,7 +1854,8 @@ def main():
         for method in args.seed_cluster_methods:
             print(f"   Testing method: {method}")
             accuracy, confusion_metrics = validate_clustering_reproducibility(
-                features, final_labels, method=method, use_pca=True, n_components=30, use_gpu=args.gpu_mode
+                features, final_labels, method=method, use_pca=True, 
+                n_components=args.validation_pca_components, test_fraction=args.validation_test_fraction, use_gpu=args.gpu_mode
             )
             
             if accuracy is not None:
