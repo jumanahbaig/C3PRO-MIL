@@ -333,10 +333,10 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
     }
 
 def seed_cluster_assignment(query_features, reference_features, reference_labels, 
-                          method='euclidean', use_pca=True, n_components=30, scale_data=True):
+                          method='euclidean', use_pca=True, n_components=30, scale_data=True, use_gpu=True):
     """
     Assign cluster labels to query data based on reference clustering
-    Adapted from R seedCluster function
+    Adapted from R seedCluster function with GPU acceleration
     
     Args:
         query_features: Features to assign labels to
@@ -346,6 +346,7 @@ def seed_cluster_assignment(query_features, reference_features, reference_labels
         use_pca: Whether to use PCA dimensionality reduction
         n_components: Number of PCA components
         scale_data: Whether to scale data before clustering
+        use_gpu: Whether to use GPU acceleration for distance calculations
     
     Returns:
         predicted_labels: Predicted cluster labels for query data
@@ -382,10 +383,47 @@ def seed_cluster_assignment(query_features, reference_features, reference_labels
         centroid = np.mean(reference_pca[mask], axis=0)
         cluster_centroids[label] = centroid
     
-    # Assign labels based on similarity to centroids
+    # Assign labels based on similarity to centroids (GPU accelerated)
     predicted_labels = np.zeros(len(query_features), dtype=int)
     
+    if method == 'euclidean' and use_gpu and GPU_AVAILABLE:
+        print(f"      🚀 Using GPU for euclidean distance calculations...")
+        try:
+            import cupy as cp
+            
+            # Convert to GPU arrays
+            query_gpu = cp.asarray(query_pca.astype('float32'))
+            centroids_array = np.array([cluster_centroids[label] for label in sorted(cluster_centroids.keys())])
+            centroids_gpu = cp.asarray(centroids_array.astype('float32'))
+            labels_array = np.array(sorted(cluster_centroids.keys()))
+            
+            # Vectorized distance calculation on GPU
+            # query_gpu: (n_query, n_features), centroids_gpu: (n_centroids, n_features)
+            distances_gpu = cp.linalg.norm(query_gpu[:, None, :] - centroids_gpu[None, :, :], axis=2)
+            
+            # Find closest centroid for each query point
+            closest_indices_gpu = cp.argmin(distances_gpu, axis=1)
+            closest_indices = cp.asnumpy(closest_indices_gpu)
+            
+            # Map indices back to labels
+            predicted_labels = labels_array[closest_indices]
+            
+            # Cleanup GPU memory
+            del query_gpu, centroids_gpu, distances_gpu, closest_indices_gpu
+            GPUMemoryManager.cleanup_gpu_memory()
+            
+            print(f"      ✅ GPU seed cluster assignment completed")
+            return predicted_labels
+            
+        except Exception as e:
+            print(f"      ⚠️  GPU seed cluster assignment failed: {e}, falling back to CPU...")
+    
+    # CPU fallback or non-euclidean methods
+    print(f"      💾 Using CPU for {method} distance calculations...")
     for i, query_point in enumerate(query_pca):
+        if i % 10000 == 0 and len(query_pca) > 10000:
+            print(f"\r      Progress: {i:,}/{len(query_pca):,} points ({i/len(query_pca)*100:.1f}%)", end="", flush=True)
+        
         best_label = None
         best_similarity = -np.inf
         
@@ -407,10 +445,13 @@ def seed_cluster_assignment(query_features, reference_features, reference_labels
         
         predicted_labels[i] = best_label
     
+    if len(query_pca) > 10000:
+        print()  # New line after progress
+    print(f"      ✅ CPU seed cluster assignment completed")
     return predicted_labels
 
 def validate_clustering_reproducibility(features, labels, method='euclidean', 
-                                     use_pca=True, n_components=30, test_fraction=0.3):
+                                     use_pca=True, n_components=30, test_fraction=0.3, use_gpu=True):
     """
     Validate clustering reproducibility using seedCluster approach
     
@@ -434,7 +475,7 @@ def validate_clustering_reproducibility(features, labels, method='euclidean',
     # Predict test labels
     predicted_labels = seed_cluster_assignment(
         test_features, train_features, train_labels,
-        method=method, use_pca=use_pca, n_components=n_components
+        method=method, use_pca=use_pca, n_components=n_components, use_gpu=use_gpu
     )
     
     if predicted_labels is None:
@@ -1784,7 +1825,7 @@ def main():
         for method in args.seed_cluster_methods:
             print(f"   Testing method: {method}")
             accuracy, confusion_metrics = validate_clustering_reproducibility(
-                features, final_labels, method=method, use_pca=True, n_components=30
+                features, final_labels, method=method, use_pca=True, n_components=30, use_gpu=args.gpu_mode
             )
             
             if accuracy is not None:
