@@ -67,10 +67,12 @@ def run_clustering_with_params(phase1_dir, output_base_dir, params):
             }
         else:
             print(f"   ❌ Failed with return code {result.returncode}")
-            print(f"   Error: {result.stderr[:200]}...")
+            print(f"   STDOUT: {result.stdout[-500:] if result.stdout else 'No stdout'}")
+            print(f"   STDERR: {result.stderr[-500:] if result.stderr else 'No stderr'}")
             return {
                 'success': False,
                 'error': result.stderr,
+                'stdout': result.stdout,
                 'elapsed_time': time.time() - start_time
             }
             
@@ -120,7 +122,7 @@ def main():
     print("="*70)
     
     # Configuration
-    phase1_dir = "phase1_results"
+    phase1_dir = "./output/phase1_results"  # Fixed path
     output_base_dir = "parameter_optimization_results"
     
     # Parameter ranges to test
@@ -212,7 +214,7 @@ def main():
         best_row = successful_results.iloc[0]
         print(f"\n🎯 RECOMMENDED COMMAND:")
         print(f"python lambda_KNNLeiden_clustering_global.py \\")
-        print(f"    --phase1-dir {phase1_dir} \\")
+        print(f"    --phase1-dir ./output/phase1_results \\")
         print(f"    --crude-resolutions {best_row['resolution']} \\")
         print(f"    --k-neighbors {best_row['k_neighbors']} \\")
         print(f"    --validation-test-fraction {best_row['test_fraction']} \\")
