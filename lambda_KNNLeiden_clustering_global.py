@@ -1655,6 +1655,8 @@ def main():
                        help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3)')
     parser.add_argument('--high-resolution-factor', type=float, default=1.5, 
                        help='Multiplication factor for high resolution clustering (default: 1.5)')
+    parser.add_argument('--skip-high-resolution', action='store_true', 
+                       help='Skip global high resolution clustering - use only crude clustering (recommended for better validation)')
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
     parser.add_argument('--seed-cluster-validation', action='store_true', help='Enable seedCluster validation for reproducibility')
     parser.add_argument('--seed-cluster-methods', type=str, default='euclidean,pearson,spearman',
@@ -1689,6 +1691,7 @@ def main():
     print(f"K neighbors: {args.k_neighbors}")
     print(f"Crude resolutions: {args.crude_resolutions}")
     print(f"High resolution factor: {args.high_resolution_factor}")
+    print(f"Skip high resolution: {args.skip_high_resolution}")
     print(f"Output directory: {args.output_dir}")
     print(f"seedCluster validation: {args.seed_cluster_validation}")
     if args.seed_cluster_validation:
@@ -1714,46 +1717,63 @@ def main():
         adata, args.crude_resolutions, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
     )
     
-    # Step 4: Global high resolution clustering on each crude cluster
-    print(f"\nStep 4: Global High Resolution Clustering")
-    unique_crude_clusters = np.unique(crude_labels)
-    all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
-    high_clustering_results = []
-    total_high_clusters = 0
-    
-    for crude_cluster_id in unique_crude_clusters:
-        crude_mask = crude_labels == crude_cluster_id
-        crude_indices = np.where(crude_mask)[0]
+    # Step 4: Global high resolution clustering on each crude cluster (optional)
+    if args.skip_high_resolution:
+        print(f"\nStep 4: Skipping Global High Resolution Clustering (crude-only mode)")
+        print(f"   Using crude clustering results directly for better validation scores")
+        final_labels = crude_labels
+        high_clustering_results = []
         
-        if len(crude_indices) < 20:  # Skip very small crude clusters
-            print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} tiles)")
-            all_high_labels[crude_mask] = total_high_clusters
-            total_high_clusters += 1
-            continue
+        # Calculate metrics for crude-only mode
+        unique_crude_clusters = np.unique(crude_labels)
+        print(f"   Final clusters (crude only): {len(unique_crude_clusters)}")
         
-        # Create subset for this crude cluster
-        adata_subset = adata[crude_indices].copy()
+        # Show cluster distribution
+        unique_clusters, counts = np.unique(crude_labels, return_counts=True)
+        print(f"   📈 Crude cluster distribution:")
+        for cluster_id, count in zip(unique_clusters, counts):
+            percentage = (count / len(crude_labels)) * 100
+            print(f"      Crude Cluster {cluster_id:3d}: {count:5,} tiles ({percentage:5.1f}%)")
+    else:
+        print(f"\nStep 4: Global High Resolution Clustering")
+        unique_crude_clusters = np.unique(crude_labels)
+        all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
+        high_clustering_results = []
+        total_high_clusters = 0
         
-        # Perform high resolution clustering
-        high_labels, high_metrics = perform_global_high_resolution_clustering(
-            adata_subset, crude_cluster_id, optimal_crude_resolution, 
-            resolution_factor=args.high_resolution_factor,
-            k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
-        )
-        
-        if high_labels is not None:
-            # Map high resolution labels to global indices
-            global_high_labels = high_labels + total_high_clusters
-            all_high_labels[crude_mask] = global_high_labels
-            total_high_clusters += len(np.unique(high_labels))
+        for crude_cluster_id in unique_crude_clusters:
+            crude_mask = crude_labels == crude_cluster_id
+            crude_indices = np.where(crude_mask)[0]
             
-            high_clustering_results.append(high_metrics)
-        else:
-            # Fallback: assign crude cluster ID
-            all_high_labels[crude_mask] = total_high_clusters
-            total_high_clusters += 1
-    
-    final_labels = all_high_labels
+            if len(crude_indices) < 20:  # Skip very small crude clusters
+                print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} tiles)")
+                all_high_labels[crude_mask] = total_high_clusters
+                total_high_clusters += 1
+                continue
+            
+            # Create subset for this crude cluster
+            adata_subset = adata[crude_indices].copy()
+            
+            # Perform high resolution clustering
+            high_labels, high_metrics = perform_global_high_resolution_clustering(
+                adata_subset, crude_cluster_id, optimal_crude_resolution, 
+                resolution_factor=args.high_resolution_factor,
+                k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
+            )
+            
+            if high_labels is not None:
+                # Map high resolution labels to global indices
+                global_high_labels = high_labels + total_high_clusters
+                all_high_labels[crude_mask] = global_high_labels
+                total_high_clusters += len(np.unique(high_labels))
+                
+                high_clustering_results.append(high_metrics)
+            else:
+                # Fallback: assign crude cluster ID
+                all_high_labels[crude_mask] = total_high_clusters
+                total_high_clusters += 1
+        
+        final_labels = all_high_labels
     
     # Step 5: seedCluster validation (if requested)
     validation_results = None
@@ -1790,6 +1810,7 @@ def main():
                 print(f"   Warning: Low clustering reproducibility (<80%)")
     
     # Combine clustering metrics
+    unique_crude_clusters = np.unique(crude_labels)
     clustering_metrics = {
         'crude_clustering': {
             'optimal_resolution': optimal_crude_resolution,
@@ -1797,12 +1818,13 @@ def main():
             'optimization_results': crude_optimization
         },
         'high_clustering': {
-            'resolution_factor': args.high_resolution_factor,
+            'enabled': not args.skip_high_resolution,
+            'resolution_factor': args.high_resolution_factor if not args.skip_high_resolution else None,
             'n_final_clusters': len(np.unique(final_labels)),
             'clustering_results': high_clustering_results
         },
         'validation_results': validation_results,
-        'clustering_method': 'global_crude_high'
+        'clustering_method': 'global_crude_only' if args.skip_high_resolution else 'global_crude_high'
     }
     
     # Create knn_info for compatibility
@@ -1836,11 +1858,21 @@ def main():
     print(f"Total tiles processed: {len(features):,}")
     print(f"Global clusters found: {len(np.unique(final_labels)):,}")
     print(f"Crude clusters: {len(unique_crude_clusters)}")
-    print(f"Final high-res clusters: {len(np.unique(final_labels))}")
+    if args.skip_high_resolution:
+        print(f"Final clusters (crude-only): {len(np.unique(final_labels))}")
+        print(f"High resolution clustering: SKIPPED (for better validation)")
+    else:
+        print(f"Final high-res clusters: {len(np.unique(final_labels))}")
     if validation_results:
         best_method = max(validation_results.keys(), key=lambda k: validation_results[k]['accuracy'])
         best_accuracy = validation_results[best_method]['accuracy']
         print(f"Best reproducibility: {best_accuracy:.1%} ({best_method})")
+        if best_accuracy > 0.8:
+            print(f"✅ Good validation score achieved!")
+        elif best_accuracy > 0.6:
+            print(f"⚠️  Moderate validation score - consider adjusting parameters")
+        else:
+            print(f"❌ Low validation score - try --skip-high-resolution for fewer clusters")
     print(f"Total processing time: {total_time/60:.1f} minutes")
     print(f"Results saved to: {args.output_dir}")
     
