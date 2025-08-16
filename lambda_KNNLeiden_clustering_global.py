@@ -1089,9 +1089,9 @@ def create_map_structure(features, knn_graph_info, global_labels, metadata, outp
     
     # Save feature index mapping
     feature_mapping = {
-        'tile_id_to_feature_index': {str(k): v for k, v in metadata['global_tile_index'].to_dict().items()},
-        'slide_to_tiles': metadata.groupby('slide_name')['global_tile_index'].apply(list).to_dict(),
-        'phase1_cluster_to_tiles': {f"{slide}_cluster_{cluster_id}": tiles 
+        'tile_id_to_feature_index': {str(k): int(v) for k, v in metadata['global_tile_index'].to_dict().items()},
+        'slide_to_tiles': {slide: [int(x) for x in tiles] for slide, tiles in metadata.groupby('slide_name')['global_tile_index'].apply(list).to_dict().items()},
+        'phase1_cluster_to_tiles': {f"{slide}_cluster_{int(cluster_id)}": [int(x) for x in tiles]
                                    for (slide, cluster_id), tiles in 
                                    metadata.groupby(['slide_name', 'phase1_cluster_id'])['global_tile_index'].apply(list).to_dict().items()}
     }
@@ -1462,7 +1462,7 @@ def create_visualizations(features, global_labels, metadata, output_dir):
         cluster_to_enrichment = {}
         
         for _, row in test_results_df.iterrows():
-            cluster_id = row['global_cluster_id']
+            cluster_id = int(row['global_cluster_id'])  # Convert to Python int
             # Use association strength (absolute log odds ratio) for heatmap intensity
             strength = row['association_strength'] if row['significant_fisher'] else 0
             cluster_to_strength[cluster_id] = strength
