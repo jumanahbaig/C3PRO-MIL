@@ -1698,6 +1698,8 @@ def main():
                        help='Multiplication factor for high resolution clustering (default: 1.5)')
     parser.add_argument('--skip-high-resolution', action='store_true', 
                        help='Skip global high resolution clustering - use only crude clustering (recommended for better validation)')
+    parser.add_argument('--skip-lisi-optimization', action='store_true',
+                       help='Skip LISI score optimization - use first crude resolution directly (much faster)')
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
     parser.add_argument('--seed-cluster-validation', action='store_true', help='Enable seedCluster validation for reproducibility')
     parser.add_argument('--seed-cluster-methods', type=str, default='euclidean,pearson,spearman',
@@ -1733,6 +1735,7 @@ def main():
     print(f"Crude resolutions: {args.crude_resolutions}")
     print(f"High resolution factor: {args.high_resolution_factor}")
     print(f"Skip high resolution: {args.skip_high_resolution}")
+    print(f"Skip LISI optimization: {args.skip_lisi_optimization}")
     print(f"Output directory: {args.output_dir}")
     print(f"seedCluster validation: {args.seed_cluster_validation}")
     if args.seed_cluster_validation:
@@ -1752,11 +1755,33 @@ def main():
     # Step 2: Create global scanpy object with neighbors computation
     adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
     
-    # Step 3: Global crude clustering with LISI optimization
-    print(f"\nStep 3: Global Crude Clustering with LISI Optimization")
-    optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization(
-        adata, args.crude_resolutions, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
-    )
+    # Step 3: Global crude clustering (with or without LISI optimization)
+    if args.skip_lisi_optimization:
+        print(f"\nStep 3: Global Crude Clustering (No LISI - Using Fixed Resolution)")
+        fixed_resolution = args.crude_resolutions[0]  # Use first resolution
+        print(f"   Using fixed resolution: {fixed_resolution}")
+        
+        # Perform single clustering without optimization
+        crude_labels, clustering_metrics = perform_global_leiden_clustering(
+            adata, resolution=fixed_resolution, use_gpu=args.gpu_mode
+        )
+        
+        optimal_crude_resolution = fixed_resolution
+        crude_optimization = [{
+            'resolution': fixed_resolution,
+            'n_clusters': clustering_metrics['n_clusters'],
+            'mean_lisi': None,
+            'normalized_lisi': None,
+            'clustering_metrics': clustering_metrics,
+            'lisi_skipped': True
+        }]
+        
+        print(f"   ✅ Fixed resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
+    else:
+        print(f"\nStep 3: Global Crude Clustering with LISI Optimization")
+        optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization(
+            adata, args.crude_resolutions, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
+        )
     
     # Step 4: Global high resolution clustering on each crude cluster (optional)
     if args.skip_high_resolution:
