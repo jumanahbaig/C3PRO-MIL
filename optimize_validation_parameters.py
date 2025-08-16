@@ -93,14 +93,32 @@ def run_clustering_with_params(phase1_dir, output_base_dir, params):
 
 def parse_validation_score(stdout):
     """Extract validation score from stdout"""
-    for line in stdout.split('\n'):
-        if 'Accuracy:' in line and 'euclidean' in line:
-            # Look for pattern like "Accuracy: 0.637 (63.7%)"
-            parts = line.split('Accuracy:')[1].strip().split('(')[0].strip()
+    lines = stdout.split('\n')
+    
+    # Look for euclidean method first, then find accuracy in next few lines
+    euclidean_found = False
+    for i, line in enumerate(lines):
+        if 'Testing method: euclidean' in line:
+            euclidean_found = True
+            # Look for accuracy in next 5 lines
+            for j in range(i+1, min(i+6, len(lines))):
+                if 'Accuracy:' in lines[j]:
+                    # Extract pattern like "Accuracy: 0.637 (63.7%)"
+                    try:
+                        parts = lines[j].split('Accuracy:')[1].strip().split('(')[0].strip()
+                        return float(parts)
+                    except:
+                        continue
+    
+    # Fallback: look for any accuracy line
+    for line in lines:
+        if 'Accuracy:' in line:
             try:
+                parts = line.split('Accuracy:')[1].strip().split('(')[0].strip()
                 return float(parts)
             except:
                 continue
+    
     return 0.0
 
 def parse_cluster_count(stdout):
