@@ -971,12 +971,12 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                 print(f"      #{i+1:2d} Global Cluster {cluster_id:3d}: {count:5,} tiles ({percentage:5.1f}%)")
         
         return leiden_labels, {
-            'n_clusters': n_clusters,
-            'clustering_time': clustering_time,
-            'cluster_sizes': counts.tolist(),
+            'n_clusters': int(n_clusters),
+            'clustering_time': float(clustering_time),
+            'cluster_sizes': [int(x) for x in counts],
             'method': method,
-            'resolution': resolution,
-            'cluster_distribution': list(zip(unique_clusters.tolist(), counts.tolist()))
+            'resolution': float(resolution),
+            'cluster_distribution': [(int(cluster_id), int(count)) for cluster_id, count in zip(unique_clusters, counts)]
         }
         
     except Exception as e:
