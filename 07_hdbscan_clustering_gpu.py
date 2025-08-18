@@ -257,14 +257,28 @@ class GPUHDBSCANClusterer:
         return feature_memory + distance_memory + overhead
     
     def _load_features_from_csv_dir(self, features_dir: str) -> Tuple[pd.DataFrame, List[str]]:
-        """Load and combine features from CSV directory."""
+        """Load and combine features from CSV directory or subdirectories."""
         logger.info(f"📁 Loading features from directory: {features_dir}")
         
         features_dir = Path(features_dir)
+        
+        # First try direct CSV files in the directory
         csv_files = list(features_dir.glob("*_features.csv"))
         
+        # Fallback to any CSV files if no *_features.csv found
         if not csv_files:
-            raise ValueError(f"No *_features.csv files found in {features_dir}")
+            csv_files = list(features_dir.glob("*.csv"))
+            logger.info(f"No *_features.csv files found, searching for any CSV files")
+        
+        # If still no files, search in subdirectories
+        if not csv_files:
+            logger.info(f"No CSV files in root directory, searching subdirectories...")
+            csv_files = list(features_dir.glob("**/*.csv"))
+            if csv_files:
+                logger.info(f"Found CSV files in subdirectories")
+        
+        if not csv_files:
+            raise ValueError(f"No CSV files found in {features_dir} or its subdirectories")
         
         logger.info(f"Found {len(csv_files)} feature files")
         
@@ -282,8 +296,16 @@ class GPUHDBSCANClusterer:
             pbar.set_description(f"🔄 Loading {csv_file.name}")
             df = pd.read_csv(csv_file)
             
-            # Extract slide name from filename
+            # Extract slide name from filename and include subdirectory if present
             slide_name = csv_file.stem.replace('_features', '')
+            # If no _features suffix, use full filename
+            if slide_name == csv_file.stem:
+                slide_name = csv_file.stem
+            
+            # Include subdirectory name if file is in a subdirectory
+            if csv_file.parent != features_dir:
+                subdirectory = csv_file.parent.name
+                slide_name = f"{subdirectory}/{slide_name}"
             
             # Add slide identifier
             df['slide_name'] = slide_name
