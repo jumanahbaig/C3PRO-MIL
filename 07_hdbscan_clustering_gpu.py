@@ -26,6 +26,7 @@ import sys
 import time
 import json
 import warnings
+import shutil
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, List
 import logging
@@ -1146,12 +1147,87 @@ class GPUHDBSCANClusterer:
             samples_df = pd.DataFrame(sample_records)
             samples_df.to_csv(samples_dir / 'cluster_samples.csv', index=False)
             
+            # Copy actual tile images to cluster folders
+            self._copy_tiles_to_folders(cluster_samples, samples_dir)
+            
             # Generate interactive HTML visualization
             self._generate_interactive_tile_viewer(cluster_samples, samples_dir)
             
             logger.info(f"🧪 Saved {len(sample_records)} tile samples from {len(valid_clusters)} clusters")
         else:
             logger.warning("No tile samples could be extracted")
+    
+    def _copy_tiles_to_folders(self, cluster_samples: Dict, samples_dir: Path) -> None:
+        """
+        Copy actual tile images to cluster-specific folders.
+        
+        Args:
+            cluster_samples: Dictionary containing cluster sample information
+            samples_dir: Directory to save the tile folders
+        """
+        logger.info("📁 Copying tile images to cluster folders")
+        
+        # Create cluster images directory
+        images_dir = samples_dir / 'images'
+        images_dir.mkdir(exist_ok=True)
+        
+        total_copied = 0
+        total_failed = 0
+        
+        for cluster_id, info in cluster_samples.items():
+            # Create cluster folder
+            cluster_dir = images_dir / f'cluster_{cluster_id:02d}'
+            cluster_dir.mkdir(exist_ok=True)
+            
+            logger.info(f"📂 Processing cluster {cluster_id} ({len(info['samples'])} tiles)")
+            
+            for i, tile_path in enumerate(info['samples']):
+                try:
+                    # Handle different possible path formats
+                    source_path = Path(tile_path)
+                    
+                    # If path is relative, try to make it absolute based on common patterns
+                    if not source_path.is_absolute():
+                        # Try different base paths
+                        possible_bases = [
+                            Path.cwd(),  # Current directory
+                            Path.cwd() / 'output',  # output folder
+                            Path('/u/trinhvq/Documents/maxencepelloux/HE/THESIS_PANK_DEV'),  # Full project path
+                        ]
+                        
+                        for base in possible_bases:
+                            test_path = base / source_path
+                            if test_path.exists():
+                                source_path = test_path
+                                break
+                    
+                    if source_path.exists():
+                        # Copy with a clean filename
+                        dest_filename = f'tile_{i:02d}_{source_path.name}'
+                        dest_path = cluster_dir / dest_filename
+                        
+                        shutil.copy2(source_path, dest_path)
+                        total_copied += 1
+                        
+                        # Update the path in cluster_samples for HTML generation
+                        info['samples'][i] = f'images/cluster_{cluster_id:02d}/{dest_filename}'
+                        
+                    else:
+                        logger.warning(f"⚠️  Tile not found: {tile_path}")
+                        total_failed += 1
+                        
+                        # Create a placeholder info file
+                        placeholder_path = cluster_dir / f'tile_{i:02d}_missing.txt'
+                        with open(placeholder_path, 'w') as f:
+                            f.write(f"Original path: {tile_path}\nStatus: File not found")
+                        
+                        info['samples'][i] = f'images/cluster_{cluster_id:02d}/tile_{i:02d}_missing.txt'
+                
+                except Exception as e:
+                    logger.warning(f"⚠️  Error copying {tile_path}: {e}")
+                    total_failed += 1
+        
+        logger.info(f"📁 Tile copying complete: {total_copied} copied, {total_failed} failed")
     
     def _generate_interactive_tile_viewer(self, cluster_samples: Dict, samples_dir: Path) -> None:
         """
@@ -1450,8 +1526,17 @@ class GPUHDBSCANClusterer:
                 tile_name = Path(tile_path).name if tile_path else f"sample_{i}"
                 html_content += f"""
                 <div class="tile-card" onclick="openModal('{tile_path}')">
-                    <div class="tile-image">
-                        📷 {tile_name[:15]}{'...' if len(tile_name) > 15 else ''}
+                    <div class="tile-image">"""
+                
+                # Check if it's an actual image file
+                if tile_path.endswith(('.jpg', '.jpeg', '.png', '.tiff', '.bmp')):
+                    html_content += f"""
+                        <img src="{tile_path}" alt="{tile_name}" style="width: 100%; height: 100%; object-fit: cover;">"""
+                else:
+                    html_content += f"""
+                        📄 {tile_name[:15]}{'...' if len(tile_name) > 15 else ''}"""
+                
+                html_content += f"""
                     </div>
                     <div class="tile-info">
                         <div class="tile-name">{tile_name}</div>
@@ -1749,6 +1834,29 @@ Examples:
             logger.warning("   - Reducing --min-cluster-size")
             logger.warning("   - Reducing --min-samples") 
             logger.warning("   - Checking data quality")
+        
+        # Noise analysis and recommendations
+        noise_pct = analysis_results['noise_percentage']
+        if noise_pct > 50:
+            logger.warning(f"⚠️  High noise percentage: {noise_pct:.1f}%")
+            logger.warning("🔧 HDBSCAN Noise Explanation:")
+            logger.warning("   • NOISE = points that don't belong to any dense cluster")
+            logger.warning("   • Determined by min_samples density requirement")
+            logger.warning("   • Points with < min_samples neighbors = noise")
+            logger.warning("")
+            logger.warning("💡 To REDUCE noise, try:")
+            logger.warning(f"   • --min-samples {max(10, int(args.min_samples * 0.5))} (reduce density requirement)")
+            logger.warning(f"   • --min-cluster-size {max(50, int(args.min_cluster_size * 0.5))} (smaller clusters)")
+            logger.warning("   • --pca-components 50 (reduce dimensionality)")
+            logger.warning("   • Check if features are properly normalized")
+            logger.warning("")
+            logger.warning("⚖️  Trade-offs:")
+            logger.warning("   • Lower min_samples = less noise but less robust clusters")
+            logger.warning("   • Lower min_cluster_size = more small clusters")
+        elif noise_pct < 10:
+            logger.info("✅ Low noise percentage - good cluster density!")
+        else:
+            logger.info(f"✅ Moderate noise percentage: {noise_pct:.1f}% - reasonable")
         
     except Exception as e:
         logger.error(f"❌ Pipeline failed: {e}")
