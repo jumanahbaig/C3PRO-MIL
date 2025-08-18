@@ -609,6 +609,249 @@ class GPUHDBSCANClusterer:
             print("📈 Most clusters contain multiple slides")
             
         print("=" * 50)
+        
+        # Calculate Local Inverse Simpson Index (LISI) for slide diversity
+        lisi_scores = self._calculate_lisi_scores(slide_distribution, features_df)
+        self._report_lisi_analysis(lisi_scores, total_slides)
+    
+    def _calculate_lisi_scores(self, slide_distribution: Dict[int, Dict[str, int]], features_df: pd.DataFrame) -> Dict[int, float]:
+        """
+        Calculate Local Inverse Simpson Index (LISI) for each cluster.
+        
+        LISI measures slide diversity within clusters:
+        - LISI = 1: All cells from one slide (no diversity)
+        - LISI = n_slides: Perfect diversity across all slides
+        
+        Args:
+            slide_distribution: Dictionary mapping cluster_id to slide counts
+            features_df: Original features DataFrame
+            
+        Returns:
+            Dictionary mapping cluster_id to LISI score
+        """
+        lisi_scores = {}
+        
+        for cluster_id, slide_counts in slide_distribution.items():
+            total_cells = sum(slide_counts.values())
+            
+            if total_cells == 0:
+                lisi_scores[cluster_id] = 0.0
+                continue
+            
+            # Calculate proportions
+            proportions = [count / total_cells for count in slide_counts.values()]
+            
+            # Simpson's Index: Σ(p_i²)
+            simpson_index = sum(p**2 for p in proportions)
+            
+            # Inverse Simpson Index (LISI)
+            lisi_scores[cluster_id] = 1.0 / simpson_index if simpson_index > 0 else 0.0
+        
+        return lisi_scores
+    
+    def _report_lisi_analysis(self, lisi_scores: Dict[int, float], total_slides: int) -> None:
+        """
+        Report LISI analysis and provide optimization recommendations.
+        
+        Args:
+            lisi_scores: Dictionary mapping cluster_id to LISI score
+            total_slides: Total number of slides in dataset
+        """
+        if not lisi_scores:
+            return
+        
+        # Calculate statistics
+        lisi_values = list(lisi_scores.values())
+        mean_lisi = np.mean(lisi_values)
+        median_lisi = np.median(lisi_values)
+        min_lisi = min(lisi_values)
+        max_lisi = max(lisi_values)
+        
+        # Count clusters by diversity level
+        low_diversity = sum(1 for lisi in lisi_values if lisi < 1.5)
+        medium_diversity = sum(1 for lisi in lisi_values if 1.5 <= lisi < 2.5)
+        high_diversity = sum(1 for lisi in lisi_values if lisi >= 2.5)
+        
+        print("\n🧬 LOCAL INVERSE SIMPSON INDEX (LISI) ANALYSIS:")
+        print("=" * 60)
+        print(f"📊 Mean LISI Score: {mean_lisi:.2f}")
+        print(f"📊 Median LISI Score: {median_lisi:.2f}")
+        print(f"📊 Range: {min_lisi:.2f} - {max_lisi:.2f}")
+        print(f"📊 Theoretical Maximum: {total_slides} (perfect diversity)")
+        print("")
+        print(f"🔍 Diversity Distribution:")
+        print(f"   • Low Diversity (LISI < 1.5): {low_diversity} clusters")
+        print(f"   • Medium Diversity (1.5 ≤ LISI < 2.5): {medium_diversity} clusters")
+        print(f"   • High Diversity (LISI ≥ 2.5): {high_diversity} clusters")
+        
+        # Quality assessment
+        diversity_percentage = (medium_diversity + high_diversity) / len(lisi_values) * 100
+        
+        if mean_lisi < 1.3:
+            print(f"\n❌ POOR SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
+            print("🔧 Strong recommendations to improve diversity:")
+            print("   1. 🧪 Use: --normalize-per-slide (critical)")
+            print("   2. 📉 Try: --min-samples 10-30")
+            print("   3. 📉 Try: --min-cluster-size 100-300")
+            print("   4. 🎯 Try: --pca-components 20-40")
+            print("   5. 🔄 Consider: feature quality review")
+            
+        elif mean_lisi < 2.0:
+            print(f"\n⚠️  MODERATE SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
+            print("💡 Recommendations to enhance diversity:")
+            print("   1. 🧪 Consider: --normalize-per-slide")
+            print("   2. 📉 Try: Lower --min-samples")
+            print("   3. 🎯 Try: Lower --pca-components")
+            
+        elif mean_lisi < 3.0:
+            print(f"\n✅ GOOD SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
+            print("🎯 Well-mixed clusters with reasonable diversity")
+            
+        else:
+            print(f"\n🌟 EXCELLENT SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
+            print("🏆 Outstanding slide mixing across clusters!")
+        
+        # Show top diverse clusters
+        if len(lisi_scores) > 5:
+            top_diverse = sorted(lisi_scores.items(), key=lambda x: x[1], reverse=True)[:5]
+            print(f"\n🏆 Top 5 Most Diverse Clusters:")
+            for cluster_id, lisi in top_diverse:
+                print(f"   • Cluster {cluster_id}: LISI = {lisi:.2f}")
+        
+        print("=" * 60)
+        print("💡 LISI Interpretation:")
+        print("   • LISI = 1.0: Mono-slide cluster (no diversity)")
+        print("   • LISI = 2.0: ~50/50 split between 2 slides")
+        print(f"   • LISI = {total_slides}: Perfect uniform distribution")
+        print("=" * 60)
+    
+    def optimize_for_lisi(self, features_df: pd.DataFrame, target_lisi: float = 2.5, max_iterations: int = 5) -> Dict[str, Any]:
+        """
+        Auto-optimize HDBSCAN parameters to maximize slide diversity (LISI score).
+        
+        Args:
+            features_df: Original features DataFrame
+            target_lisi: Target LISI score to achieve
+            max_iterations: Maximum optimization iterations
+            
+        Returns:
+            Dictionary with best parameters and LISI score
+        """
+        print("\n🎯 LISI OPTIMIZATION MODE")
+        print("=" * 60)
+        print(f"🎯 Target LISI Score: {target_lisi}")
+        print(f"🔄 Max Iterations: {max_iterations}")
+        print("=" * 60)
+        
+        best_lisi = 0.0
+        best_params = None
+        best_results = None
+        
+        # Parameter search space
+        param_combinations = [
+            # (min_cluster_size, min_samples, pca_components, normalize_per_slide)
+            (200, 20, 30, True),
+            (300, 30, 40, True), 
+            (500, 50, 50, True),
+            (100, 15, 20, True),
+            (150, 25, 35, True),
+        ]
+        
+        print(f"🔍 Testing {len(param_combinations)} parameter combinations...")
+        
+        for i, (min_cluster_size, min_samples, pca_components, normalize_per_slide) in enumerate(param_combinations):
+            print(f"\n🧪 Iteration {i+1}/{len(param_combinations)}")
+            print(f"   Parameters: min_cluster_size={min_cluster_size}, min_samples={min_samples}")
+            print(f"              pca_components={pca_components}, normalize_per_slide={normalize_per_slide}")
+            
+            try:
+                # Create temporary clusterer with test parameters
+                temp_clusterer = GPUHDBSCANClusterer(
+                    min_cluster_size=min_cluster_size,
+                    min_samples=min_samples,
+                    gpu_mode=self.gpu_mode,
+                    memory_limit_gb=self.memory_limit_gb,
+                    random_state=self.random_state
+                )
+                
+                # Preprocess with test parameters
+                features_processed = temp_clusterer.preprocess_features(
+                    features_df,
+                    pca_components=pca_components,
+                    scale_features=True,
+                    normalize_per_slide=normalize_per_slide
+                )
+                
+                # Run clustering
+                labels = temp_clusterer.fit_predict(features_processed)
+                
+                # Analyze results
+                analysis_results = temp_clusterer.analyze_clusters(features_df)
+                
+                # Calculate LISI
+                slide_distribution = analysis_results['slide_distribution']
+                lisi_scores = temp_clusterer._calculate_lisi_scores(slide_distribution, features_df)
+                
+                if lisi_scores:
+                    mean_lisi = np.mean(list(lisi_scores.values()))
+                    n_clusters = analysis_results['n_clusters']
+                    noise_pct = analysis_results['noise_percentage']
+                    
+                    print(f"   📊 Results: LISI={mean_lisi:.2f}, Clusters={n_clusters}, Noise={noise_pct:.1f}%")
+                    
+                    # Update best if this is better
+                    if mean_lisi > best_lisi and n_clusters > 0:
+                        best_lisi = mean_lisi
+                        best_params = {
+                            'min_cluster_size': min_cluster_size,
+                            'min_samples': min_samples,
+                            'pca_components': pca_components,
+                            'normalize_per_slide': normalize_per_slide
+                        }
+                        best_results = {
+                            'mean_lisi': mean_lisi,
+                            'n_clusters': n_clusters,
+                            'noise_percentage': noise_pct,
+                            'lisi_scores': lisi_scores
+                        }
+                        print(f"   🌟 NEW BEST! LISI={mean_lisi:.2f}")
+                    
+                    # Early stopping if target reached
+                    if mean_lisi >= target_lisi:
+                        print(f"   🎯 TARGET REACHED! LISI={mean_lisi:.2f} >= {target_lisi}")
+                        break
+                        
+                else:
+                    print(f"   ❌ No valid clusters found")
+                    
+            except Exception as e:
+                print(f"   ❌ Error: {e}")
+                continue
+        
+        print("\n🏆 OPTIMIZATION RESULTS:")
+        print("=" * 60)
+        if best_params:
+            print(f"🌟 Best LISI Score: {best_lisi:.2f}")
+            print(f"🎯 Best Parameters:")
+            for param, value in best_params.items():
+                print(f"   • {param}: {value}")
+            print(f"📊 Results: {best_results['n_clusters']} clusters, {best_results['noise_percentage']:.1f}% noise")
+            
+            if best_lisi >= target_lisi:
+                print(f"✅ TARGET ACHIEVED! LISI {best_lisi:.2f} >= {target_lisi}")
+            else:
+                print(f"⚠️  Target not reached. Best LISI: {best_lisi:.2f} < {target_lisi}")
+        else:
+            print("❌ No valid parameter combination found")
+        
+        print("=" * 60)
+        
+        return {
+            'best_params': best_params,
+            'best_lisi': best_lisi,
+            'best_results': best_results,
+            'target_achieved': best_lisi >= target_lisi if best_params else False
+        }
     
     def fit_predict(self, features: np.ndarray) -> np.ndarray:
         """
@@ -1820,6 +2063,10 @@ Examples:
                        help='Skip feature standardization')
     parser.add_argument('--normalize-per-slide', action='store_true',
                        help='Normalize features per slide to reduce batch effects')
+    parser.add_argument('--optimize-lisi', action='store_true',
+                       help='Auto-optimize parameters to maximize slide diversity (LISI score)')
+    parser.add_argument('--target-lisi', type=float, default=2.5,
+                       help='Target LISI score for optimization (default: 2.5)')
     
     # Performance parameters
     parser.add_argument('--cpu-mode', action='store_true',
@@ -1908,6 +2155,21 @@ Examples:
             print(f"🧪 Test mode: Limited to {len(slide_names)} slides")
         progress.complete_step("Data Loading")
         
+        # LISI Optimization mode
+        if args.optimize_lisi:
+            optimization_results = clusterer.optimize_for_lisi(
+                features_df, 
+                target_lisi=args.target_lisi
+            )
+            
+            if optimization_results['best_params']:
+                print("\n🎯 Applying optimized parameters...")
+                # Update clusterer with best parameters
+                clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
+                clusterer.min_samples = optimization_results['best_params']['min_samples']
+                args.pca_components = optimization_results['best_params']['pca_components'] 
+                args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
+                
         # Step 2: Preprocess features
         progress.start_step("Feature Preprocessing")
         pca_components = args.pca_components if args.pca_components > 0 else None
