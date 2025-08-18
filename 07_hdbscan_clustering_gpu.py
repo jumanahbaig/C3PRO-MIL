@@ -1142,9 +1142,415 @@ class GPUHDBSCANClusterer:
             samples_df = pd.DataFrame(sample_records)
             samples_df.to_csv(samples_dir / 'cluster_samples.csv', index=False)
             
+            # Generate interactive HTML visualization
+            self._generate_interactive_tile_viewer(cluster_samples, samples_dir)
+            
             logger.info(f"🧪 Saved {len(sample_records)} tile samples from {len(valid_clusters)} clusters")
         else:
             logger.warning("No tile samples could be extracted")
+    
+    def _generate_interactive_tile_viewer(self, cluster_samples: Dict, samples_dir: Path) -> None:
+        """
+        Generate an interactive HTML viewer for cluster tile samples.
+        
+        Args:
+            cluster_samples: Dictionary containing cluster sample information
+            samples_dir: Directory to save the HTML file
+        """
+        logger.info("🎨 Generating interactive tile viewer")
+        
+        # Create HTML content
+        html_content = """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HDBSCAN Cluster Tile Samples - Interactive Viewer</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 2.5em;
+            font-weight: 300;
+        }
+        .header p {
+            margin: 10px 0 0 0;
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+        .cluster-navigation {
+            display: flex;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .cluster-btn {
+            padding: 12px 20px;
+            background: #667eea;
+            color: white;
+            border: none;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-weight: 500;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .cluster-btn:hover {
+            background: #5a6fd8;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
+        }
+        .cluster-btn.active {
+            background: #764ba2;
+            box-shadow: 0 4px 15px rgba(118, 75, 162, 0.4);
+        }
+        .cluster-section {
+            display: none;
+            background: white;
+            border-radius: 15px;
+            padding: 30px;
+            margin-bottom: 30px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+        }
+        .cluster-section.active {
+            display: block;
+            animation: fadeIn 0.5s ease-in;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .cluster-header {
+            border-bottom: 3px solid #667eea;
+            padding-bottom: 15px;
+            margin-bottom: 25px;
+        }
+        .cluster-title {
+            font-size: 1.8em;
+            color: #333;
+            margin: 0;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        .cluster-badge {
+            background: linear-gradient(135deg, #667eea, #764ba2);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.8em;
+            font-weight: bold;
+        }
+        .cluster-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        .stat-card {
+            background: #f8f9fc;
+            padding: 20px;
+            border-radius: 10px;
+            border-left: 4px solid #667eea;
+        }
+        .stat-title {
+            font-size: 0.9em;
+            color: #666;
+            margin-bottom: 5px;
+            text-transform: uppercase;
+            font-weight: 600;
+        }
+        .stat-value {
+            font-size: 1.5em;
+            color: #333;
+            font-weight: bold;
+        }
+        .tiles-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 15px;
+            margin-top: 20px;
+        }
+        .tile-card {
+            background: white;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .tile-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+        }
+        .tile-image {
+            width: 100%;
+            height: 150px;
+            background: #f0f0f0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.9em;
+            color: #666;
+            border-bottom: 2px solid #eee;
+        }
+        .tile-info {
+            padding: 12px;
+        }
+        .tile-name {
+            font-size: 0.8em;
+            color: #333;
+            font-weight: 500;
+            word-break: break-all;
+        }
+        .slide-distribution {
+            margin-top: 25px;
+            padding: 20px;
+            background: #f8f9fc;
+            border-radius: 10px;
+        }
+        .slide-distribution h4 {
+            margin: 0 0 15px 0;
+            color: #333;
+            font-size: 1.2em;
+        }
+        .slide-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 10px;
+        }
+        .slide-item {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 12px;
+            background: white;
+            border-radius: 5px;
+            border-left: 3px solid #667eea;
+        }
+        .slide-name {
+            font-weight: 500;
+            color: #333;
+        }
+        .slide-count {
+            color: #667eea;
+            font-weight: bold;
+        }
+        .modal {
+            display: none;
+            position: fixed;
+            z-index: 1000;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.8);
+        }
+        .modal-content {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            max-width: 90%;
+            max-height: 90%;
+        }
+        .close {
+            color: #aaa;
+            float: right;
+            font-size: 28px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .close:hover {
+            color: black;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🔬 HDBSCAN Cluster Analysis</h1>
+        <p>Interactive Tile Sample Viewer</p>
+    </div>
+    
+    <div class="cluster-navigation">
+"""
+
+        # Add cluster navigation buttons
+        for cluster_id in sorted(cluster_samples.keys()):
+            info = cluster_samples[cluster_id]
+            html_content += f"""
+        <button class="cluster-btn" onclick="showCluster({cluster_id})">
+            Cluster {cluster_id} ({info['count']} cells)
+        </button>"""
+
+        html_content += """
+    </div>
+    
+    <div id="cluster-content">
+"""
+
+        # Add cluster sections
+        for cluster_id in sorted(cluster_samples.keys()):
+            info = cluster_samples[cluster_id]
+            html_content += f"""
+        <div class="cluster-section" id="cluster-{cluster_id}">
+            <div class="cluster-header">
+                <h2 class="cluster-title">
+                    Cluster {cluster_id}
+                    <span class="cluster-badge">{info['count']} cells</span>
+                </h2>
+            </div>
+            
+            <div class="cluster-stats">
+                <div class="stat-card">
+                    <div class="stat-title">Total Cells</div>
+                    <div class="stat-value">{info['count']:,}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-title">Sample Tiles</div>
+                    <div class="stat-value">{len(info['samples'])}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-title">Slides Represented</div>
+                    <div class="stat-value">{len(info['slide_distribution'])}</div>
+                </div>
+            </div>
+            
+            <div class="tiles-grid">"""
+
+            # Add tile samples
+            for i, tile_path in enumerate(info['samples']):
+                tile_name = Path(tile_path).name if tile_path else f"sample_{i}"
+                html_content += f"""
+                <div class="tile-card" onclick="openModal('{tile_path}')">
+                    <div class="tile-image">
+                        📷 {tile_name[:15]}{'...' if len(tile_name) > 15 else ''}
+                    </div>
+                    <div class="tile-info">
+                        <div class="tile-name">{tile_name}</div>
+                    </div>
+                </div>"""
+
+            html_content += """
+            </div>
+            
+            <div class="slide-distribution">
+                <h4>📊 Distribution by Slide</h4>
+                <div class="slide-list">"""
+
+            # Add slide distribution
+            for slide_name, count in info['slide_distribution'].items():
+                html_content += f"""
+                    <div class="slide-item">
+                        <span class="slide-name">{slide_name}</span>
+                        <span class="slide-count">{count} cells</span>
+                    </div>"""
+
+            html_content += """
+                </div>
+            </div>
+        </div>"""
+
+        # Add modal and JavaScript
+        html_content += """
+    </div>
+    
+    <!-- Modal for tile details -->
+    <div id="tileModal" class="modal">
+        <div class="modal-content">
+            <span class="close" onclick="closeModal()">&times;</span>
+            <h3>Tile Details</h3>
+            <p id="modalTilePath"></p>
+            <div style="text-align: center; padding: 20px;">
+                <em>🖼️ Image preview would be displayed here<br/>
+                (Path: <span id="modalPath"></span>)</em>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function showCluster(clusterId) {
+            // Hide all cluster sections
+            const sections = document.querySelectorAll('.cluster-section');
+            sections.forEach(section => {
+                section.classList.remove('active');
+            });
+            
+            // Remove active class from all buttons
+            const buttons = document.querySelectorAll('.cluster-btn');
+            buttons.forEach(btn => {
+                btn.classList.remove('active');
+            });
+            
+            // Show selected cluster
+            document.getElementById(`cluster-${clusterId}`).classList.add('active');
+            
+            // Add active class to clicked button
+            event.target.classList.add('active');
+        }
+        
+        function openModal(tilePath) {
+            document.getElementById('modalTilePath').textContent = `Tile: ${tilePath}`;
+            document.getElementById('modalPath').textContent = tilePath;
+            document.getElementById('tileModal').style.display = 'block';
+        }
+        
+        function closeModal() {
+            document.getElementById('tileModal').style.display = 'none';
+        }
+        
+        // Close modal when clicking outside of it
+        window.onclick = function(event) {
+            const modal = document.getElementById('tileModal');
+            if (event.target == modal) {
+                modal.style.display = 'none';
+            }
+        }
+        
+        // Show first cluster by default
+        document.addEventListener('DOMContentLoaded', function() {"""
+
+        if cluster_samples:
+            first_cluster = min(cluster_samples.keys())
+            html_content += f"""
+            showCluster({first_cluster});"""
+
+        html_content += """
+        });
+    </script>
+</body>
+</html>"""
+
+        # Save HTML file
+        html_file = samples_dir / 'interactive_cluster_viewer.html'
+        with open(html_file, 'w', encoding='utf-8') as f:
+            f.write(html_content)
+        
+        logger.info(f"🎨 Interactive tile viewer saved: {html_file}")
+        print(f"🌐 Open in browser: {html_file.absolute()}")
 
 
 def main():
