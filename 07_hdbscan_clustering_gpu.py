@@ -615,10 +615,20 @@ class GPUHDBSCANClusterer:
         if self.labels_ is None:
             raise ValueError("Must run clustering first")
         
+        # Ensure labels are numpy arrays (convert from GPU if needed)
+        if hasattr(self.labels_, 'get'):
+            labels_cpu = self.labels_.get()
+        elif hasattr(self.labels_, 'values'):
+            labels_cpu = self.labels_.values
+        elif hasattr(self.labels_, 'to_numpy'):
+            labels_cpu = self.labels_.to_numpy()
+        else:
+            labels_cpu = np.array(self.labels_)
+        
         # Basic statistics
-        unique_labels = np.unique(self.labels_)
+        unique_labels = np.unique(labels_cpu)
         n_clusters = len(unique_labels) - (1 if -1 in unique_labels else 0)
-        n_noise = np.sum(self.labels_ == -1)
+        n_noise = np.sum(labels_cpu == -1)
         
         # Cluster sizes
         cluster_sizes = {}
@@ -626,7 +636,7 @@ class GPUHDBSCANClusterer:
             if label != -1:
                 # Convert label to int to ensure it's hashable
                 label_int = int(label)
-                cluster_sizes[label_int] = int(np.sum(self.labels_ == label))
+                cluster_sizes[label_int] = int(np.sum(labels_cpu == label))
         
         # Slide distribution per cluster
         slide_distribution = {}
@@ -634,19 +644,29 @@ class GPUHDBSCANClusterer:
             if label != -1:
                 # Convert label to int to ensure it's hashable
                 label_int = int(label)
-                mask = self.labels_ == label
+                mask = labels_cpu == label
                 slides_in_cluster = features_df.loc[mask, 'slide_name'].value_counts().to_dict()
                 slide_distribution[label_int] = slides_in_cluster
         
         # Cluster quality metrics
         quality_metrics = {}
         if self.probabilities_ is not None:
+            # Convert probabilities to CPU if needed
+            if hasattr(self.probabilities_, 'get'):
+                probs_cpu = self.probabilities_.get()
+            elif hasattr(self.probabilities_, 'values'):
+                probs_cpu = self.probabilities_.values
+            elif hasattr(self.probabilities_, 'to_numpy'):
+                probs_cpu = self.probabilities_.to_numpy()
+            else:
+                probs_cpu = np.array(self.probabilities_)
+                
             for label in unique_labels:
                 if label != -1:
                     # Convert label to int to ensure it's hashable
                     label_int = int(label)
-                    mask = self.labels_ == label
-                    probs = self.probabilities_[mask]
+                    mask = labels_cpu == label
+                    probs = probs_cpu[mask]
                     quality_metrics[label_int] = {
                         'mean_probability': float(np.mean(probs)),
                         'min_probability': float(np.min(probs)),
@@ -656,7 +676,7 @@ class GPUHDBSCANClusterer:
         analysis_results = {
             'n_clusters': n_clusters,
             'n_noise': n_noise,
-            'noise_percentage': 100 * n_noise / len(self.labels_),
+            'noise_percentage': 100 * n_noise / len(labels_cpu),
             'cluster_sizes': cluster_sizes,
             'slide_distribution': slide_distribution,
             'quality_metrics': quality_metrics,
@@ -707,9 +727,30 @@ class GPUHDBSCANClusterer:
         
         # Create results DataFrame
         results_df = features_df.copy()
-        results_df['cluster'] = self.labels_
+        
+        # Ensure labels are numpy arrays (convert from GPU if needed)
+        if hasattr(self.labels_, 'get'):
+            labels_cpu = self.labels_.get()
+        elif hasattr(self.labels_, 'values'):
+            labels_cpu = self.labels_.values
+        elif hasattr(self.labels_, 'to_numpy'):
+            labels_cpu = self.labels_.to_numpy()
+        else:
+            labels_cpu = np.array(self.labels_)
+            
+        results_df['cluster'] = labels_cpu
+        
         if self.probabilities_ is not None:
-            results_df['cluster_probability'] = self.probabilities_
+            # Convert probabilities to CPU if needed
+            if hasattr(self.probabilities_, 'get'):
+                probs_cpu = self.probabilities_.get()
+            elif hasattr(self.probabilities_, 'values'):
+                probs_cpu = self.probabilities_.values
+            elif hasattr(self.probabilities_, 'to_numpy'):
+                probs_cpu = self.probabilities_.to_numpy()
+            else:
+                probs_cpu = np.array(self.probabilities_)
+            results_df['cluster_probability'] = probs_cpu
         
         # 1. Cluster size distribution
         pbar.set_description("🔄 Cluster size analysis")
@@ -792,7 +833,7 @@ class GPUHDBSCANClusterer:
             fig = px.scatter(
                 x=self.features_reduced[:, 0],
                 y=self.features_reduced[:, 1],
-                color=self.labels_.astype(str),
+                color=labels_cpu.astype(str),
                 title='HDBSCAN Clusters - PCA Space',
                 labels={'x': 'PC1', 'y': 'PC2', 'color': 'Cluster'},
                 opacity=0.6
@@ -805,7 +846,7 @@ class GPUHDBSCANClusterer:
                     x=self.features_reduced[:, 0],
                     y=self.features_reduced[:, 1],
                     z=self.features_reduced[:, 2],
-                    color=self.labels_.astype(str),
+                    color=labels_cpu.astype(str),
                     title='HDBSCAN Clusters - 3D PCA Space',
                     labels={'x': 'PC1', 'y': 'PC2', 'z': 'PC3', 'color': 'Cluster'},
                     opacity=0.6
@@ -822,10 +863,10 @@ class GPUHDBSCANClusterer:
             if len(results_df) > max_points_viz:
                 sample_idx = np.random.choice(len(results_df), max_points_viz, replace=False)
                 tsne_features = self.features_reduced[sample_idx]
-                tsne_labels = self.labels_[sample_idx]
+                tsne_labels = labels_cpu[sample_idx]
             else:
                 tsne_features = self.features_reduced
-                tsne_labels = self.labels_
+                tsne_labels = labels_cpu
             
             # Compute t-SNE
             tsne = TSNE(n_components=2, random_state=self.random_state, perplexity=min(30, len(tsne_features)//4))
@@ -887,28 +928,49 @@ class GPUHDBSCANClusterer:
         
         # 1. Main results CSV
         results_df = features_df.copy()
-        results_df['cluster'] = self.labels_
+        
+        # Ensure labels are numpy arrays (convert from GPU if needed)
+        if hasattr(self.labels_, 'get'):
+            labels_cpu = self.labels_.get()
+        elif hasattr(self.labels_, 'values'):
+            labels_cpu = self.labels_.values
+        elif hasattr(self.labels_, 'to_numpy'):
+            labels_cpu = self.labels_.to_numpy()
+        else:
+            labels_cpu = np.array(self.labels_)
+            
+        results_df['cluster'] = labels_cpu
+        
         if self.probabilities_ is not None:
-            results_df['cluster_probability'] = self.probabilities_
+            # Convert probabilities to CPU if needed
+            if hasattr(self.probabilities_, 'get'):
+                probs_cpu = self.probabilities_.get()
+            elif hasattr(self.probabilities_, 'values'):
+                probs_cpu = self.probabilities_.values
+            elif hasattr(self.probabilities_, 'to_numpy'):
+                probs_cpu = self.probabilities_.to_numpy()
+            else:
+                probs_cpu = np.array(self.probabilities_)
+            results_df['cluster_probability'] = probs_cpu
         
         results_df.to_csv(output_dir / 'hdbscan_clustering_results.csv', index=False)
         
         # 2. Cluster summary
         cluster_summary = []
-        for cluster_id in np.unique(self.labels_):
+        for cluster_id in np.unique(labels_cpu):
             if cluster_id != -1:
-                mask = self.labels_ == cluster_id
+                mask = labels_cpu == cluster_id
                 cluster_data = {
-                    'cluster_id': cluster_id,
+                    'cluster_id': int(cluster_id),
                     'size': int(np.sum(mask)),
-                    'percentage': float(100 * np.sum(mask) / len(self.labels_))
+                    'percentage': float(100 * np.sum(mask) / len(labels_cpu))
                 }
                 
                 if self.probabilities_ is not None:
                     cluster_data.update({
-                        'mean_probability': float(np.mean(self.probabilities_[mask])),
-                        'min_probability': float(np.min(self.probabilities_[mask])),
-                        'std_probability': float(np.std(self.probabilities_[mask]))
+                        'mean_probability': float(np.mean(probs_cpu[mask])),
+                        'min_probability': float(np.min(probs_cpu[mask])),
+                        'std_probability': float(np.std(probs_cpu[mask]))
                     })
                 
                 cluster_summary.append(cluster_data)
