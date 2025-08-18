@@ -624,24 +624,30 @@ class GPUHDBSCANClusterer:
         cluster_sizes = {}
         for label in unique_labels:
             if label != -1:
-                cluster_sizes[label] = np.sum(self.labels_ == label)
+                # Convert label to int to ensure it's hashable
+                label_int = int(label)
+                cluster_sizes[label_int] = int(np.sum(self.labels_ == label))
         
         # Slide distribution per cluster
         slide_distribution = {}
         for label in unique_labels:
             if label != -1:
+                # Convert label to int to ensure it's hashable
+                label_int = int(label)
                 mask = self.labels_ == label
                 slides_in_cluster = features_df.loc[mask, 'slide_name'].value_counts().to_dict()
-                slide_distribution[label] = slides_in_cluster
+                slide_distribution[label_int] = slides_in_cluster
         
         # Cluster quality metrics
         quality_metrics = {}
         if self.probabilities_ is not None:
             for label in unique_labels:
                 if label != -1:
+                    # Convert label to int to ensure it's hashable
+                    label_int = int(label)
                     mask = self.labels_ == label
                     probs = self.probabilities_[mask]
-                    quality_metrics[label] = {
+                    quality_metrics[label_int] = {
                         'mean_probability': float(np.mean(probs)),
                         'min_probability': float(np.min(probs)),
                         'std_probability': float(np.std(probs))
