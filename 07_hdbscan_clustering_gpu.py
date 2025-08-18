@@ -840,10 +840,20 @@ class GPUHDBSCANClusterer:
         # 4. Interactive plotly visualizations
         pbar.set_description("🔄 Interactive PCA plots")
         if self.features_reduced is not None and self.features_reduced.shape[1] >= 2:
+            # Convert features to CPU if needed
+            if hasattr(self.features_reduced, 'get'):
+                pca_features_cpu = self.features_reduced.get()
+            elif hasattr(self.features_reduced, 'values'):
+                pca_features_cpu = self.features_reduced.values
+            elif hasattr(self.features_reduced, 'to_numpy'):
+                pca_features_cpu = self.features_reduced.to_numpy()
+            else:
+                pca_features_cpu = np.array(self.features_reduced)
+            
             # PCA 2D plot
             fig = px.scatter(
-                x=self.features_reduced[:, 0],
-                y=self.features_reduced[:, 1],
+                x=pca_features_cpu[:, 0],
+                y=pca_features_cpu[:, 1],
                 color=labels_cpu.astype(str),
                 title='HDBSCAN Clusters - PCA Space',
                 labels={'x': 'PC1', 'y': 'PC2', 'color': 'Cluster'},
@@ -851,12 +861,12 @@ class GPUHDBSCANClusterer:
             )
             fig.write_html(output_dir / 'clusters_pca_interactive.html')
             
-            if self.features_reduced.shape[1] >= 3:
+            if pca_features_cpu.shape[1] >= 3:
                 # PCA 3D plot
                 fig = px.scatter_3d(
-                    x=self.features_reduced[:, 0],
-                    y=self.features_reduced[:, 1],
-                    z=self.features_reduced[:, 2],
+                    x=pca_features_cpu[:, 0],
+                    y=pca_features_cpu[:, 1],
+                    z=pca_features_cpu[:, 2],
                     color=labels_cpu.astype(str),
                     title='HDBSCAN Clusters - 3D PCA Space',
                     labels={'x': 'PC1', 'y': 'PC2', 'z': 'PC3', 'color': 'Cluster'},
@@ -870,13 +880,23 @@ class GPUHDBSCANClusterer:
             pbar.set_description("🔄 t-SNE visualization")
             logger.info(f"🎯 Generating t-SNE visualization for {len(results_df)} points...")
             
+            # Convert features to CPU if needed
+            if hasattr(self.features_reduced, 'get'):
+                tsne_features_cpu = self.features_reduced.get()
+            elif hasattr(self.features_reduced, 'values'):
+                tsne_features_cpu = self.features_reduced.values
+            elif hasattr(self.features_reduced, 'to_numpy'):
+                tsne_features_cpu = self.features_reduced.to_numpy()
+            else:
+                tsne_features_cpu = np.array(self.features_reduced)
+            
             # Sample if still too large
             if len(results_df) > max_points_viz:
                 sample_idx = np.random.choice(len(results_df), max_points_viz, replace=False)
-                tsne_features = self.features_reduced[sample_idx]
+                tsne_features = tsne_features_cpu[sample_idx]
                 tsne_labels = labels_cpu[sample_idx]
             else:
-                tsne_features = self.features_reduced
+                tsne_features = tsne_features_cpu
                 tsne_labels = labels_cpu
             
             # Compute t-SNE
