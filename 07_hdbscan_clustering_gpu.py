@@ -164,7 +164,7 @@ class GPUHDBSCANClusterer:
                  cluster_selection_method: str = 'eom',
                  alpha: float = 1.0,
                  gpu_mode: bool = True,
-                 memory_limit_gb: float = 16.0,
+                 memory_limit_gb: float = 48.0,
                  random_state: int = 42,
                  progress_tracker: ProgressTracker = None):
         """
@@ -1119,8 +1119,8 @@ Examples:
     # Performance parameters
     parser.add_argument('--cpu-mode', action='store_true',
                        help='Force CPU mode (disable GPU)')
-    parser.add_argument('--memory-limit-gb', type=float, default=16.0,
-                       help='Memory limit in GB (default: 16.0)')
+    parser.add_argument('--memory-limit-gb', type=float, default=48.0,
+                       help='Memory limit in GB (default: 48.0 for A6000)')
     parser.add_argument('--max-viz-points', type=int, default=50000,
                        help='Maximum points for t-SNE visualization (default: 50000)')
     parser.add_argument('--no-tsne', action='store_true',
