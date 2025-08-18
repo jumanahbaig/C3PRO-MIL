@@ -943,7 +943,8 @@ class GPUHDBSCANClusterer:
     def save_results(self, 
                     features_df: pd.DataFrame, 
                     analysis_results: Dict[str, Any],
-                    output_dir: str) -> None:
+                    output_dir: str,
+                    test_mode: bool = False) -> None:
         """
         Save clustering results and analysis.
         
@@ -951,14 +952,12 @@ class GPUHDBSCANClusterer:
             features_df: Original features DataFrame
             analysis_results: Analysis results dictionary
             output_dir: Output directory
+            test_mode: If True, save only essential files for testing
         """
         logger.info("💾 Saving results...")
         
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        
-        # 1. Main results CSV
-        results_df = features_df.copy()
         
         # Ensure labels are numpy arrays (convert from GPU if needed)
         if hasattr(self.labels_, 'get'):
@@ -969,8 +968,6 @@ class GPUHDBSCANClusterer:
             labels_cpu = self.labels_.to_numpy()
         else:
             labels_cpu = np.array(self.labels_)
-            
-        results_df['cluster'] = labels_cpu
         
         if self.probabilities_ is not None:
             # Convert probabilities to CPU if needed
@@ -982,9 +979,18 @@ class GPUHDBSCANClusterer:
                 probs_cpu = self.probabilities_.to_numpy()
             else:
                 probs_cpu = np.array(self.probabilities_)
-            results_df['cluster_probability'] = probs_cpu
         
-        results_df.to_csv(output_dir / 'hdbscan_clustering_results.csv', index=False)
+        if not test_mode:
+            # 1. Main results CSV (skip in test mode)
+            results_df = features_df.copy()
+            results_df['cluster'] = labels_cpu
+            if self.probabilities_ is not None:
+                results_df['cluster_probability'] = probs_cpu
+            results_df.to_csv(output_dir / 'hdbscan_clustering_results.csv', index=False)
+            logger.info("💾 Full results CSV saved")
+        else:
+            # Test mode: Save sample tiles from each cluster
+            self._save_cluster_samples(features_df, labels_cpu, output_dir)
         
         # 2. Cluster summary
         cluster_summary = []
@@ -1066,6 +1072,79 @@ class GPUHDBSCANClusterer:
                 cluster_centers_df.to_csv(output_dir / 'cluster_centers.csv', index=False)
         
         logger.info(f"✅ Results saved to {output_dir}")
+    
+    def _save_cluster_samples(self, features_df: pd.DataFrame, labels_cpu: np.ndarray, output_dir: Path, samples_per_cluster: int = 10) -> None:
+        """
+        Save sample tiles from each cluster for visual inspection in test mode.
+        
+        Args:
+            features_df: Original features DataFrame
+            labels_cpu: Cluster labels (CPU array)
+            output_dir: Output directory
+            samples_per_cluster: Number of sample tiles to save per cluster
+        """
+        logger.info("🧪 Saving cluster tile samples (test mode)")
+        
+        # Create samples directory
+        samples_dir = output_dir / 'cluster_samples'
+        samples_dir.mkdir(exist_ok=True)
+        
+        # Get unique clusters (excluding noise)
+        unique_clusters = np.unique(labels_cpu)
+        valid_clusters = [c for c in unique_clusters if c != -1]
+        
+        if not valid_clusters:
+            logger.warning("No valid clusters found for sampling")
+            return
+        
+        cluster_samples = {}
+        
+        for cluster_id in valid_clusters:
+            mask = labels_cpu == cluster_id
+            cluster_data = features_df[mask].copy()
+            
+            # Sample random tiles from this cluster
+            n_samples = min(samples_per_cluster, len(cluster_data))
+            if n_samples > 0:
+                sampled_data = cluster_data.sample(n=n_samples, random_state=42)
+                
+                # Check if we have filename or file_path columns
+                if 'filename' in sampled_data.columns:
+                    tile_paths = sampled_data['filename'].tolist()
+                elif 'file_path' in sampled_data.columns:
+                    tile_paths = sampled_data['file_path'].tolist()
+                else:
+                    # Create synthetic names if no path available
+                    tile_paths = [f"cluster_{cluster_id}_sample_{i}.jpg" for i in range(n_samples)]
+                
+                cluster_samples[int(cluster_id)] = {
+                    'count': int(np.sum(mask)),
+                    'samples': tile_paths,
+                    'slide_distribution': sampled_data['slide_name'].value_counts().to_dict()
+                }
+        
+        # Save cluster samples summary
+        with open(samples_dir / 'cluster_samples_summary.json', 'w') as f:
+            json.dump(cluster_samples, f, indent=2)
+        
+        # Create a simple CSV with sample information
+        sample_records = []
+        for cluster_id, info in cluster_samples.items():
+            for i, tile_path in enumerate(info['samples']):
+                sample_records.append({
+                    'cluster_id': cluster_id,
+                    'sample_index': i,
+                    'tile_path': tile_path,
+                    'cluster_size': info['count']
+                })
+        
+        if sample_records:
+            samples_df = pd.DataFrame(sample_records)
+            samples_df.to_csv(samples_dir / 'cluster_samples.csv', index=False)
+            
+            logger.info(f"🧪 Saved {len(sample_records)} tile samples from {len(valid_clusters)} clusters")
+        else:
+            logger.warning("No tile samples could be extracted")
 
 
 def main():
@@ -1235,7 +1314,7 @@ Examples:
         
         # Step 6: Save results
         progress.start_step("Save Results")
-        clusterer.save_results(features_df, analysis_results, args.output_dir)
+        clusterer.save_results(features_df, analysis_results, args.output_dir, test_mode=args.test_mode)
         progress.complete_step("Save Results")
         
         # Final summary with progress tracker
