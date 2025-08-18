@@ -796,11 +796,22 @@ class GPUHDBSCANClusterer:
         # 3. Probability distribution (if available)
         if self.probabilities_ is not None:
             pbar.set_description("🔄 Probability analysis")
+            
+            # Convert probabilities to CPU if needed
+            if hasattr(self.probabilities_, 'get'):
+                probs_cpu = self.probabilities_.get()
+            elif hasattr(self.probabilities_, 'values'):
+                probs_cpu = self.probabilities_.values
+            elif hasattr(self.probabilities_, 'to_numpy'):
+                probs_cpu = self.probabilities_.to_numpy()
+            else:
+                probs_cpu = np.array(self.probabilities_)
+            
             plt.figure(figsize=(12, 6))
             
             plt.subplot(1, 2, 1)
-            non_noise_mask = self.labels_ != -1
-            plt.hist(self.probabilities_[non_noise_mask], bins=50, alpha=0.7)
+            non_noise_mask = labels_cpu != -1
+            plt.hist(probs_cpu[non_noise_mask], bins=50, alpha=0.7)
             plt.xlabel('Cluster Membership Probability')
             plt.ylabel('Frequency')
             plt.title('Cluster Membership Probability Distribution')
@@ -808,10 +819,10 @@ class GPUHDBSCANClusterer:
             plt.subplot(1, 2, 2)
             cluster_prob_means = []
             cluster_ids = []
-            for cluster_id in np.unique(self.labels_):
+            for cluster_id in np.unique(labels_cpu):
                 if cluster_id != -1:
-                    mask = self.labels_ == cluster_id
-                    mean_prob = np.mean(self.probabilities_[mask])
+                    mask = labels_cpu == cluster_id
+                    mean_prob = np.mean(probs_cpu[mask])
                     cluster_prob_means.append(mean_prob)
                     cluster_ids.append(cluster_id)
             
