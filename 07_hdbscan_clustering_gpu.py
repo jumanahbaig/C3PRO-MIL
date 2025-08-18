@@ -1174,12 +1174,19 @@ class GPUHDBSCANClusterer:
         total_copied = 0
         total_failed = 0
         
+        # Create progress bar for cluster processing
+        cluster_pbar = self.progress_tracker.create_progress_bar(
+            len(cluster_samples), 
+            "Copying tiles by cluster", 
+            "clusters"
+        )
+        
         for cluster_id, info in cluster_samples.items():
             # Create cluster folder
             cluster_dir = images_dir / f'cluster_{cluster_id:02d}'
             cluster_dir.mkdir(exist_ok=True)
             
-            logger.info(f"📂 Processing cluster {cluster_id} ({len(info['samples'])} tiles)")
+            cluster_pbar.set_description(f"📂 Processing cluster {cluster_id} ({len(info['samples'])} tiles)")
             
             for i, tile_path in enumerate(info['samples']):
                 try:
@@ -1226,7 +1233,10 @@ class GPUHDBSCANClusterer:
                 except Exception as e:
                     logger.warning(f"⚠️  Error copying {tile_path}: {e}")
                     total_failed += 1
+            
+            cluster_pbar.update(1)
         
+        cluster_pbar.close()
         logger.info(f"📁 Tile copying complete: {total_copied} copied, {total_failed} failed")
     
     def _generate_interactive_tile_viewer(self, cluster_samples: Dict, samples_dir: Path) -> None:
