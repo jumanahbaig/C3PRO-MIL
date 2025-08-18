@@ -389,7 +389,8 @@ class GPUHDBSCANClusterer:
     def preprocess_features(self, 
                           features_df: pd.DataFrame, 
                           pca_components: Optional[int] = 50,
-                          scale_features: bool = True) -> np.ndarray:
+                          scale_features: bool = True,
+                          normalize_per_slide: bool = False) -> np.ndarray:
         """
         Preprocess features with scaling and optional PCA.
         
@@ -421,7 +422,13 @@ class GPUHDBSCANClusterer:
             raise ValueError("No numeric feature columns found!")
         
         logger.info(f"Using {len(numeric_cols)} numeric feature columns out of {len(features_df.columns)} total columns")
-        features = features_df[numeric_cols].values
+        
+        # Apply per-slide normalization if requested
+        if normalize_per_slide:
+            print("🔄 Applying per-slide normalization to reduce batch effects...")
+            features = self._normalize_features_per_slide(features_df, numeric_cols)
+        else:
+            features = features_df[numeric_cols].values
         
         print(f"📊 Feature matrix shape: {features.shape}")
         
@@ -493,6 +500,115 @@ class GPUHDBSCANClusterer:
         
         print(f"✅ Preprocessed features shape: {features_reduced.shape}")
         return features_reduced
+    
+    def _normalize_features_per_slide(self, features_df: pd.DataFrame, numeric_cols: List[str]) -> np.ndarray:
+        """
+        Normalize features per slide to reduce batch effects.
+        
+        Args:
+            features_df: DataFrame with features and slide information
+            numeric_cols: List of numeric column names
+            
+        Returns:
+            Normalized feature array
+        """
+        from sklearn.preprocessing import StandardScaler
+        
+        print("🔬 Computing per-slide statistics...")
+        
+        # Group by slide and normalize each slide separately
+        normalized_chunks = []
+        slide_groups = features_df.groupby('slide_name')
+        
+        pbar = self.progress_tracker.create_progress_bar(
+            len(slide_groups), 
+            "Normalizing slides", 
+            "slides"
+        )
+        
+        for slide_name, slide_data in slide_groups:
+            pbar.set_description(f"🔄 Normalizing {slide_name}")
+            
+            # Extract features for this slide
+            slide_features = slide_data[numeric_cols].values
+            
+            # Apply per-slide standardization
+            scaler = StandardScaler()
+            slide_features_norm = scaler.fit_transform(slide_features)
+            
+            normalized_chunks.append(slide_features_norm)
+            pbar.update(1)
+        
+        pbar.close()
+        
+        # Combine all normalized slides
+        features_normalized = np.vstack(normalized_chunks)
+        
+        print(f"✅ Per-slide normalization complete: {len(slide_groups)} slides processed")
+        print(f"📊 This should reduce batch effects between slides")
+        
+        return features_normalized
+    
+    def _analyze_slide_mixing(self, slide_distribution: Dict[int, Dict[str, int]], features_df: pd.DataFrame) -> None:
+        """
+        Analyze and provide recommendations for slide mixing in clusters.
+        
+        Args:
+            slide_distribution: Dictionary mapping cluster_id to slide counts
+            features_df: Original features DataFrame
+        """
+        if not slide_distribution:
+            return
+        
+        total_slides = len(features_df['slide_name'].unique())
+        mono_slide_clusters = 0
+        multi_slide_clusters = 0
+        max_slides_in_cluster = 0
+        
+        print("\n🔬 SLIDE MIXING ANALYSIS:")
+        print("=" * 50)
+        
+        for cluster_id, slides in slide_distribution.items():
+            n_slides_in_cluster = len(slides)
+            max_slides_in_cluster = max(max_slides_in_cluster, n_slides_in_cluster)
+            
+            if n_slides_in_cluster == 1:
+                mono_slide_clusters += 1
+            else:
+                multi_slide_clusters += 1
+        
+        total_clusters = len(slide_distribution)
+        mono_pct = 100 * mono_slide_clusters / total_clusters if total_clusters > 0 else 0
+        
+        print(f"📊 Total slides: {total_slides}")
+        print(f"📊 Total clusters: {total_clusters}")
+        print(f"📊 Mono-slide clusters: {mono_slide_clusters} ({mono_pct:.1f}%)")
+        print(f"📊 Multi-slide clusters: {multi_slide_clusters} ({100-mono_pct:.1f}%)")
+        print(f"📊 Max slides per cluster: {max_slides_in_cluster}")
+        
+        # Provide recommendations
+        if mono_pct > 80:
+            print("\n⚠️  HIGH SLIDE SEGREGATION DETECTED!")
+            print("🔧 Recommendations to improve slide mixing:")
+            print("   1. 🧪 Try: --normalize-per-slide (reduce batch effects)")
+            print("   2. 📉 Try: Lower --min-samples (e.g., 20-50)")
+            print("   3. 📉 Try: Lower --min-cluster-size (e.g., 200-500)")
+            print("   4. 🎯 Try: Lower --pca-components (e.g., 20-50)")
+            print("   5. 🔄 Check: Feature quality and normalization")
+            
+        elif mono_pct > 50:
+            print("\n⚠️  MODERATE SLIDE SEGREGATION")
+            print("💡 Consider: --normalize-per-slide or adjust parameters")
+            
+        elif mono_pct < 20:
+            print("\n✅ GOOD SLIDE MIXING!")
+            print("🎯 Clusters contain cells from multiple slides")
+            
+        else:
+            print("\n✅ REASONABLE SLIDE MIXING")
+            print("📈 Most clusters contain multiple slides")
+            
+        print("=" * 50)
     
     def fit_predict(self, features: np.ndarray) -> np.ndarray:
         """
@@ -648,6 +764,9 @@ class GPUHDBSCANClusterer:
                 mask = labels_cpu == label
                 slides_in_cluster = features_df.loc[mask, 'slide_name'].value_counts().to_dict()
                 slide_distribution[label_int] = slides_in_cluster
+        
+        # Analyze slide mixing quality
+        self._analyze_slide_mixing(slide_distribution, features_df)
         
         # Cluster quality metrics
         quality_metrics = {}
@@ -1699,6 +1818,8 @@ Examples:
                        help='Number of PCA components (default: 50, 0 to disable PCA and use full 1024 dimensions)')
     parser.add_argument('--no-scaling', action='store_true',
                        help='Skip feature standardization')
+    parser.add_argument('--normalize-per-slide', action='store_true',
+                       help='Normalize features per slide to reduce batch effects')
     
     # Performance parameters
     parser.add_argument('--cpu-mode', action='store_true',
@@ -1793,7 +1914,8 @@ Examples:
         features_processed = clusterer.preprocess_features(
             features_df, 
             pca_components=pca_components,
-            scale_features=not args.no_scaling
+            scale_features=not args.no_scaling,
+            normalize_per_slide=args.normalize_per_slide
         )
         progress.complete_step("Feature Preprocessing")
         
