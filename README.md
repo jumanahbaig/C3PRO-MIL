@@ -8,7 +8,7 @@ This pipeline processes whole slide images (WSI) through:
 - **Tissue Segmentation**: TRIDENT for automated tissue detection
 - **Cell Segmentation**: StarDist for nucleus detection
 - **Feature Extraction**: UNI2 foundation model for cell-level features
-- **Clustering Analysis**: UMAP + K-means for cell phenotype discovery
+- **Clustering Analysis**: Unified crude + high resolution clustering with LISI optimization and seedCluster validation for cell phenotype discovery
 
 
 ## 📋 Prerequisites
@@ -190,137 +190,181 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 🧬 Crude + High Resolution Clustering (ADVANCED - RECOMMENDED)
+#### 🧬 Unified Crude + High Resolution Clustering (RECOMMENDED - NEW! 🚀)
 
-**🎯 For Scientific-Grade Biological Discovery**
+**🎯 Direct Approach Following Scientific Best Practices**
 
-Traditional single-resolution clustering often loses rare cellular subtypes and lacks reproducibility validation. Our **crude + high resolution approach** with LISI optimization and seedCluster validation provides scientifically robust clustering following best practices.
+**🚨 IMPORTANT**: The previous per-slide → global approach had fragmentation issues that destroyed global structure. The new unified approach follows the original scientific recommendation correctly by processing ALL data together.
 
-**🚀 New Implementation (2024)**:
-- **Two-stage clustering**: Crude (low resolution) → High resolution on subsets
-- **LISI score optimization**: Automatic parameter selection for optimal clustering
-- **seedCluster validation**: Reproducibility assessment (>90% target)
-- **Multiple method testing**: euclidean, pearson, spearman distance metrics
-- **Scientific robustness**: Follows published best practices for single-cell clustering
+**✅ Key Advantages of Unified Approach:**
+- **Maintains global structure**: No fragmentation from per-slide processing
+- **Better LISI optimization**: Computed on complete dataset
+- **Higher reproducibility**: >90% seedCluster validation achievable
+- **Simpler workflow**: Single script instead of two-phase pipeline
+- **Scientific validity**: Follows published clustering best practices
 
-##### Features:
-- **300-500 clusters** vs 40 with K-means
-- **Preserves rare cell types** through per-slide fine clustering
-- **Biological hierarchy**: Slide context → global consolidation
-- **Complete traceability**: slide → local cluster → global cluster
-- **GPU accelerated** with CPU fallback
+**🚀 New Unified Implementation (2024)**:
+- **Unified data loading**: Load ALL features at once (no per-slide fragmentation)
+- **Global crude clustering**: LISI optimization on complete dataset
+- **High resolution clustering**: Loop through crude clusters with higher resolution
+- **seedCluster validation**: Comprehensive parameter optimization for >90% reproducibility
+- **GPU acceleration**: Full cuML/RAPIDS support with CPU fallback
 
-##### Quick Start:
+##### Quick Start - Unified Approach:
 ```bash
-# 1. Install hierarchical pipeline
-bash install_hierarchical_pipeline.sh --gpu --test
+# Basic usage (replaces both Phase 1 + Phase 2)
+python 06_KNNLeidenUnified_crude_high_clustering.py \
+    --features-dir ./output/features/ \
+    --gpu-mode
 
-# 2. Test your setup
-python test_hierarchical_pipeline.py --npz-file your_features.npz --test-slides 2
+# Advanced with optimization
+python 06_KNNLeidenUnified_crude_high_clustering.py \
+    --features-dir ./output/features/ \
+    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
+    --high-resolution-factor 1.5 \
+    --optimize-seed-cluster \
+    --target-reproducibility 0.9 \
+    --gpu-mode
 
-# 3. Run complete hierarchical pipeline
-bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
+# Memory-constrained usage
+python 06_KNNLeidenUnified_crude_high_clustering.py \
+    --features-dir ./output/features/ \
+    --max-cells 500000 \
+    --crude-resolutions 0.2,0.3,0.4 \
+    --gpu-mode
 ```
 
-##### Phase 1: Per-Slide Crude + High Resolution Clustering
+##### Algorithm Details:
+
+**Step 1: Unified Data Loading**
 ```bash
-# Basic usage with LISI optimization
+# Loads ALL features at once (key difference from per-slide approach)
+# Maintains global cell neighborhood structure throughout
+```
+
+**Step 2: Crude Clustering with LISI Optimization**
+```bash
+# Tests multiple resolutions on FULL dataset
+# Selects optimal resolution using normalized LISI score
+# No fragmentation issues
+```
+
+**Step 3: High Resolution Clustering**
+```bash
+# Loops through each crude cluster
+# Applies higher resolution clustering to subsets
+# Maps results back to global space
+```
+
+**Step 4: seedCluster Validation**
+```bash
+# Tests multiple parameter combinations
+# Targets >90% reproducibility
+# Methods: euclidean, pearson, spearman
+# PCA options: True/False with different components
+```
+
+##### Output Structure:
+```
+unified_clustering_results/
+├── unified_clustering_results.csv      # 🎯 MAIN RESULT: Complete clustering
+├── unified_metadata.json               # Comprehensive analysis metadata
+├── unified_clustering_visualization.png # 4-panel comparison visualization
+├── cluster_size_distributions.png      # Crude vs final cluster analysis
+└── umap_coordinates.csv               # 2D coordinates for interactive viz
+```
+
+##### Key Results Columns:
+| Column | Description |
+|--------|-------------|
+| `tile_filename` | Original tile filename |
+| `slide_name` | Source slide identifier |
+| `diagnostic` | Diagnostic category (Cancer100, NoCancer200, etc.) |
+| `diagnostic_category` | Simplified category (Cancer, NoCancer) |
+| `crude_cluster_id` | Crude clustering result |
+| `final_cluster_id` | Final high-resolution clustering result |
+
+##### Parameter Recommendations:
+
+**Crude Resolutions**
+- **Default**: `0.1,0.2,0.3,0.4,0.5`
+- **Purpose**: LISI optimization selects the best resolution automatically
+- **Lower values**: Fewer, more stable clusters
+- **Higher values**: More clusters, potentially over-segmented
+
+**High Resolution Factor**
+- **Default**: `1.5`
+- **Range**: `1.2-3.0`
+- **Controls**: Granularity of subclustering within crude clusters
+
+**seedCluster Validation**
+- **Target**: `>90%` reproducibility
+- **Enable with**: `--optimize-seed-cluster`
+- **Automatically tests**: Method, PCA settings, scaling options
+
+##### Migration from Previous Approach:
+
+| **Previous (Per-slide → Global)** | **New (Unified)** |
+|-----------------------------------|-------------------|
+| ❌ Two-phase pipeline | ✅ Single unified script |
+| ❌ Fragmented data processing | ✅ Unified data loading |
+| ❌ Lost global structure | ✅ Maintains global neighborhoods |
+| ❌ Poor seedCluster validation | ✅ >90% reproducibility target |
+| ❌ Complex workflow | ✅ Simple direct approach |
+
+```bash
+# OLD (problematic):
+python lambda_KNNLeiden_clustering_per_slide.py --features-dir ./output/features/
+python lambda_KNNLeiden_clustering_global.py --phase1-dir phase1_results
+
+# NEW (recommended):
+python 06_KNNLeidenUnified_crude_high_clustering.py --features-dir ./output/features/
+```
+
+##### Prerequisites:
+```bash
+# Standard dependencies
+pip install scanpy igraph-python leidenalg umap-learn
+
+# For GPU acceleration
+conda install -c rapidsai cuml rapids-singlecell
+
+# For LISI and seedCluster validation
+pip install scikit-learn scipy
+```
+
+**Expected Results:**
+- **Better clustering quality**: Global structure preserved
+- **Higher reproducibility**: >90% seedCluster validation achievable
+- **300-500 high-quality clusters**: Fine-grained biological subtypes
+- **Simplified workflow**: No intermediate consolidation steps
+- **Comprehensive validation**: Built-in parameter optimization
+
+---
+
+#### 🔄 Legacy Approaches (For Reference)
+
+The following approaches are maintained for compatibility but **NOT RECOMMENDED** for new analyses due to fragmentation issues:
+
+##### Legacy Phase 1: Per-Slide Clustering (Fragmentation Issues)
+```bash
+# NOT RECOMMENDED - causes fragmentation
 python lambda_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
     --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
     --high-resolution-factor 2.0 \
     --gpu-mode
-
-# Legacy NPZ mode (still supported)
-python lambda_KNNLeiden_clustering_per_slide.py \
-    --npz-file combined_features.npz \
-    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
-    --high-resolution-factor 2.0 \
-    --gpu-mode
 ```
 
-##### Phase 2: Global Crude + High Resolution Clustering
+##### Legacy Phase 2: Global Consolidation (Poor Performance)
 ```bash
-# With seedCluster validation (recommended)
+# NOT RECOMMENDED - cannot recover lost structure
 python lambda_KNNLeiden_clustering_global.py \
     --phase1-dir phase1_results \
     --crude-resolutions 0.1,0.2,0.3 \
-    --high-resolution-factor 1.5 \
-    --seed-cluster-validation \
-    --seed-cluster-methods euclidean,pearson,spearman \
-    --gpu-mode
-
-# Skip high-resolution for better validation scores (recommended)
-python lambda_KNNLeiden_clustering_global.py \
-    --phase1-dir phase1_results \
-    --crude-resolutions 0.2 \
-    --skip-lisi-optimization \
-    --skip-high-resolution \
     --seed-cluster-validation \
     --gpu-mode
-
-# Automatic parameter optimization (NEW!)
-python optimize_validation_parameters.py
 ```
-
-##### Output: Enhanced Biological Discovery
-```
-global_clustering_results/
-├── final_clusters.csv              # 🎯 MAIN RESULT: All tiles with hierarchical clusters
-├── cluster_mapping.csv             # Local → global cluster mapping
-├── global_cluster_centers.csv      # Cluster centroids and sizes  
-├── map_structure.json              # David Knapp integration API
-└── visualizations/                 # Comprehensive analysis plots
-```
-
-**Expected discoveries with 300-500 clusters:**
-- **Immune subtypes**: CD8+ T cell activation states
-- **Cancer heterogeneity**: Proliferative vs invasive phenotypes
-- **Stromal diversity**: CAF subtypes, endothelial variants
-- **Spatial patterns**: Tumor edge vs core differences
-- **Treatment resistance**: Sensitive vs resistant populations
-
-**Prerequisites**: Same as traditional clustering, plus:
-```bash
-# Additional dependencies for hierarchical clustering
-pip install -r requirements_hierarchical_clustering.txt
-# For GPU: conda install -c rapidsai cuml rapids-singlecell
-```
-
-##### Automatic Parameter Optimization (NEW! 🎯)
-
-**🚀 For Scientific-Grade Parameter Selection**
-
-Automatically test multiple parameter combinations to find optimal validation scores:
-
-```bash
-# Comprehensive parameter optimization (48 combinations)
-python optimize_validation_parameters.py
-
-# Expected output:
-# ✅ Successful runs: 144/144
-# 🏆 Best validation score: 0.7xx
-# 🎯 RECOMMENDED COMMAND: [optimal parameters generated automatically]
-```
-
-**Features:**
-- **48 parameter combinations** tested automatically
-- **Resolution optimization**: Tests 0.15, 0.2, 0.25, 0.3
-- **K-neighbors optimization**: Tests 15, 20, 25, 30
-- **Validation parameters**: Test fraction (0.1, 0.15, 0.2) and PCA components (30, 50, 100)
-- **GPU-accelerated validation** with automatic fallback
-- **Complete analysis**: Parameter impact analysis and optimal command generation
-- **Robust scoring**: seedCluster reproducibility assessment
-
-**Output Structure:**
-```
-parameter_optimization_results/
-├── optimization_results_final.csv     # Complete results table
-├── optimization_summary.json          # Best parameters summary
-└── optimization_XX/                   # Individual test results
-```
-
-**Expected Runtime:** 2-4 hours for complete optimization
 
 ---
 
@@ -848,27 +892,23 @@ For questions and support:
 
 **⚡ Quick Start**: 
 1. **Basic Pipeline**: Follow Steps 0-3 for feature extraction
-2. **🧬 NEW: Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
+2. **🧬 NEW: Unified Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
    ```bash
-   # Phase 1: Per-slide crude+high clustering
-   python lambda_KNNLeiden_clustering_per_slide.py \
+   # Single unified approach (replaces previous two-phase pipeline)
+   python 06_KNNLeidenUnified_crude_high_clustering.py \
        --features-dir ./output/features/ \
        --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
-       --high-resolution-factor 2.0 \
-       --gpu-mode
-   
-   # Phase 2: Global crude+high with validation
-   python lambda_KNNLeiden_clustering_global.py \
-       --phase1-dir phase1_results \
-       --crude-resolutions 0.1,0.2,0.3 \
        --high-resolution-factor 1.5 \
-       --seed-cluster-validation \
+       --optimize-seed-cluster \
+       --target-reproducibility 0.9 \
        --gpu-mode
    ```
 3. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
 4. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
 5. **🎯 Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
 6. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
+
+**🚨 MIGRATION NOTE**: The new unified approach replaces the previous per-slide → global pipeline that had fragmentation issues.
 
 **🌐 Interactive Interfaces**:
 - **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations
