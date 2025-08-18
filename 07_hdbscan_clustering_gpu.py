@@ -1034,26 +1034,30 @@ class GPUHDBSCANClusterer:
         with open(output_dir / 'analysis_results.json', 'w') as f:
             json.dump(analysis_results_json, f, indent=2)
         
-        # 4. Cluster centers (approximate using medoids)
-        if len(cluster_summary) > 0:
+        # 4. Cluster centers (approximate using medoids) - only in full mode
+        if not test_mode and len(cluster_summary) > 0:
             cluster_centers = []
             metadata_cols = ['slide_name', 'original_index', 'file_path', 'cluster', 'cluster_probability']
             
             # Filter out non-numeric columns for cluster centers calculation
             numeric_cols = []
-            for col in results_df.columns:
+            for col in features_df.columns:
                 if col not in metadata_cols:
                     try:
-                        pd.to_numeric(results_df[col].iloc[:100], errors='raise')
+                        pd.to_numeric(features_df[col].iloc[:100], errors='raise')
                         numeric_cols.append(col)
                     except (ValueError, TypeError):
                         continue
             
             feature_cols = numeric_cols
             
+            # Create temporary results_df for cluster centers calculation
+            temp_results_df = features_df.copy()
+            temp_results_df['cluster'] = labels_cpu
+            
             for cluster_id in cluster_summary_df['cluster_id']:
-                mask = results_df['cluster'] == cluster_id
-                cluster_features = results_df.loc[mask, feature_cols].values
+                mask = temp_results_df['cluster'] == cluster_id
+                cluster_features = temp_results_df.loc[mask, feature_cols].values
                 
                 # Find medoid (most central point)
                 if len(cluster_features) > 0:
