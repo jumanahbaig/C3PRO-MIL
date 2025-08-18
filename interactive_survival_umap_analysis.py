@@ -623,7 +623,7 @@ def create_survival_curves_for_clusters(analysis_df, results_df, output_dir):
     print(f"   ✅ Survival curves saved to {survival_curves_dir}")
     return survival_data
 
-def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, output_dir, max_samples_per_cluster=50):
+def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, output_dir, max_samples_per_cluster=200):
     """Extract tile samples from Phase 1 results using global cluster mapping"""
     if not phase1_dir:
         print("   ⚠️  No Phase 1 directory provided - skipping tile samples")
@@ -681,7 +681,8 @@ def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, outpu
                         cluster_info = pd.DataFrame(cluster_info_raw)
                     
                     # Sample tiles (limit per phase1 cluster to get diversity)
-                    n_samples = min(10, len(cluster_info), max_samples_per_cluster - total_collected)
+                    # Allow more samples per phase1 cluster since we now have 200 total
+                    n_samples = min(20, len(cluster_info), max_samples_per_cluster - total_collected)
                     if n_samples > 0:
                         sampled = cluster_info.sample(n=n_samples, random_state=42)
                         
@@ -1266,7 +1267,7 @@ def create_interactive_html_interface(clustering_df, umap_coords, results_df, an
                         <ul style="text-align: left; display: inline-block;">
                             <li>📈 Kaplan-Meier survival curve</li>
                             <li>📊 Statistical metrics</li>
-                            <li>🔬 50 representative cell samples</li>
+                            <li>🔬 200 representative cell samples</li>
                         </ul>
                     </div>
                 </div>

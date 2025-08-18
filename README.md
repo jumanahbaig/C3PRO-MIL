@@ -560,7 +560,7 @@ python interactive_survival_umap_analysis.py \
 - **Right Panel**: Click any cluster to view:
   - 📈 **Kaplan-Meier survival curves** (high vs low cluster proportion)
   - 📊 **Statistical metrics** (Mann-Whitney p-values, effect sizes)
-  - 🔬 **50 representative cell samples** from the cluster
+  - 🔬 **200 representative cell samples** from the cluster
 - **Responsive Design**: Works on all screen sizes
 - **Real-time Updates**: Dynamic content loading on cluster interaction
 
@@ -615,7 +615,7 @@ python interactive_survival_umap_analysis.py \
 #### Diagnostic Analysis Features
 | Feature | Description |
 |---------|-------------|
-| **50 Tiles per Cluster** | Display up to 50 representative cell tiles (increased from 9) |
+| **200 Tiles per Cluster** | Display up to 200 representative cell tiles (increased from 50) |
 | **Interactive Navigation** | Sticky navigation bar with cluster selection buttons |
 | **Keyboard Navigation** | Use ← → arrow keys to navigate between clusters |
 | **Real-time Statistics** | p-values, odds ratios, cancer/no-cancer proportions |
@@ -627,7 +627,7 @@ python interactive_survival_umap_analysis.py \
 #### Survival Analysis Features (NEW! 💊)
 | Feature | Description |
 |---------|-------------|
-| **50 Tiles per Cluster** | Display up to 50 representative cell tiles per survival-associated cluster |
+| **200 Tiles per Cluster** | Display up to 200 representative cell tiles per survival-associated cluster |
 | **Survival Navigation** | Navigate between good/bad survival clusters with color coding |
 | **Mann-Whitney Statistics** | Real-time display of survival association p-values and effect sizes |
 | **Survival Metrics** | Good vs bad survival means, medians, and case counts |
@@ -654,7 +654,7 @@ diagnostic_analysis_results/
 
 **Interactive Features**:
 - Navigation bar at the top with all cluster buttons (color-coded by outcome)
-- iframe displaying cluster details with 50 representative tiles
+- iframe displaying cluster details with 200 representative tiles
 - Statistics panel showing significance and enrichment/survival metrics
 - Keyboard navigation (← →) for quick cluster browsing
 - Real-time metrics display (p-values, effect sizes, proportions/survival data)
@@ -722,6 +722,7 @@ python interactive_survival_umap_analysis.py \
 - Interactive HTML interface with clickable UMAP/t-SNE plots
 - Kaplan-Meier survival curves for each cluster
 - Statistical significance testing (Mann-Whitney U, Chi-square)
+- 200 representative cell samples per cluster (increased from 50)
 - Automatic detection of optimized clustering results
 - Compatible with disabled `final_features.npz` for faster transfers
 
@@ -772,7 +773,7 @@ output/
 │   │   └── survival_curve_cluster_XX.png
 │   ├── cluster_samples/            # Copied cell sample tiles
 │   │   └── cluster_XX/
-│   │       └── [50 representative tiles]
+│   │       └── [200 representative tiles]
 │   ├── umap_2d_coordinates.csv     # Generated UMAP coordinates (if needed)
 │   ├── cluster_survival_analysis_results.csv  # Statistical results
 │   ├── survival_data.json          # Survival curves data for web interface

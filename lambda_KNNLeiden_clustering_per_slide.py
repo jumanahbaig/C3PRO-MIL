@@ -960,7 +960,7 @@ def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_reso
     
     return high_labels, high_metrics
 
-def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n_samples=50):
+def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n_samples=200):
     """Sample representative tiles from each cluster"""
     print(f"   Sampling {n_samples} tiles per cluster...")
     
@@ -1556,7 +1556,7 @@ def main():
                        help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3,0.4,0.5)')
     parser.add_argument('--high-resolution-factor', type=float, default=2.0, 
                        help='Multiplication factor for high resolution clustering (default: 2.0)')
-    parser.add_argument('--samples-per-cluster', type=int, default=50, help='Number of tiles to sample per cluster (default: 50)')
+    parser.add_argument('--samples-per-cluster', type=int, default=200, help='Number of tiles to sample per cluster (default: 200)')
     
     # Legacy parameter for backward compatibility
     parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
