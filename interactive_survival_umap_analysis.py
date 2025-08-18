@@ -623,6 +623,73 @@ def create_survival_curves_for_clusters(analysis_df, results_df, output_dir):
     print(f"   ✅ Survival curves saved to {survival_curves_dir}")
     return survival_data
 
+def diverse_tile_sampling(cluster_info, n_samples, random_state=42):
+    """Sample tiles with diversity to avoid similar/adjacent images"""
+    import numpy as np
+    
+    np.random.seed(random_state)
+    
+    # Try different strategies based on available columns
+    if 'tile_filename' in cluster_info.columns:
+        # Strategy 1: Use filename-based sampling to avoid sequential tiles
+        sorted_info = cluster_info.sort_values('tile_filename')
+        total_tiles = len(sorted_info)
+        
+        if total_tiles <= n_samples:
+            return sorted_info
+        
+        # Sample with regular intervals plus randomness
+        step = total_tiles / n_samples
+        positions = []
+        for i in range(n_samples):
+            base_pos = int(i * step)
+            # Add random offset within the step size
+            offset = np.random.randint(-int(step*0.3), int(step*0.3))
+            pos = max(0, min(total_tiles-1, base_pos + offset))
+            positions.append(pos)
+        
+        return sorted_info.iloc[positions]
+    
+    elif 'centroid_x' in cluster_info.columns and 'centroid_y' in cluster_info.columns:
+        # Strategy 2: Spatial diverse sampling
+        coords = cluster_info[['centroid_x', 'centroid_y']].values
+        selected_indices = []
+        remaining_df = cluster_info.copy()
+        
+        # Start with random point
+        first_idx = np.random.choice(len(remaining_df))
+        selected_indices.append(remaining_df.index[first_idx])
+        selected_coords = [coords[first_idx]]
+        remaining_df = remaining_df.drop(remaining_df.index[first_idx])
+        
+        # Iteratively select spatially distant points
+        for _ in range(min(n_samples - 1, len(remaining_df))):
+            if len(remaining_df) == 0:
+                break
+                
+            distances = []
+            for _, row in remaining_df.iterrows():
+                coord = [row['centroid_x'], row['centroid_y']]
+                min_dist = min([np.linalg.norm(np.array(coord) - np.array(sel_coord)) 
+                               for sel_coord in selected_coords])
+                distances.append(min_dist)
+            
+            # Select point with maximum minimum distance
+            best_idx = np.argmax(distances)
+            best_row_idx = remaining_df.index[best_idx]
+            selected_indices.append(best_row_idx)
+            
+            best_coord = [remaining_df.iloc[best_idx]['centroid_x'], 
+                         remaining_df.iloc[best_idx]['centroid_y']]
+            selected_coords.append(best_coord)
+            remaining_df = remaining_df.drop(best_row_idx)
+        
+        return cluster_info.loc[selected_indices]
+    
+    else:
+        # Strategy 3: Random sampling with shuffle
+        return cluster_info.sample(n=n_samples, random_state=random_state)
+
 def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, output_dir, max_samples_per_cluster=200):
     """Extract tile samples from Phase 1 results using global cluster mapping"""
     if not phase1_dir:
@@ -684,7 +751,8 @@ def extract_samples_from_phase1(clustering_df, cluster_column, phase1_dir, outpu
                     # Allow more samples per phase1 cluster since we now have 200 total
                     n_samples = min(20, len(cluster_info), max_samples_per_cluster - total_collected)
                     if n_samples > 0:
-                        sampled = cluster_info.sample(n=n_samples, random_state=42)
+                        # Use diverse sampling to avoid similar/adjacent tiles
+                        sampled = diverse_tile_sampling(cluster_info, n_samples, random_state=42)
                         
                         # Create destination directory
                         dest_dir = samples_output / f"cluster_{global_cluster_id:02d}"

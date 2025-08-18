@@ -961,8 +961,8 @@ def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_reso
     return high_labels, high_metrics
 
 def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n_samples=200):
-    """Sample representative tiles from each cluster"""
-    print(f"   Sampling {n_samples} tiles per cluster...")
+    """Sample representative tiles from each cluster with spatial diversity"""
+    print(f"   Sampling {n_samples} tiles per cluster with spatial diversity...")
     
     unique_clusters = np.unique(leiden_labels)
     sampled_data = {}
@@ -973,11 +973,15 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
         cluster_indices = np.where(cluster_mask)[0]
         cluster_size = len(cluster_indices)
         
-        # Sample tiles (with replacement if cluster too small)
+        # Get cluster tiles information
+        cluster_info = sample_info_slide.iloc[cluster_indices].copy()
+        
+        # Strategy for diverse sampling
         if cluster_size >= n_samples:
-            sampled_indices = np.random.choice(cluster_indices, n_samples, replace=False)
+            # Use spatial diversity sampling for larger clusters
+            sampled_indices = spatial_diverse_sampling(cluster_info, cluster_indices, n_samples)
         else:
-            # Sample with replacement if cluster too small
+            # Sample with replacement if cluster too small, but still try to be diverse
             sampled_indices = np.random.choice(cluster_indices, n_samples, replace=True)
             print(f"      Cluster {cluster_id}: {cluster_size} cells < {n_samples}, sampling with replacement")
         
@@ -1000,6 +1004,88 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
     print(f"   Sampling completed: {total_sampled:,} tiles from {len(unique_clusters)} clusters")
     
     return sampled_data
+
+def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
+    """Sample tiles with spatial diversity to avoid adjacent/similar tiles"""
+    
+    # Try to use spatial coordinates if available
+    if 'centroid_x' in cluster_info.columns and 'centroid_y' in cluster_info.columns:
+        print(f"      Using spatial coordinate-based sampling...")
+        
+        # Create coordinate matrix
+        coords = cluster_info[['centroid_x', 'centroid_y']].values
+        
+        # Use k-means style sampling to get spatially diverse points
+        selected_indices = []
+        remaining_indices = list(range(len(cluster_indices)))
+        
+        # Start with a random point
+        first_idx = np.random.choice(remaining_indices)
+        selected_indices.append(cluster_indices[first_idx])
+        remaining_indices.remove(first_idx)
+        selected_coords = [coords[first_idx]]
+        
+        # Iteratively select points that are far from already selected ones
+        for _ in range(min(n_samples - 1, len(remaining_indices))):
+            if len(remaining_indices) == 0:
+                break
+                
+            # Calculate distances to all selected points
+            max_min_distance = -1
+            best_idx = None
+            best_orig_idx = None
+            
+            for i, remaining_idx in enumerate(remaining_indices):
+                coord = coords[remaining_idx]
+                # Find minimum distance to any selected point
+                min_distance = min([np.linalg.norm(coord - sel_coord) for sel_coord in selected_coords])
+                
+                if min_distance > max_min_distance:
+                    max_min_distance = min_distance
+                    best_idx = i
+                    best_orig_idx = remaining_idx
+            
+            if best_idx is not None:
+                selected_indices.append(cluster_indices[best_orig_idx])
+                selected_coords.append(coords[best_orig_idx])
+                remaining_indices.remove(best_orig_idx)
+        
+        # Fill remaining slots randomly if needed
+        while len(selected_indices) < n_samples and len(remaining_indices) > 0:
+            random_idx = np.random.choice(remaining_indices)
+            selected_indices.append(cluster_indices[random_idx])
+            remaining_indices.remove(random_idx)
+            
+        return np.array(selected_indices)
+    
+    else:
+        # Fallback: try to use tile filenames to avoid sequential naming
+        print(f"      Using filename-based diverse sampling...")
+        
+        if 'tile_filename' in cluster_info.columns:
+            # Sort by filename and sample with regular intervals to avoid adjacent tiles
+            sorted_df = cluster_info.reset_index().sort_values('tile_filename')
+            total_tiles = len(sorted_df)
+            
+            if total_tiles <= n_samples:
+                return cluster_indices
+            
+            # Sample with regular intervals
+            step = total_tiles / n_samples
+            selected_positions = [int(i * step) for i in range(n_samples)]
+            
+            # Add some randomness to avoid pure regular sampling
+            for i in range(len(selected_positions)):
+                noise = np.random.randint(-min(5, total_tiles//10), min(5, total_tiles//10))
+                selected_positions[i] = max(0, min(total_tiles-1, selected_positions[i] + noise))
+            
+            selected_original_indices = sorted_df.iloc[selected_positions]['index'].values
+            return cluster_indices[selected_original_indices]
+        
+        else:
+            # Pure random fallback
+            print(f"      Using random sampling (no spatial info available)...")
+            return np.random.choice(cluster_indices, n_samples, replace=False)
 
 def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
     """Save results for a single slide"""
