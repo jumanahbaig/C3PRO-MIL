@@ -149,11 +149,12 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     else:
         base_dir = Path(clustering_file).parent
     
-    # Load UMAP features if available (CORRECTED for global clustering output)
+    # Load UMAP features if available (UPDATED for optimized global clustering output)
+    # NOTE: final_features.npz is now DISABLED by default for faster transfers
     features_path = base_dir / 'final_features.npz'
     umap_path = base_dir / 'umap_2d.csv'
     
-    # Try alternative paths if not found
+    # Try alternative paths if not found (features may be disabled)
     if not features_path.exists():
         alt_paths = [
             base_dir / 'features.npz',
@@ -161,13 +162,20 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
             base_dir / 'combined_features.npz',
             Path('combined_features.npz'),  # Root directory
             Path('output') / 'features' / 'combined_features.npz',
-            Path('output') / 'combined_features.npz'
+            Path('output') / 'combined_features.npz',
+            # Check if final_features.npz was manually re-enabled
+            base_dir.parent / 'phase1_results' / 'combined_features.npz'
         ]
         for alt_path in alt_paths:
             if alt_path.exists():
                 features_path = alt_path
                 print(f"   📂 Found features at: {alt_path}")
                 break
+        
+        # If no features found, note that it's expected for optimized output
+        if not any(alt_path.exists() for alt_path in alt_paths):
+            print(f"   ⚠️  No features file found (this is EXPECTED for optimized clustering output)")
+            print(f"   💡 Features were disabled to speed up file transfers")
     
     if not umap_path.exists():
         alt_paths = [
@@ -195,11 +203,16 @@ def load_and_prepare_data(clustering_file, survival_file, survival_threshold_mon
     
     if features_path.exists():
         print(f"   📂 Loading features from {features_path}")
-        features_data = np.load(features_path)
-        features = features_data['features']
-        print(f"      ✅ Features shape: {features.shape}")
+        try:
+            features_data = np.load(features_path)
+            features = features_data['features']
+            print(f"      ✅ Features shape: {features.shape}")
+        except Exception as e:
+            print(f"      ❌ Error loading features: {e}")
+            features = None
     else:
-        print(f"   ⚠️  No features file found")
+        print(f"   ⚠️  No features file found (expected for optimized output)")
+        features = None
     
     if umap_path.exists():
         print(f"   📂 Loading UMAP coordinates from {umap_path}")
@@ -1544,14 +1557,18 @@ def find_clustering_results(clustering_dir=None):
         
         return None
     
-    # Auto-detect (search for real global clustering output files)
+    # Auto-detect (search for global clustering output files, prioritizing optimized results)
     possible_paths = [
-        'output/phase2_results/final_clusters.csv',           # NEW: Standard hierarchical output
-        'global_clustering_results/final_clusters.csv',      # NEW: Direct global clustering
+        'output/phase2_results_optimized_params/final_clusters.csv',  # NEW: Optimized output
+        'phase2_results_optimized_params/final_clusters.csv',         # Direct optimized
+        'output/final_optimized_results/final_clusters.csv',          # Alternative optimized
+        'final_optimized_results/final_clusters.csv',                 # Direct alternative
+        'output/phase2_results/final_clusters.csv',                   # Standard hierarchical output
+        'global_clustering_results/final_clusters.csv',               # Direct global clustering
         'output/global_clustering_results/final_clusters.csv',
-        'phase2_results/final_clusters.csv',                 # NEW: Phase 2 output
+        'phase2_results/final_clusters.csv',                          # Phase 2 output
         'output/global_clustering_GPU_fixed/final_clusters.csv', 
-        'output/global_clustering_results/clustering_results.csv',  # Fallback
+        'output/global_clustering_results/clustering_results.csv',    # Fallback
         'clustering_results.csv',
         'final_clusters.csv'
     ]
@@ -1637,10 +1654,11 @@ def main():
                 str(base_dir / 'phase1_results')
             ])
         
-        # Add default search paths for Phase 1
+        # Add default search paths for Phase 1 (prioritize most likely locations)
         possible_dirs.extend([
-            'output/KNN_perslide',                     # NEW: Actual Phase 1 location
-            'output/phase1_results',
+            'output/phase1_results',                   # Most common location
+            './output/phase1_results',                 # Relative variation
+            'output/KNN_perslide',                     # Legacy naming
             'phase1_results', 
             'output/hierarchical_results/phase1_results',
             'output/per_slide_results',                # Alternative name
@@ -1736,7 +1754,10 @@ def main():
     print(f"📊 Statistical Results: {args.output_dir}/cluster_survival_analysis_results.csv")
     print(f"📈 Survival Curves: {args.output_dir}/survival_curves/")
     print("="*80)
-    print("🎯 Open the HTML file in your browser to explore clusters interactively!")
+    print("🎯 NEXT STEPS:")
+    print("   1. Open the HTML file in your browser to explore clusters interactively!")
+    print("   2. Compatible with optimized global clustering results")
+    print(f"   3. Results ready for downstream analysis and publication")
     print("="*80)
 
 if __name__ == "__main__":

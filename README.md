@@ -705,6 +705,26 @@ export TILES_OUTPUT="./output/tiles"
 - **`--validation-pca-components`**: PCA dimensions for validation (30-100)
 - **`--seed-cluster-validation`**: Enable reproducibility assessment
 
+## 🎯 Survival Analysis Integration
+
+After completing Phase 2 clustering, run the interactive survival analysis:
+
+```bash
+# Run survival analysis on optimized results
+python interactive_survival_umap_analysis.py \
+    --clustering-dir ./output/phase2_results_optimized_params \
+    --phase1-dir ./output/phase1_results \
+    --survival-threshold 12 \
+    --output-dir survival_analysis_optimized
+```
+
+**Features:**
+- Interactive HTML interface with clickable UMAP/t-SNE plots
+- Kaplan-Meier survival curves for each cluster
+- Statistical significance testing (Mann-Whitney U, Chi-square)
+- Automatic detection of optimized clustering results
+- Compatible with disabled `final_features.npz` for faster transfers
+
 ## 📁 Output Structure
 
 ```

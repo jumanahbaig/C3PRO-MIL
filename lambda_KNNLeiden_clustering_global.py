@@ -1348,11 +1348,11 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     coordinates_df.to_csv(coords_file, index=False)
     print(f"   ✅ 2D coordinates saved to {coords_file}")
     
-    # Save features for survival analysis (NEW!)
-    print(f"   💾 Saving features for reuse...")
-    features_file = Path(output_dir) / 'final_features.npz'
-    np.savez_compressed(features_file, features=viz_features)
-    print(f"   ✅ Features saved to {features_file}")
+    # Save features for survival analysis (NEW!) - DISABLED for faster transfers
+    # print(f"   💾 Saving features for reuse...")
+    # features_file = Path(output_dir) / 'final_features.npz'
+    # np.savez_compressed(features_file, features=viz_features)
+    # print(f"   ✅ Features saved to {features_file}")
     
     # Create visualization plots
     fig, axes = plt.subplots(2, 2, figsize=(16, 12))
@@ -1703,7 +1703,7 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     print(f"      • final_clusters.csv - Complete results with global cluster assignments")
     print(f"      • cluster_mapping.csv - Local → global cluster mapping")
     print(f"      • global_cluster_centers.csv - Cluster centroids and sizes")
-    print(f"      • final_features.npz - Features for reuse (survival analysis, etc.)")
+    print(f"      • [final_features.npz - DISABLED for faster transfers]")
     print(f"      • umap_2d.csv / tsne_2d.csv - 2D coordinates for interactive interfaces")
     print(f"      • metadata.json - Comprehensive analysis metadata")
     print(f"      • map_structure.json - David Knapp integration structure")
