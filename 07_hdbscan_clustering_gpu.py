@@ -402,10 +402,25 @@ class GPUHDBSCANClusterer:
         """
         print("🔄 Preprocessing features...")
         
-        # Extract feature columns (exclude metadata)
+        # Extract feature columns (exclude metadata and non-numeric columns)
         metadata_cols = ['slide_name', 'original_index', 'file_path']
-        feature_cols = [col for col in features_df.columns if col not in metadata_cols]
-        features = features_df[feature_cols].values
+        
+        # Filter out non-numeric columns
+        numeric_cols = []
+        for col in features_df.columns:
+            if col not in metadata_cols:
+                try:
+                    # Test if column can be converted to numeric
+                    pd.to_numeric(features_df[col].iloc[:100], errors='raise')
+                    numeric_cols.append(col)
+                except (ValueError, TypeError):
+                    logger.warning(f"Skipping non-numeric column: {col}")
+        
+        if not numeric_cols:
+            raise ValueError("No numeric feature columns found!")
+        
+        logger.info(f"Using {len(numeric_cols)} numeric feature columns out of {len(features_df.columns)} total columns")
+        features = features_df[numeric_cols].values
         
         print(f"📊 Feature matrix shape: {features.shape}")
         
@@ -903,7 +918,18 @@ class GPUHDBSCANClusterer:
         if len(cluster_summary) > 0:
             cluster_centers = []
             metadata_cols = ['slide_name', 'original_index', 'file_path', 'cluster', 'cluster_probability']
-            feature_cols = [col for col in results_df.columns if col not in metadata_cols]
+            
+            # Filter out non-numeric columns for cluster centers calculation
+            numeric_cols = []
+            for col in results_df.columns:
+                if col not in metadata_cols:
+                    try:
+                        pd.to_numeric(results_df[col].iloc[:100], errors='raise')
+                        numeric_cols.append(col)
+                    except (ValueError, TypeError):
+                        continue
+            
+            feature_cols = numeric_cols
             
             for cluster_id in cluster_summary_df['cluster_id']:
                 mask = results_df['cluster'] == cluster_id
