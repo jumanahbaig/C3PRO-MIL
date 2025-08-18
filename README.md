@@ -250,12 +250,17 @@ python lambda_KNNLeiden_clustering_global.py \
     --seed-cluster-methods euclidean,pearson,spearman \
     --gpu-mode
 
-# Basic usage without validation
+# Skip high-resolution for better validation scores (recommended)
 python lambda_KNNLeiden_clustering_global.py \
     --phase1-dir phase1_results \
-    --crude-resolutions 0.1,0.2,0.3 \
-    --high-resolution-factor 1.5 \
+    --crude-resolutions 0.2 \
+    --skip-lisi-optimization \
+    --skip-high-resolution \
+    --seed-cluster-validation \
     --gpu-mode
+
+# Automatic parameter optimization (NEW!)
+python optimize_validation_parameters.py
 ```
 
 ##### Output: Enhanced Biological Discovery
@@ -281,6 +286,41 @@ global_clustering_results/
 pip install -r requirements_hierarchical_clustering.txt
 # For GPU: conda install -c rapidsai cuml rapids-singlecell
 ```
+
+##### Automatic Parameter Optimization (NEW! 🎯)
+
+**🚀 For Scientific-Grade Parameter Selection**
+
+Automatically test multiple parameter combinations to find optimal validation scores:
+
+```bash
+# Comprehensive parameter optimization (48 combinations)
+python optimize_validation_parameters.py
+
+# Expected output:
+# ✅ Successful runs: 144/144
+# 🏆 Best validation score: 0.7xx
+# 🎯 RECOMMENDED COMMAND: [optimal parameters generated automatically]
+```
+
+**Features:**
+- **48 parameter combinations** tested automatically
+- **Resolution optimization**: Tests 0.15, 0.2, 0.25, 0.3
+- **K-neighbors optimization**: Tests 15, 20, 25, 30
+- **Validation parameters**: Test fraction (0.1, 0.15, 0.2) and PCA components (30, 50, 100)
+- **GPU-accelerated validation** with automatic fallback
+- **Complete analysis**: Parameter impact analysis and optimal command generation
+- **Robust scoring**: seedCluster reproducibility assessment
+
+**Output Structure:**
+```
+parameter_optimization_results/
+├── optimization_results_final.csv     # Complete results table
+├── optimization_summary.json          # Best parameters summary
+└── optimization_XX/                   # Individual test results
+```
+
+**Expected Runtime:** 2-4 hours for complete optimization
 
 ---
 
@@ -632,6 +672,7 @@ The following files enable GPU clustering on Lambda Labs cloud instances:
 | `quick_test.py` | GPU validation and .npz file testing |
 | `convert_npz_to_float32.py` | Convert large .npz files to save 50% upload time |
 | `requirements_lambda.txt` | Python dependencies for Lambda Labs |
+| `optimize_validation_parameters.py` | **NEW!** Automatic parameter optimization for validation scores |
 
 ### Benefits of Lambda Labs GPU
 - **Cost**: $1-35 total for clustering (vs $1000+ for local GPU)
@@ -650,10 +691,19 @@ export TILES_OUTPUT="./output/tiles"
 ```
 
 ### Key Parameters
+
+#### Core Clustering Parameters
+- **Resolution**: 0.15-0.3 (lower = fewer, more stable clusters)
+- **K-neighbors**: 15-30 (graph connectivity)
 - **Batch Size**: Adjust based on GPU memory (32-128)
-- **UMAP Neighbors**: 15 (default, good for most datasets)
-- **Cluster Range**: 5-100 (automatic elbow detection)
 - **Tile Size**: 224x224 pixels (UNI2 input requirement)
+
+#### Advanced Options (NEW!)
+- **`--skip-lisi-optimization`**: Skip expensive LISI computation for speed
+- **`--skip-high-resolution`**: Use only crude clustering for better validation
+- **`--validation-test-fraction`**: Fraction for validation testing (0.1-0.2)
+- **`--validation-pca-components`**: PCA dimensions for validation (30-100)
+- **`--seed-cluster-validation`**: Enable reproducibility assessment
 
 ## 📁 Output Structure
 
