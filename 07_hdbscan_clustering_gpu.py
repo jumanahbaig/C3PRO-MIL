@@ -256,7 +256,7 @@ class GPUHDBSCANClusterer:
         overhead = 2.0  # Algorithm overhead
         return feature_memory + distance_memory + overhead
     
-    def _load_features_from_csv_dir(self, features_dir: str) -> Tuple[pd.DataFrame, List[str]]:
+    def _load_features_from_csv_dir(self, features_dir: str, test_mode: bool = False, max_test_files: int = 2) -> Tuple[pd.DataFrame, List[str]]:
         """Load and combine features from CSV directory or subdirectories."""
         logger.info(f"📁 Loading features from directory: {features_dir}")
         
@@ -279,6 +279,12 @@ class GPUHDBSCANClusterer:
         
         if not csv_files:
             raise ValueError(f"No CSV files found in {features_dir} or its subdirectories")
+        
+        # Test mode: limit number of files
+        if test_mode:
+            original_count = len(csv_files)
+            csv_files = csv_files[:max_test_files]
+            logger.info(f"🧪 TEST MODE: Using {len(csv_files)}/{original_count} files for testing")
         
         logger.info(f"Found {len(csv_files)} feature files")
         
@@ -358,12 +364,14 @@ class GPUHDBSCANClusterer:
         
         return df, list(set(df['slide_name'].tolist()))
     
-    def load_data(self, input_path: str) -> Tuple[pd.DataFrame, List[str]]:
+    def load_data(self, input_path: str, test_mode: bool = False, max_test_files: int = 2) -> Tuple[pd.DataFrame, List[str]]:
         """
         Load feature data from various input formats.
         
         Args:
             input_path: Path to NPZ file or CSV directory
+            test_mode: If True, load only a subset of files for testing
+            max_test_files: Maximum number of files to load in test mode
             
         Returns:
             Tuple of (features_df, slide_names)
@@ -373,7 +381,7 @@ class GPUHDBSCANClusterer:
         if input_path.is_file() and input_path.suffix == '.npz':
             return self._load_features_from_npz(str(input_path))
         elif input_path.is_dir():
-            return self._load_features_from_csv_dir(str(input_path))
+            return self._load_features_from_csv_dir(str(input_path), test_mode, max_test_files)
         else:
             raise ValueError(f"Input path must be NPZ file or directory with CSV files: {input_path}")
     
@@ -927,6 +935,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  # Test mode: Quick validation with 2 slides
+  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --test-mode --max-test-files 2
+  
   # Basic usage with NPZ file
   python 07_hdbscan_clustering_gpu.py --input combined_features.npz --output hdbscan_results
   
@@ -981,20 +992,48 @@ Examples:
     parser.add_argument('--verbose', action='store_true',
                        help='Enable verbose logging')
     
+    # Test mode parameters
+    parser.add_argument('--test-mode', action='store_true',
+                       help='Enable test mode (process only a subset of files for quick validation)')
+    parser.add_argument('--max-test-files', type=int, default=2,
+                       help='Maximum number of files to process in test mode (default: 2)')
+    
     args = parser.parse_args()
     
     # Setup logging level
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
     
+    # Test mode warning and adjustments
+    if args.test_mode:
+        print("🧪" + "="*60)
+        print("🧪 TEST MODE ENABLED")
+        print("🧪" + "="*60)
+        print(f"🧪 Processing only {args.max_test_files} files for quick validation")
+        print(f"🧪 Results will be saved with '_test' suffix")
+        print("🧪" + "="*60)
+        
+        # Adjust output directory for test mode
+        if not args.output_dir.endswith('_test'):
+            args.output_dir = args.output_dir.rstrip('/') + '_test'
+    
     # Initialize progress tracker
     progress = ProgressTracker()
-    progress.add_step("Data Loading", 10.0)
-    progress.add_step("Feature Preprocessing", 30.0)
-    progress.add_step("HDBSCAN Clustering", 120.0)
-    progress.add_step("Results Analysis", 15.0)
-    progress.add_step("Visualization Generation", 45.0)
-    progress.add_step("Save Results", 10.0)
+    if args.test_mode:
+        # Shorter time estimates for test mode
+        progress.add_step("Data Loading", 5.0)
+        progress.add_step("Feature Preprocessing", 10.0)
+        progress.add_step("HDBSCAN Clustering", 30.0)
+        progress.add_step("Results Analysis", 5.0)
+        progress.add_step("Visualization Generation", 15.0)
+        progress.add_step("Save Results", 5.0)
+    else:
+        progress.add_step("Data Loading", 10.0)
+        progress.add_step("Feature Preprocessing", 30.0)
+        progress.add_step("HDBSCAN Clustering", 120.0)
+        progress.add_step("Results Analysis", 15.0)
+        progress.add_step("Visualization Generation", 45.0)
+        progress.add_step("Save Results", 10.0)
     
     # Initialize clusterer
     clusterer = GPUHDBSCANClusterer(
@@ -1014,8 +1053,14 @@ Examples:
     try:
         # Step 1: Load data
         progress.start_step("Data Loading")
-        features_df, slide_names = clusterer.load_data(args.input)
+        features_df, slide_names = clusterer.load_data(
+            args.input, 
+            test_mode=args.test_mode, 
+            max_test_files=args.max_test_files
+        )
         print(f"📊 Dataset: {len(features_df)} cells from {len(slide_names)} slides")
+        if args.test_mode:
+            print(f"🧪 Test mode: Limited to {len(slide_names)} slides")
         progress.complete_step("Data Loading")
         
         # Step 2: Preprocess features
@@ -1061,6 +1106,14 @@ Examples:
         print(f"   🔇 Noise percentage: {analysis_results['noise_percentage']:.1f}%")
         print(f"   🖥️  Backend used: {clusterer.backend.upper()}")
         print(f"   📁 Results saved to: {args.output_dir}")
+        
+        if args.test_mode:
+            print("\n🧪" + "="*60)
+            print("🧪 TEST MODE COMPLETED SUCCESSFULLY!")
+            print("🧪" + "="*60)
+            print(f"🧪 Tested on {len(slide_names)} slides with {len(features_df)} cells")
+            print(f"🧪 If results look good, run without --test-mode for full dataset")
+            print("🧪" + "="*60)
         
         if analysis_results['n_clusters'] == 0:
             logger.warning("⚠️  No clusters found! Consider:")
