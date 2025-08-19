@@ -946,7 +946,7 @@ class GPUHDBSCANClusterer:
                                 
                                 # Multi-objective scoring
                                 lisi_component = mean_lisi * 15
-                                cluster_component = min(n_clusters * 0.2, 10)
+                                cluster_component = min(n_clusters * 0.4, 15)
                                 noise_penalty = max(0, (noise_pct - 25) * 0.3)
                                 score = lisi_component + cluster_component - noise_penalty
                             
