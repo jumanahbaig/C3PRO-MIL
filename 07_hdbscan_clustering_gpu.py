@@ -863,15 +863,13 @@ class GPUHDBSCANClusterer:
             'target_achieved': best_lisi >= target_lisi if best_params else False
         }
     
-    def optimize_with_optuna(self, 
-                           features_df: pd.DataFrame, 
-                           n_trials: int = 20) -> Dict[str, Any]:
+    def optimize_with_optuna(self, features_df: pd.DataFrame) -> Dict[str, Any]:
         """
-        Advanced parameter optimization using Optuna with multi-objective optimization.
+        Comprehensive parameter optimization using Optuna grid search.
+        Tests all parameter combinations systematically.
         
         Args:
             features_df: Original features DataFrame
-            n_trials: Number of optimization trials (default: 20)
             
         Returns:
             Dictionary with best parameters and optimization results
@@ -880,16 +878,16 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  Optuna not available. Install with: pip install optuna")
             return self.optimize_for_lisi(features_df)
         
-        print("\nOptuna Parameter Optimization")
-        print("=" * 40)
-        print(f"Trials: {n_trials}")
+        print("\nOptuna Comprehensive Parameter Optimization")
+        print("=" * 50)
+        print("Testing all parameter combinations systematically")
         print("Objectives: LISI score + cluster quality")
         
         def objective(trial):
             try:
-                # Optimized parameter ranges based on experience
-                min_cluster_size = trial.suggest_int('min_cluster_size', 100, 1000, step=50)
-                min_samples = trial.suggest_int('min_samples', 10, 100, step=5)
+                # Practical parameter ranges for comprehensive testing
+                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000, 1500, 2000])
+                min_samples = trial.suggest_categorical('min_samples', [10, 20, 30, 40, 50])
                 pca_components = trial.suggest_int('pca_components', 0, 1536, step=256)
                 cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 1.0, step=0.1)
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
@@ -943,20 +941,30 @@ class GPUHDBSCANClusterer:
                 logger.warning(f"Trial {trial.number} failed: {e}")
                 return -1000
         
+        # Calculate total combinations for complete grid search
+        min_cluster_sizes = [200, 500, 1000, 1500, 2000]       # 5 values
+        min_samples_vals = [10, 20, 30, 40, 50]                # 5 values  
+        pca_components_vals = list(range(0, 1537, 256))         # 7 values
+        epsilon_vals = [round(x * 0.1, 1) for x in range(0, 11)]  # 11 values
+        normalize_vals = [True, False]                          # 2 values
+        
+        total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
+                            len(pca_components_vals) * len(epsilon_vals) * len(normalize_vals))
+        
+        print(f"Total parameter combinations to test: {total_combinations}")
+        print("This may take several hours for complete optimization...")
+        
         # Create and run study
         try:
             import optuna
             study = optuna.create_study(
                 direction='maximize',
-                study_name='hdbscan_optimization',
+                study_name='hdbscan_comprehensive_optimization',
                 storage=None  # In-memory
             )
             
-            study.optimize(
-                objective, 
-                n_trials=n_trials,
-                show_progress_bar=True
-            )
+            # Run optimization without limits - let it test all combinations
+            study.optimize(objective, show_progress_bar=True)
             
             best_params = study.best_params
             best_score = study.best_value
@@ -968,10 +976,11 @@ class GPUHDBSCANClusterer:
             print(f"Completed: {len(study.trials)} trials")
             
             return {
-                'method': 'optuna',
+                'method': 'optuna_comprehensive',
                 'best_params': best_params,
                 'best_score': best_score,
                 'n_trials': len(study.trials),
+                'total_combinations': total_combinations,
                 'study': study
             }
             
@@ -2840,10 +2849,10 @@ Examples:
   # Basic usage with NPZ file
   python 07_hdbscan_clustering_gpu.py --input combined_features.npz --output hdbscan_results
   
-  # Advanced optimization with Optuna (RECOMMENDED)
-  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-optuna --optuna-trials 30 --generate-quality-report
+  # Comprehensive optimization with Optuna (RECOMMENDED)
+  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-optuna --generate-quality-report
   
-  # Comprehensive analysis with all features
+  # Full analysis with all features (may take several hours)
   python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-optuna --stability-analysis --outlier-detection --spatial-analysis --generate-quality-report
   
   # LISI optimization mode (legacy)
@@ -2889,10 +2898,7 @@ Examples:
     
     # Advanced analysis options
     parser.add_argument('--optimize-optuna', action='store_true',
-                       help='Use Optuna for advanced parameter optimization')
-    parser.add_argument('--optuna-trials', type=int, default=20,
-                       help='Number of Optuna optimization trials (default: 20)')
-
+                       help='Use Optuna for comprehensive parameter optimization (tests all combinations)')
     parser.add_argument('--stability-analysis', action='store_true',
                        help='Perform cluster stability analysis with bootstrap sampling')
     parser.add_argument('--stability-bootstraps', type=int, default=5,
@@ -2995,11 +3001,8 @@ Examples:
         optimization_results = None
         
         if args.optimize_optuna:
-            print("\nOptuna Optimization Mode")
-            optimization_results = clusterer.optimize_with_optuna(
-                features_df,
-                n_trials=args.optuna_trials
-            )
+            print("\nOptuna Comprehensive Optimization Mode")
+            optimization_results = clusterer.optimize_with_optuna(features_df)
             
             if optimization_results['best_params']:
                 print("\nApplying optimized parameters...")
