@@ -2,13 +2,29 @@
 
 A comprehensive pipeline for automated analysis of pancreatic cancer (PDAC) histopathology slides using deep learning-based segmentation, feature extraction, and clustering.
 
+## 🚀 What's New (2024)
+
+**🎯 Revolutionary UMAP + HDBSCAN Pipeline with Multiplicative Scoring**
+- **PCA → UMAP**: Replaced linear PCA with non-linear UMAP for superior dimensionality reduction
+- **Multiplicative Scoring**: `Score = (LISI base) × (Cluster factor) × (Noise factor)` - ensures LISI priority while preventing cluster explosion
+- **Gaussian Cluster Targeting**: Smart targeting of 200 clusters ±150 tolerance for optimal biological discovery
+- **Memory-Efficient Optimization**: CUDA OOM prevention with aggressive GPU memory cleanup
+- **Silent Mode**: Clean optimization table output with real-time scoring factor breakdown
+- **Error Diagnostics**: Detailed error reporting for failed trials with truncated error messages
+
+**🔧 Technical Improvements**:
+- GPU-accelerated UMAP with cuML and automatic CPU fallback
+- Pre-calculated UMAP embeddings for efficient parameter optimization
+- Configuration-wise processing: Calculate → Test → Unload → Next
+- Real-time GPU memory monitoring and cleanup between configurations
+
 ## 🔬 Overview
 
 This pipeline processes whole slide images (WSI) through:
 - **Tissue Segmentation**: TRIDENT for automated tissue detection
 - **Cell Segmentation**: StarDist for nucleus detection
 - **Feature Extraction**: UNI2 foundation model for cell-level features
-- **Clustering Analysis**: UMAP + K-means for cell phenotype discovery
+- **Clustering Analysis**: Revolutionary UMAP + HDBSCAN for cell phenotype discovery
 
 
 ## 📋 Prerequisites
@@ -475,11 +491,22 @@ python convert_npz_to_float32.py --input file.npz --output file_compressed.npz
 - Feature extraction completed
 - For large datasets: Multi-GPU instance recommended
 
-#### 4c. Advanced HDBSCAN Clustering (NEW! 🧬)
+#### 4c. Advanced HDBSCAN + UMAP Clustering (NEW! 🧬)
 
-**🔬 Research-Grade HDBSCAN with Advanced Optimization**
+**🚀 Revolutionary UMAP + HDBSCAN Pipeline with Multiplicative Scoring**
 
-Enhanced HDBSCAN implementation with GPU acceleration, parameter optimization, and comprehensive quality analysis:
+State-of-the-art clustering implementation with UMAP dimensionality reduction, GPU acceleration, and intelligent parameter optimization:
+
+##### 🎯 Key Innovation: Multiplicative Scoring System
+**NEW 2024**: Revolutionary scoring approach that replaces additive scoring with multiplicative factors:
+
+```
+Score = (LISI base) × (Cluster factor) × (Noise factor)
+```
+
+- **LISI Foundation**: `base_lisi_score = max(0, mean_lisi - 1.0)` - Ensures LISI remains primary objective
+- **Gaussian Cluster Target**: Bell curve around 200 clusters ±150 tolerance - Prevents cluster explosion while finding biological sweet spot
+- **Smart Noise Penalty**: Only penalizes above 30% threshold - Realistic noise tolerance
 
 ##### Basic Usage
 ```bash
@@ -488,39 +515,66 @@ python 07_hdbscan_clustering_gpu.py \
     --output-dir ./hdbscan_results
 ```
 
-##### Advanced Optimization (RECOMMENDED)
+##### Advanced UMAP + Optimization (RECOMMENDED)
 ```bash
-# Optuna multi-objective optimization
+# UMAP + Optuna multi-objective optimization with new scoring
 python 07_hdbscan_clustering_gpu.py \
     --input ./output/features/ \
     --optimize-optuna \
+    --umap-components 50 \
+    --umap-neighbors 15 \
+    --umap-min-dist 0.1 \
+    --umap-metric euclidean \
     --optuna-trials 20 \
     --generate-quality-report
 ```
 
-##### Comprehensive Analysis Suite
+##### Memory-Efficient Optimization (LARGE DATASETS)
 ```bash
-# All advanced features enabled
+# Memory-optimized for CUDA OOM prevention
 python 07_hdbscan_clustering_gpu.py \
     --input ./output/features/ \
     --optimize-optuna \
-    --stability-analysis \
-    --outlier-detection \
-    --spatial-analysis \
-    --generate-quality-report
+    --umap-components 32 \
+    --gpu-mode \
+    --test-mode
 ```
 
-**🔧 Key Features:**
-- **Optuna Optimization**: Multi-objective parameter optimization (LISI + cluster quality)
-- **Stability Analysis**: Bootstrap-based clustering reproducibility assessment
-- **Outlier Detection**: Intra-cluster outlier identification with Isolation Forest
-- **Spatial Coherence**: Spatial compactness analysis (when coordinates available)
-- **Quality Report**: Interactive HTML report with actionable recommendations
+**🔧 Revolutionary Features:**
 
-**📊 Parameters:**
+**🎪 UMAP Integration (2024)**:
+- **Replaces PCA**: Non-linear dimensionality reduction with UMAP
+- **GPU Accelerated**: cuML UMAP with automatic CPU fallback
+- **Configurable Parameters**: Components (0-128), neighbors (15-30), min_dist (0.1-1.0)
+- **Full Dimensional Support**: Set `--umap-components 0` to use full 1024D UNI2 features
+
+**🎯 Multiplicative Scoring (2024)**:
+- **LISI Priority**: Multiplicative ensures poor LISI = poor final score
+- **Gaussian Cluster Sweet Spot**: Targets 200 clusters with ±150 tolerance
+- **Smart Noise Handling**: 30% threshold with linear penalty above
+- **Debug Visualization**: Real-time factor breakdown `L:2.1*C:0.85*N:1.0`
+
+**⚡ Memory Management (2024)**:
+- **CUDA OOM Prevention**: Aggressive GPU memory cleanup between UMAP configs
+- **Configuration-wise Processing**: Calculate UMAP → test all HDBSCAN → unload → next UMAP
+- **Memory Monitoring**: Real-time GPU memory usage tracking and warnings
+- **Smart Cleanup**: `gc.collect()`, `torch.cuda.empty_cache()`, `cuml.clear_cache()`
+
+**📊 Enhanced Visualization (2024)**:
+- **Clean Table Output**: Silent mode suppresses progress bars during optimization
+- **Real-time Debug Info**: Shows scoring factor breakdown for each trial
+- **Error Column**: Displays specific error messages for failed trials
+- **Status Indicators**: ✅ Success, ❌ Failure with detailed error info
+
+**📊 UMAP Parameters:**
+- `--umap-components`: UMAP dimensions (default: 50, 0 for full 1024D)
+- `--umap-neighbors`: Number of neighbors (default: 15)
+- `--umap-min-dist`: Minimum distance (default: 0.1)
+- `--umap-metric`: Distance metric (euclidean, manhattan, correlation)
+
+**📊 Classic Parameters:**
 - `--min-cluster-size`: Minimum cluster size (default: 1000)
 - `--min-samples`: Minimum neighborhood density (default: 100)
-- `--pca-components`: PCA dimensions (default: 50, 0 to disable)
 - `--normalize-per-slide`: Per-slide normalization for batch effect correction
 - `--cpu-mode`: Force CPU mode (automatic GPU fallback available)
 
@@ -528,31 +582,48 @@ python 07_hdbscan_clustering_gpu.py \
 ```
 hdbscan_results/
 ├── quality_report.html              # Interactive quality dashboard
-├── quality_summary.json             # Machine-readable analysis
-├── hdbscan_clustering_results.csv   # Complete results with outlier info
-├── cluster_summary.csv              # Cluster statistics
-├── analysis_results.json            # Advanced metrics
-└── visualizations/                  # PCA, t-SNE, heatmaps
-    ├── clusters_pca_interactive.html
+├── quality_summary.json             # Machine-readable analysis  
+├── hdbscan_clustering_results.csv   # Complete results with UMAP + outlier info
+├── cluster_summary.csv              # Cluster statistics with multiplicative scores
+├── analysis_results.json            # Advanced metrics + UMAP parameters
+├── optimization_results.csv         # 🆕 Optuna trial results with scoring breakdown
+└── visualizations/                  # UMAP, t-SNE, heatmaps
+    ├── clusters_umap_interactive.html    # 🆕 Interactive UMAP plots
     ├── clusters_tsne_static.png
-    └── slide_cluster_heatmap.png
+    ├── slide_cluster_heatmap.png
+    └── optimization_progress.png        # 🆕 Optimization convergence
 ```
 
 **⏱️ Expected Runtimes:**
-- Basic clustering: 10-30 minutes
-- With Optuna optimization: 30-60 minutes  
-- Comprehensive analysis: 60-90 minutes
+- Basic UMAP + clustering: 15-45 minutes
+- With Optuna optimization: 45-90 minutes (memory-efficient processing)
+- Comprehensive analysis: 90-120 minutes
+
+**🎯 Optimization Table Output:**
+```
+📊 RESULTS TABLE:
+------------------------------------------------------------------------
+Test UMAP Norm Size  Samples LISI   Clusters Noise% Score  Status     Debug/Error         
+------------------------------------------------------------------------
+1    50   T    200   15      2.45   198      25.3   2.125  ✅         L:1.5*C:0.98*N:1.0  
+2    32   F    500   25      3.10   245      18.2   3.890  ✅         L:2.1*C:0.92*N:1.0  
+3    0    T    1000  50      2.85   89       35.0   0.011  ❌         L:1.9*C:0.01*N:0.5  
+```
 
 **📦 Dependencies:**
 ```bash
-# Required
-pip install numpy pandas matplotlib seaborn plotly scikit-learn
+# Core requirements
+pip install numpy pandas matplotlib seaborn plotly scikit-learn umap-learn
 
-# Optional (for advanced features)
+# UMAP CPU support
+pip install umap-learn
+
+# Advanced optimization
 pip install optuna scipy
 
-# GPU acceleration
-conda install -c rapidsai cuml cudf
+# GPU acceleration (RECOMMENDED)
+conda install -c rapidsai cuml cudf  # Includes GPU UMAP
+conda install -c conda-forge hdbscan
 ```
 
 #### 4d. Cherry-Picked Slides Analysis
@@ -928,7 +999,17 @@ For questions and support:
 
 **⚡ Quick Start**: 
 1. **Basic Pipeline**: Follow Steps 0-3 for feature extraction
-2. **🧬 NEW: Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
+2. **🚀 NEW: UMAP + HDBSCAN with Multiplicative Scoring (REVOLUTIONARY 2024)**: State-of-the-art clustering with intelligent optimization
+   ```bash
+   # Revolutionary UMAP + HDBSCAN with multiplicative scoring
+   python 07_hdbscan_clustering_gpu.py \
+       --input ./output/features/ \
+       --optimize-optuna \
+       --umap-components 50 \
+       --umap-neighbors 15 \
+       --generate-quality-report
+   ```
+3. **🧬 Alternative: Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
    ```bash
    # Phase 1: Per-slide crude+high clustering
    python lambda_KNNLeiden_clustering_per_slide.py \
@@ -945,10 +1026,10 @@ For questions and support:
        --seed-cluster-validation \
        --gpu-mode
    ```
-3. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
-4. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
-5. **🎯 Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
-6. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
+4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
+5. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster
+6. **🎯 Ultimate UMAP + Survival Interface**: Run Step 5d for the most advanced interactive analysis
+7. **Cloud GPU**: See Step 4b for complete Lambda Labs clustering guide
 
 **🌐 Interactive Interfaces**:
 - **Diagnostic**: `diagnostic_analysis_results/index.html` - Cancer vs No-cancer associations
