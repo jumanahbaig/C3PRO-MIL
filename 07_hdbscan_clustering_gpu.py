@@ -886,9 +886,9 @@ class GPUHDBSCANClusterer:
         def objective(trial):
             try:
                 # Practical parameter ranges for comprehensive testing
-                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000, 1500, 2000])
-                min_samples = trial.suggest_categorical('min_samples', [10, 20, 30, 40, 50])
-                pca_components = trial.suggest_int('pca_components', 0, 1536, step=256)
+                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
+                min_samples = trial.suggest_categorical('min_samples', [10, 50])
+                pca_components = trial.suggest_categorical('pca_components', [0, 256])
                 cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 1.0, step=0.1)
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
                 
@@ -942,9 +942,9 @@ class GPUHDBSCANClusterer:
                 return -1000
         
         # Calculate total combinations for complete grid search
-        min_cluster_sizes = [200, 500, 1000, 1500, 2000]       # 5 values
-        min_samples_vals = [10, 20, 30, 40, 50]                # 5 values  
-        pca_components_vals = list(range(0, 1537, 256))         # 7 values
+        min_cluster_sizes = [200, 500, 1000]                    # 3 values
+        min_samples_vals = [10, 50]                             # 2 values  
+        pca_components_vals = [0, 256]                          # 2 values
         epsilon_vals = [round(x * 0.1, 1) for x in range(0, 11)]  # 11 values
         normalize_vals = [True, False]                          # 2 values
         
