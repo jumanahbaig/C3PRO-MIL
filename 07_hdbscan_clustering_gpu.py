@@ -415,7 +415,7 @@ class GPUHDBSCANClusterer:
         Returns:
             Preprocessed feature array
         """
-        print("🔄 Preprocessing features...")
+        print("Preprocessing features...")
         
         # Extract feature columns (exclude metadata and non-numeric columns)
         metadata_cols = ['slide_name', 'original_index', 'file_path']
@@ -429,21 +429,21 @@ class GPUHDBSCANClusterer:
                     pd.to_numeric(features_df[col].iloc[:100], errors='raise')
                     numeric_cols.append(col)
                 except (ValueError, TypeError):
-                    logger.warning(f"Skipping non-numeric column: {col}")
+                    print(f"Skipping non-numeric column: {col}")
         
         if not numeric_cols:
             raise ValueError("No numeric feature columns found!")
         
-        logger.info(f"Using {len(numeric_cols)} numeric feature columns out of {len(features_df.columns)} total columns")
+        print(f"Using {len(numeric_cols)}/{len(features_df.columns)} feature columns")
         
         # Apply per-slide normalization if requested
         if normalize_per_slide:
-            print("🔄 Applying per-slide normalization to reduce batch effects...")
+            print("Applying per-slide normalization...")
             features = self._normalize_features_per_slide(features_df, numeric_cols)
         else:
             features = features_df[numeric_cols].values
         
-        print(f"📊 Feature matrix shape: {features.shape}")
+        print(f"Feature matrix: {features.shape}")
         
         # Add progress indicators for each preprocessing step
         preprocessing_steps = []
@@ -465,7 +465,7 @@ class GPUHDBSCANClusterer:
                 features_gpu = self.cudf.DataFrame(features)
                 
                 if scale_features:
-                    pbar.set_description("🔄 GPU Feature Scaling")
+                    pbar.set_description("GPU Feature Scaling")
                     scaler = self.GPUScaler()
                     features_scaled = scaler.fit_transform(features_gpu).values
                     self.scaler = scaler
@@ -474,11 +474,11 @@ class GPUHDBSCANClusterer:
                     features_scaled = features
                 
                 if pca_components and pca_components < features.shape[1]:
-                    pbar.set_description(f"🔄 GPU PCA to {pca_components} components")
+                    pbar.set_description(f"GPU PCA to {pca_components} components")
                     pca = self.GPUPCA(n_components=pca_components, random_state=self.random_state)
                     features_reduced = pca.fit_transform(self.cudf.DataFrame(features_scaled)).values
                     self.pca = pca
-                    print(f"📊 PCA explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
+                    print(f"PCA explained variance: {pca.explained_variance_ratio_.sum():.3f}")
                     pbar.update(1)
                 else:
                     features_reduced = features_scaled
@@ -491,17 +491,17 @@ class GPUHDBSCANClusterer:
         else:
             # CPU preprocessing
             if scale_features:
-                pbar.set_description("🔄 CPU Feature Scaling")
+                pbar.set_description("CPU Feature Scaling")
                 features_scaled = self.scaler.fit_transform(features)
                 pbar.update(1)
             else:
                 features_scaled = features
             
             if pca_components and pca_components < features.shape[1]:
-                pbar.set_description(f"🔄 CPU PCA to {pca_components} components")
+                pbar.set_description(f"CPU PCA to {pca_components} components")
                 self.pca = PCA(n_components=pca_components, random_state=self.random_state)
                 features_reduced = self.pca.fit_transform(features_scaled)
-                print(f"📊 PCA explained variance ratio: {self.pca.explained_variance_ratio_.sum():.3f}")
+                print(f"PCA explained variance: {self.pca.explained_variance_ratio_.sum():.3f}")
                 pbar.update(1)
             else:
                 features_reduced = features_scaled
@@ -511,7 +511,7 @@ class GPUHDBSCANClusterer:
         self.features_scaled = features_scaled
         self.features_reduced = features_reduced
         
-        print(f"✅ Preprocessed features shape: {features_reduced.shape}")
+        print(f"Preprocessed features: {features_reduced.shape}")
         return features_reduced
     
     def _normalize_features_per_slide(self, features_df: pd.DataFrame, numeric_cols: List[str]) -> np.ndarray:
@@ -527,8 +527,6 @@ class GPUHDBSCANClusterer:
         """
         from sklearn.preprocessing import StandardScaler
         
-        print("🔬 Computing per-slide statistics...")
-        
         # Group by slide and normalize each slide separately
         normalized_chunks = []
         slide_groups = features_df.groupby('slide_name')
@@ -540,7 +538,7 @@ class GPUHDBSCANClusterer:
         )
         
         for slide_name, slide_data in slide_groups:
-            pbar.set_description(f"🔄 Normalizing {slide_name}")
+            pbar.set_description(f"Normalizing {slide_name}")
             
             # Extract features for this slide
             slide_features = slide_data[numeric_cols].values
@@ -557,8 +555,7 @@ class GPUHDBSCANClusterer:
         # Combine all normalized slides
         features_normalized = np.vstack(normalized_chunks)
         
-        print(f"✅ Per-slide normalization complete: {len(slide_groups)} slides processed")
-        print(f"📊 This should reduce batch effects between slides")
+        print(f"Per-slide normalization: {len(slide_groups)} slides processed")
         
         return features_normalized
     
@@ -576,15 +573,9 @@ class GPUHDBSCANClusterer:
         total_slides = len(features_df['slide_name'].unique())
         mono_slide_clusters = 0
         multi_slide_clusters = 0
-        max_slides_in_cluster = 0
-        
-        print("\n🔬 SLIDE MIXING ANALYSIS:")
-        print("=" * 50)
         
         for cluster_id, slides in slide_distribution.items():
             n_slides_in_cluster = len(slides)
-            max_slides_in_cluster = max(max_slides_in_cluster, n_slides_in_cluster)
-            
             if n_slides_in_cluster == 1:
                 mono_slide_clusters += 1
             else:
@@ -593,39 +584,16 @@ class GPUHDBSCANClusterer:
         total_clusters = len(slide_distribution)
         mono_pct = 100 * mono_slide_clusters / total_clusters if total_clusters > 0 else 0
         
-        print(f"📊 Total slides: {total_slides}")
-        print(f"📊 Total clusters: {total_clusters}")
-        print(f"📊 Mono-slide clusters: {mono_slide_clusters} ({mono_pct:.1f}%)")
-        print(f"📊 Multi-slide clusters: {multi_slide_clusters} ({100-mono_pct:.1f}%)")
-        print(f"📊 Max slides per cluster: {max_slides_in_cluster}")
-        
-        # Provide recommendations
+        # Simple slide mixing assessment
         if mono_pct > 80:
-            print("\n⚠️  HIGH SLIDE SEGREGATION DETECTED!")
-            print("🔧 Recommendations to improve slide mixing:")
-            print("   1. 🧪 Try: --normalize-per-slide (reduce batch effects)")
-            print("   2. 📉 Try: Lower --min-samples (e.g., 20-50)")
-            print("   3. 📉 Try: Lower --min-cluster-size (e.g., 200-500)")
-            print("   4. 🎯 Try: Lower --pca-components (e.g., 20-50)")
-            print("   5. 🔄 Check: Feature quality and normalization")
-            
+            print(f"Slide mixing: POOR ({mono_pct:.0f}% mono-slide clusters)")
         elif mono_pct > 50:
-            print("\n⚠️  MODERATE SLIDE SEGREGATION")
-            print("💡 Consider: --normalize-per-slide or adjust parameters")
-            
-        elif mono_pct < 20:
-            print("\n✅ GOOD SLIDE MIXING!")
-            print("🎯 Clusters contain cells from multiple slides")
-            
+            print(f"Slide mixing: MODERATE ({mono_pct:.0f}% mono-slide clusters)")
         else:
-            print("\n✅ REASONABLE SLIDE MIXING")
-            print("📈 Most clusters contain multiple slides")
-            
-        print("=" * 50)
+            print(f"Slide mixing: GOOD ({mono_pct:.0f}% mono-slide clusters)")
         
-        # Calculate Local Inverse Simpson Index (LISI) for slide diversity
+        # Calculate LISI but don't print the verbose analysis
         lisi_scores = self._calculate_lisi_scores(slide_distribution, features_df)
-        self._report_lisi_analysis(lisi_scores, total_slides)
     
     def _calculate_lisi_scores(self, slide_distribution: Dict[int, Dict[str, int]], features_df: pd.DataFrame) -> Dict[int, float]:
         """
@@ -664,79 +632,14 @@ class GPUHDBSCANClusterer:
     
     def _report_lisi_analysis(self, lisi_scores: Dict[int, float], total_slides: int) -> None:
         """
-        Report LISI analysis and provide optimization recommendations.
+        Report LISI analysis (simplified version).
         
         Args:
             lisi_scores: Dictionary mapping cluster_id to LISI score
             total_slides: Total number of slides in dataset
         """
-        if not lisi_scores:
-            return
-        
-        # Calculate statistics
-        lisi_values = list(lisi_scores.values())
-        mean_lisi = np.mean(lisi_values)
-        median_lisi = np.median(lisi_values)
-        min_lisi = min(lisi_values)
-        max_lisi = max(lisi_values)
-        
-        # Count clusters by diversity level
-        low_diversity = sum(1 for lisi in lisi_values if lisi < 1.5)
-        medium_diversity = sum(1 for lisi in lisi_values if 1.5 <= lisi < 2.5)
-        high_diversity = sum(1 for lisi in lisi_values if lisi >= 2.5)
-        
-        print("\n🧬 LOCAL INVERSE SIMPSON INDEX (LISI) ANALYSIS:")
-        print("=" * 60)
-        print(f"📊 Mean LISI Score: {mean_lisi:.2f}")
-        print(f"📊 Median LISI Score: {median_lisi:.2f}")
-        print(f"📊 Range: {min_lisi:.2f} - {max_lisi:.2f}")
-        print(f"📊 Theoretical Maximum: {total_slides} (perfect diversity)")
-        print("")
-        print(f"🔍 Diversity Distribution:")
-        print(f"   • Low Diversity (LISI < 1.5): {low_diversity} clusters")
-        print(f"   • Medium Diversity (1.5 ≤ LISI < 2.5): {medium_diversity} clusters")
-        print(f"   • High Diversity (LISI ≥ 2.5): {high_diversity} clusters")
-        
-        # Quality assessment
-        diversity_percentage = (medium_diversity + high_diversity) / len(lisi_values) * 100
-        
-        if mean_lisi < 1.3:
-            print(f"\n❌ POOR SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
-            print("🔧 Strong recommendations to improve diversity:")
-            print("   1. 🧪 Use: --normalize-per-slide (critical)")
-            print("   2. 📉 Try: --min-samples 10-30")
-            print("   3. 📉 Try: --min-cluster-size 100-300")
-            print("   4. 🎯 Try: --pca-components 20-40")
-            print("   5. 🔄 Consider: feature quality review")
-            
-        elif mean_lisi < 2.0:
-            print(f"\n⚠️  MODERATE SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
-            print("💡 Recommendations to enhance diversity:")
-            print("   1. 🧪 Consider: --normalize-per-slide")
-            print("   2. 📉 Try: Lower --min-samples")
-            print("   3. 🎯 Try: Lower --pca-components")
-            
-        elif mean_lisi < 3.0:
-            print(f"\n✅ GOOD SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
-            print("🎯 Well-mixed clusters with reasonable diversity")
-            
-        else:
-            print(f"\n🌟 EXCELLENT SLIDE DIVERSITY (Mean LISI: {mean_lisi:.2f})")
-            print("🏆 Outstanding slide mixing across clusters!")
-        
-        # Show top diverse clusters
-        if len(lisi_scores) > 5:
-            top_diverse = sorted(lisi_scores.items(), key=lambda x: x[1], reverse=True)[:5]
-            print(f"\n🏆 Top 5 Most Diverse Clusters:")
-            for cluster_id, lisi in top_diverse:
-                print(f"   • Cluster {cluster_id}: LISI = {lisi:.2f}")
-        
-        print("=" * 60)
-        print("💡 LISI Interpretation:")
-        print("   • LISI = 1.0: Mono-slide cluster (no diversity)")
-        print("   • LISI = 2.0: ~50/50 split between 2 slides")
-        print(f"   • LISI = {total_slides}: Perfect uniform distribution")
-        print("=" * 60)
+        # This method is kept for compatibility but output is minimal
+        pass
     
     def optimize_for_lisi(self, features_df: pd.DataFrame, target_lisi: float = 2.5, max_iterations: int = 5) -> Dict[str, Any]:
         """
@@ -950,9 +853,9 @@ class GPUHDBSCANClusterer:
         
         # Calculate total combinations for complete grid search
         min_cluster_sizes = [200, 500, 1000]                    # 3 values
-        min_samples_vals = [10, 50]                             # 2 values  
+        min_samples_vals = [15, 25, 50]                         # 3 values  
         pca_components_vals = [0, 256]                          # 2 values
-        epsilon_vals = [round(x * 0.1, 1) for x in range(0, 11)]  # 11 values
+        epsilon_vals = [0.0, 1.0, 2.0]                         # 3 values
         metric_vals = ['euclidean', 'cosine']                   # 2 values
         normalize_vals = [True, False]                          # 2 values
         
