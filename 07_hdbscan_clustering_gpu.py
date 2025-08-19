@@ -825,6 +825,23 @@ class GPUHDBSCANClusterer:
                 trial_counter += 1
                 print(f"\n🔄 UMAP Config {trial_counter}/8: components={components}, normalize={normalize_per_slide}")
                 
+                # Check GPU memory before starting this configuration
+                if self.gpu_mode:
+                    try:
+                        import torch
+                        if torch.cuda.is_available():
+                            memory_allocated = torch.cuda.memory_allocated() / 1e9
+                            memory_reserved = torch.cuda.memory_reserved() / 1e9
+                            memory_total = torch.cuda.get_device_properties(0).total_memory / 1e9
+                            memory_free = memory_total - memory_reserved
+                            print(f"   📊 GPU Memory: {memory_allocated:.2f}GB used, {memory_free:.2f}GB free, {memory_total:.2f}GB total")
+                            
+                            # Warning if less than 5GB free
+                            if memory_free < 5.0:
+                                print(f"   ⚠️  WARNING: Low GPU memory available ({memory_free:.2f}GB)")
+                    except:
+                        pass
+                
                 # 1. Calculate UMAP embedding for this configuration
                 temp_clusterer = GPUHDBSCANClusterer(
                     gpu_mode=self.gpu_mode,
@@ -910,13 +927,57 @@ class GPUHDBSCANClusterer:
                                 'error': str(e)
                             })
                 
-                # 3. Clear GPU memory after testing this UMAP configuration
+                # 3. Aggressive GPU memory cleanup after testing this UMAP configuration
                 if self.gpu_mode:
                     try:
+                        import gc
                         import torch
+                        
+                        # Check memory before cleanup
+                        if torch.cuda.is_available():
+                            memory_before = torch.cuda.memory_allocated() / 1e9
+                            memory_reserved_before = torch.cuda.memory_reserved() / 1e9
+                        
+                        # Force deletion of local variables
+                        del features_processed
+                        if 'hdbscan_clusterer' in locals():
+                            del hdbscan_clusterer
+                        if 'temp_clusterer' in locals():
+                            del temp_clusterer
+                        
+                        # Force garbage collection
+                        gc.collect()
+                        
+                        # Clear CUDA cache aggressively
                         torch.cuda.empty_cache()
-                        print(f"   ✅ GPU memory cleared")
-                    except:
+                        
+                        # Synchronize CUDA streams to ensure cleanup
+                        torch.cuda.synchronize()
+                        
+                        # Additional cuML cleanup if available
+                        try:
+                            import cudf
+                            import cuml
+                            # Force cuML/cuDF cleanup
+                            if hasattr(cuml, 'clear_cache'):
+                                cuml.clear_cache()
+                        except:
+                            pass
+                        
+                        # Check memory after cleanup
+                        if torch.cuda.is_available():
+                            memory_after = torch.cuda.memory_allocated() / 1e9
+                            memory_reserved_after = torch.cuda.memory_reserved() / 1e9
+                            memory_freed = memory_before - memory_after
+                            reserved_freed = memory_reserved_before - memory_reserved_after
+                            
+                            print(f"   🧹 GPU memory cleanup: {memory_freed:.2f}GB freed, {reserved_freed:.2f}GB cache freed")
+                            print(f"   📊 Current GPU usage: {memory_after:.2f}GB allocated, {memory_reserved_after:.2f}GB reserved")
+                        else:
+                            print(f"   ✅ GPU memory aggressively cleared")
+                            
+                    except Exception as e:
+                        print(f"   ⚠️ GPU cleanup warning: {e}")
                         pass
                 
                 print(f"   ✅ Completed {(components, normalize_per_slide)} configuration")
