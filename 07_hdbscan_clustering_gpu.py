@@ -890,9 +890,9 @@ class GPUHDBSCANClusterer:
             try:
                 # Practical parameter ranges for comprehensive testing
                 min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
-                min_samples = trial.suggest_categorical('min_samples', [10, 50])
+                min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
                 pca_components = trial.suggest_categorical('pca_components', [0, 256])
-                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 1.0, step=0.1)
+                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
                 metric = trial.suggest_categorical('metric', ['euclidean', 'cosine'])
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
                 
