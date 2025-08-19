@@ -806,146 +806,146 @@ class GPUHDBSCANClusterer:
         
         print("\nOptuna Comprehensive Parameter Optimization")
         print("=" * 50)
-        print("Pre-calculating UMAP embeddings for efficiency...")
+        print("Memory-efficient UMAP strategy: Calculate → Test → Unload")
         print("Objectives: LISI score + cluster quality")
         
-        # 1. Pre-calculate UMAP embeddings for each dimension and normalization setting
+        # Memory-efficient approach: Calculate one UMAP embedding at a time
         umap_component_options = [0, 32, 50, 128]
         normalize_options = [True, False]
-        umap_embeddings = {}
         
-        print(f"Generating {len(umap_component_options) * len(normalize_options)} UMAP embeddings...")
+        # Store all trial results for final comparison
+        all_trial_results = []
+        trial_counter = 0
+        
+        print(f"Testing {len(umap_component_options) * len(normalize_options)} UMAP configurations...")
+        
+        # Iterate through each UMAP configuration
         for components in umap_component_options:
             for normalize_per_slide in normalize_options:
-                key = (components, normalize_per_slide)
-                print(f"  -> UMAP components={components}, normalize_per_slide={normalize_per_slide}")
+                trial_counter += 1
+                print(f"\n🔄 UMAP Config {trial_counter}/8: components={components}, normalize={normalize_per_slide}")
                 
-                # Create temporary clusterer for preprocessing only
+                # 1. Calculate UMAP embedding for this configuration
                 temp_clusterer = GPUHDBSCANClusterer(
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
                     random_state=self.random_state
                 )
                 
-                # Preprocess features with UMAP
-                umap_embeddings[key] = temp_clusterer.preprocess_features(
+                print(f"   -> Generating UMAP embedding...")
+                features_processed = temp_clusterer.preprocess_features(
                     features_df,
                     umap_components=components,
                     normalize_per_slide=normalize_per_slide,
                     scale_features=True
                 )
-                print(f"     ✅ Generated embedding: {umap_embeddings[key].shape}")
+                print(f"   ✅ Embedding shape: {features_processed.shape}")
+                
+                # 2. Test all HDBSCAN parameter combinations on this embedding
+                print(f"   -> Testing HDBSCAN parameters on this embedding...")
+                
+                for min_cluster_size in [200, 500, 1000]:
+                    for min_samples in [15, 25, 50]:
+                        try:
+                            # Create HDBSCAN clusterer
+                            hdbscan_clusterer = GPUHDBSCANClusterer(
+                                min_cluster_size=min_cluster_size,
+                                min_samples=min_samples,
+                                metric='euclidean',
+                                gpu_mode=self.gpu_mode,
+                                memory_limit_gb=self.memory_limit_gb,
+                                random_state=self.random_state
+                            )
+                            
+                            # Run clustering
+                            labels = hdbscan_clusterer.fit_predict(features_processed)
+                            analysis_results = hdbscan_clusterer.analyze_clusters(features_df)
+                            
+                            # Extract metrics
+                            n_clusters = analysis_results['n_clusters']
+                            noise_pct = analysis_results['noise_percentage']
+                            
+                            if n_clusters == 0:
+                                score = -1000  # Heavy penalty for no clusters
+                            else:
+                                # Calculate LISI score
+                                slide_distribution = analysis_results['slide_distribution']
+                                lisi_scores = hdbscan_clusterer._calculate_lisi_scores(slide_distribution, features_df)
+                                mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 0
+                                
+                                # Multi-objective scoring
+                                lisi_component = mean_lisi * 15
+                                cluster_component = min(n_clusters * 0.2, 10)
+                                noise_penalty = max(0, (noise_pct - 25) * 0.3)
+                                score = lisi_component + cluster_component - noise_penalty
+                            
+                            # Store trial result
+                            trial_result = {
+                                'umap_components': components,
+                                'normalize_per_slide': normalize_per_slide,
+                                'min_cluster_size': min_cluster_size,
+                                'min_samples': min_samples,
+                                'score': score,
+                                'n_clusters': n_clusters,
+                                'noise_pct': noise_pct,
+                                'mean_lisi': mean_lisi if n_clusters > 0 else 0
+                            }
+                            all_trial_results.append(trial_result)
+                            
+                            # Print progress
+                            test_num = len(all_trial_results)
+                            params_str = f"size={min_cluster_size} samples={min_samples} umap={components} norm={normalize_per_slide}"
+                            result_str = f"LISI={trial_result['mean_lisi']:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
+                            print(f"      Test {test_num:2d}: {params_str} -> {result_str}")
+                            
+                        except Exception as e:
+                            logger.warning(f"      Trial failed: {e}")
+                            # Still add a failed result to maintain count
+                            all_trial_results.append({
+                                'umap_components': components,
+                                'normalize_per_slide': normalize_per_slide,
+                                'min_cluster_size': min_cluster_size,
+                                'min_samples': min_samples,
+                                'score': -1000,
+                                'error': str(e)
+                            })
+                
+                # 3. Clear GPU memory after testing this UMAP configuration
+                if self.gpu_mode:
+                    try:
+                        import torch
+                        torch.cuda.empty_cache()
+                        print(f"   ✅ GPU memory cleared")
+                    except:
+                        pass
+                
+                print(f"   ✅ Completed {(components, normalize_per_slide)} configuration")
         
-        print(f"✅ All UMAP embeddings calculated! Now optimizing HDBSCAN parameters...")
+        # 4. Find best result from all trials
+        valid_results = [r for r in all_trial_results if r['score'] > -1000]
+        if not valid_results:
+            logger.error("No valid clustering results found!")
+            return {'method': 'optuna_memory_efficient', 'best_params': None, 'error': 'No valid results'}
         
-        def objective(trial):
-            try:
-                # Choose pre-calculated embedding
-                umap_components = trial.suggest_categorical('umap_components', umap_component_options)
-                normalize_per_slide = trial.suggest_categorical('normalize_per_slide', normalize_options)
-                
-                # Get pre-calculated features
-                features_processed = umap_embeddings[(umap_components, normalize_per_slide)]
-                
-                # HDBSCAN parameters only (no more preprocessing needed!)
-                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
-                min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
-                
-                # Create HDBSCAN clusterer (no preprocessing needed)
-                temp_clusterer = GPUHDBSCANClusterer(
-                    min_cluster_size=min_cluster_size,
-                    min_samples=min_samples,
-                    metric='euclidean',  # Fixed metric
-                    gpu_mode=self.gpu_mode,
-                    memory_limit_gb=self.memory_limit_gb,
-                    random_state=self.random_state
-                )
-                
-                # Run clustering directly on pre-processed features
-                labels = temp_clusterer.fit_predict(features_processed)
-                analysis_results = temp_clusterer.analyze_clusters(features_df)
-                
-                # Extract metrics
-                n_clusters = analysis_results['n_clusters']
-                noise_pct = analysis_results['noise_percentage']
-                
-                if n_clusters == 0:
-                    return -1000  # Heavy penalty for no clusters
-                
-                # Calculate LISI score
-                slide_distribution = analysis_results['slide_distribution']
-                lisi_scores = temp_clusterer._calculate_lisi_scores(slide_distribution, features_df)
-                mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 0
-                
-                # Multi-objective scoring (simplified composite score)
-                lisi_component = mean_lisi * 15  # Primary objective
-                cluster_component = min(n_clusters * 0.2, 10)  # Bonus for reasonable number
-                noise_penalty = max(0, (noise_pct - 25) * 0.3)  # Penalty for excess noise
-                
-                score = lisi_component + cluster_component - noise_penalty
-                
-                # Clean trial output
-                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} norm={normalize_per_slide}"
-                result_str = f"LISI={mean_lisi:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
-                print(f"Test {trial.number+1:3d}: {params_str} -> {result_str}")
-                
-                return score
-                
-            except Exception as e:
-                logger.warning(f"Trial {trial.number} failed: {e}")
-                return -1000
+        best_result = max(valid_results, key=lambda x: x['score'])
         
-        # Calculate total combinations for complete grid search  
-        min_cluster_sizes = [200, 500, 1000]                    # 3 values
-        min_samples_vals = [15, 25, 50]                         # 3 values
-        # UMAP embeddings already pre-calculated: 4 components × 2 normalize = 8 embeddings
-        # No epsilon parameter - HDBSCAN chooses it automatically
+        print(f"\n🏆 BEST RESULT from {len(all_trial_results)} trials:")
+        print(f"Parameters: umap={best_result['umap_components']}, normalize={best_result['normalize_per_slide']}")
+        print(f"           size={best_result['min_cluster_size']}, samples={best_result['min_samples']}")
+        print(f"Results: LISI={best_result['mean_lisi']:.2f}, Clusters={best_result['n_clusters']}, Score={best_result['score']:.1f}")
         
-        total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
-                            len(umap_component_options) * len(normalize_options))
-        
-        print(f"Total parameter combinations to test: {total_combinations}")
-        print("This may take several hours for complete optimization...")
-        
-        # Create and run study with callback for best score tracking
-        try:
-            import optuna
-            study = optuna.create_study(
-                direction='maximize',
-                study_name='hdbscan_comprehensive_optimization',
-                storage=None  # In-memory
-            )
-            
-            # Callback to show best score so far
-            def callback(study, trial):
-                if study.best_trial.number == trial.number:
-                    print(f"*** NEW BEST: Score={study.best_value:.1f} ***")
-            
-            # Run optimization without limits - let it test all combinations
-            study.optimize(objective, callbacks=[callback], show_progress_bar=False)
-            
-            best_params = study.best_params
-            best_score = study.best_value
-            
-            print(f"\nOptuna Results (Best Score: {best_score:.2f})")
-            print("=" * 40)
-            for param, value in best_params.items():
-                print(f"{param}: {value}")
-            print(f"Completed: {len(study.trials)} trials")
-            
-            return {
-                'method': 'optuna_comprehensive',
-                'best_params': best_params,
-                'best_score': best_score,
-                'n_trials': len(study.trials),
-                'total_combinations': total_combinations,
-                'study': study
-            }
-            
-        except Exception as e:
-            logger.error(f"❌ Optuna optimization failed: {e}")
-            logger.info("🔄 Falling back to LISI optimization...")
-            return self.optimize_for_lisi(features_df)
+        return {
+            'method': 'optuna_memory_efficient',
+            'best_params': {
+                'min_cluster_size': best_result['min_cluster_size'],
+                'min_samples': best_result['min_samples'],
+                'umap_components': best_result['umap_components'],
+                'normalize_per_slide': best_result['normalize_per_slide']
+            },
+            'best_score': best_result['score'],
+            'n_trials': len(all_trial_results),
+            'all_results': all_trial_results
+        }
     
     def analyze_cluster_stability(self, 
                                 features_df: pd.DataFrame, 
