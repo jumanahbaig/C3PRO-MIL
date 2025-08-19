@@ -850,13 +850,11 @@ class GPUHDBSCANClusterer:
                 # HDBSCAN parameters only (no more preprocessing needed!)
                 min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
                 min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
-                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
                 
                 # Create HDBSCAN clusterer (no preprocessing needed)
                 temp_clusterer = GPUHDBSCANClusterer(
                     min_cluster_size=min_cluster_size,
                     min_samples=min_samples,
-                    cluster_selection_epsilon=cluster_selection_epsilon,
                     metric='euclidean',  # Fixed metric
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
@@ -887,7 +885,7 @@ class GPUHDBSCANClusterer:
                 score = lisi_component + cluster_component - noise_penalty
                 
                 # Clean trial output
-                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} eps={cluster_selection_epsilon:.1f} norm={normalize_per_slide}"
+                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} norm={normalize_per_slide}"
                 result_str = f"LISI={mean_lisi:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
                 print(f"Test {trial.number+1:3d}: {params_str} -> {result_str}")
                 
@@ -900,12 +898,11 @@ class GPUHDBSCANClusterer:
         # Calculate total combinations for complete grid search  
         min_cluster_sizes = [200, 500, 1000]                    # 3 values
         min_samples_vals = [15, 25, 50]                         # 3 values
-        epsilon_vals = [0.0, 1.0, 2.0]                         # 3 values
         # UMAP embeddings already pre-calculated: 4 components × 2 normalize = 8 embeddings
+        # No epsilon parameter - HDBSCAN chooses it automatically
         
         total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
-                            len(umap_component_options) * len(epsilon_vals) * 
-                            len(normalize_options))
+                            len(umap_component_options) * len(normalize_options))
         
         print(f"Total parameter combinations to test: {total_combinations}")
         print("This may take several hours for complete optimization...")
