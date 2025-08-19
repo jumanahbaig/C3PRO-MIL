@@ -857,7 +857,7 @@ class GPUHDBSCANClusterer:
         print(f"\nTesting {len(umap_component_options) * len(normalize_options)} UMAP configs × 9 HDBSCAN params = 48 total combinations")
         print("\n📊 RESULTS TABLE:")
         print("-" * 140)
-        print(f"{'Test':<4} {'UMAP':<4} {'Norm':<4} {'Size':<5} {'Samples':<7} {'LISI':<6} {'Clusters':<8} {'Noise%':<6} {'Score':<6} {'Status':<10} {'Error':<20}")
+        print(f"{'Test':<4} {'UMAP':<4} {'Norm':<4} {'Size':<5} {'Samples':<7} {'LISI':<6} {'Clusters':<8} {'Noise%':<6} {'Score':<6} {'Status':<10} {'Debug/Error':<20}")
         print("-" * 140)
         
         # Iterate through each UMAP configuration
@@ -936,19 +936,36 @@ class GPUHDBSCANClusterer:
                             n_clusters = analysis_results['n_clusters']
                             noise_pct = analysis_results['noise_percentage']
                             
-                            if n_clusters == 0:
-                                score = -1000  # Heavy penalty for no clusters
+                            if n_clusters <= 1:
+                                score = 0.0  # No clustering, no score
                             else:
                                 # Calculate LISI score
                                 slide_distribution = analysis_results['slide_distribution']
                                 lisi_scores = hdbscan_clusterer._calculate_lisi_scores(slide_distribution, features_df)
-                                mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 0
+                                mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 1.0
                                 
-                                # Multi-objective scoring
-                                lisi_component = mean_lisi * 15
-                                cluster_component = min(n_clusters * 0.4, 15)
-                                noise_penalty = max(0, (noise_pct - 25) * 0.3)
-                                score = lisi_component + cluster_component - noise_penalty
+                                # --- NEW MULTIPLICATIVE SCORING APPROACH ---
+                                
+                                # 1. LISI as foundation (must be > 1 to have positive score)
+                                base_lisi_score = max(0, mean_lisi - 1.0)
+                                
+                                # 2. Cluster count factor (Gaussian bell curve around target)
+                                TARGET_N_CLUSTERS = 200   # Sweet spot for number of clusters
+                                WIDTH_N_CLUSTERS = 150    # Tolerance around target (std dev)
+                                cluster_factor = np.exp(-0.5 * ((n_clusters - TARGET_N_CLUSTERS) / WIDTH_N_CLUSTERS) ** 2)
+                                
+                                # 3. Noise factor (penalty only above acceptable threshold)
+                                ACCEPTABLE_NOISE_PCT = 30.0  # 30% noise is acceptable
+                                noise_ratio = noise_pct / 100.0  # Convert to 0-1 range
+                                if noise_pct <= ACCEPTABLE_NOISE_PCT:
+                                    noise_factor = 1.0  # No penalty
+                                else:
+                                    # Linear penalty above threshold
+                                    excess_noise = (noise_pct - ACCEPTABLE_NOISE_PCT) / 100.0
+                                    noise_factor = max(0, 1.0 - excess_noise * 2.0)  # Harsh penalty for excess noise
+                                
+                                # --- FINAL MULTIPLICATIVE SCORE ---
+                                score = base_lisi_score * cluster_factor * noise_factor
                             
                             # Store trial result
                             trial_result = {
@@ -963,12 +980,18 @@ class GPUHDBSCANClusterer:
                             }
                             all_trial_results.append(trial_result)
                             
-                            # Print in table format
+                            # Print in table format with detailed breakdown
                             test_num = len(all_trial_results)
                             norm_str = "T" if normalize_per_slide else "F"
                             status = "✅" if score > 0 else "❌"
                             error_msg = ""  # No error for successful tests
-                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.1f} {status:<10} {error_msg:<20}")
+                            
+                            # Add debug info about scoring factors (only show for successful tests)
+                            if score > 0 and n_clusters > 1:
+                                debug_info = f"L:{base_lisi_score:.1f}*C:{cluster_factor:.2f}*N:{noise_factor:.2f}"
+                                print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.3f} {status:<10} {debug_info:<20}")
+                            else:
+                                print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.1f} {status:<10} {error_msg:<20}")
                             
                         except Exception as e:
                             # Add failed result in table format
