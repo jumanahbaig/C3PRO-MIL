@@ -422,7 +422,8 @@ class GPUHDBSCANClusterer:
         Returns:
             Preprocessed feature array
         """
-        print("Preprocessing features...")
+        if not hasattr(self, '_silent_mode') or not self._silent_mode:
+            print("Preprocessing features...")
         
         # Extract feature columns (exclude metadata and non-numeric columns)
         metadata_cols = ['slide_name', 'original_index', 'file_path']
@@ -441,16 +442,19 @@ class GPUHDBSCANClusterer:
         if not numeric_cols:
             raise ValueError("No numeric feature columns found!")
         
-        print(f"Using {len(numeric_cols)}/{len(features_df.columns)} feature columns")
+        if not hasattr(self, '_silent_mode') or not self._silent_mode:
+            print(f"Using {len(numeric_cols)}/{len(features_df.columns)} feature columns")
         
         # Apply per-slide normalization if requested
         if normalize_per_slide:
-            print("Applying per-slide normalization...")
+            if not hasattr(self, '_silent_mode') or not self._silent_mode:
+                print("Applying per-slide normalization...")
             features = self._normalize_features_per_slide(features_df, numeric_cols)
         else:
             features = features_df[numeric_cols].values
         
-        print(f"Feature matrix: {features.shape}")
+        if not hasattr(self, '_silent_mode') or not self._silent_mode:
+            print(f"Feature matrix: {features.shape}")
         
         # Add progress indicators for each preprocessing step
         preprocessing_steps = []
@@ -491,7 +495,8 @@ class GPUHDBSCANClusterer:
                     )
                     features_reduced = umap_reducer.fit_transform(self.cudf.DataFrame(features_scaled)).values
                     self.umap_reducer = umap_reducer
-                    print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
+                    if not hasattr(self, '_silent_mode') or not self._silent_mode:
+                        print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
                     pbar.update(1)
                 else:
                     features_reduced = features_scaled
@@ -521,7 +526,8 @@ class GPUHDBSCANClusterer:
                     verbose=False
                 )
                 features_reduced = self.umap_reducer.fit_transform(features_scaled)
-                print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
+                if not hasattr(self, '_silent_mode') or not self._silent_mode:
+                    print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
                 pbar.update(1)
             else:
                 features_reduced = features_scaled
@@ -531,7 +537,8 @@ class GPUHDBSCANClusterer:
         self.features_scaled = features_scaled
         self.features_reduced = features_reduced
         
-        print(f"Preprocessed features: {features_reduced.shape}")
+        if not hasattr(self, '_silent_mode') or not self._silent_mode:
+            print(f"Preprocessed features: {features_reduced.shape}")
         return features_reduced
     
     def _normalize_features_per_slide(self, features_df: pd.DataFrame, numeric_cols: List[str]) -> np.ndarray:
@@ -604,13 +611,14 @@ class GPUHDBSCANClusterer:
         total_clusters = len(slide_distribution)
         mono_pct = 100 * mono_slide_clusters / total_clusters if total_clusters > 0 else 0
         
-        # Simple slide mixing assessment
-        if mono_pct > 80:
-            print(f"Slide mixing: POOR ({mono_pct:.0f}% mono-slide clusters)")
-        elif mono_pct > 50:
-            print(f"Slide mixing: MODERATE ({mono_pct:.0f}% mono-slide clusters)")
-        else:
-            print(f"Slide mixing: GOOD ({mono_pct:.0f}% mono-slide clusters)")
+        # Simple slide mixing assessment (only print if not silent)
+        if not silent:
+            if mono_pct > 80:
+                print(f"Slide mixing: POOR ({mono_pct:.0f}% mono-slide clusters)")
+            elif mono_pct > 50:
+                print(f"Slide mixing: MODERATE ({mono_pct:.0f}% mono-slide clusters)")
+            else:
+                print(f"Slide mixing: GOOD ({mono_pct:.0f}% mono-slide clusters)")
         
         # Calculate LISI but don't print the verbose analysis
         lisi_scores = self._calculate_lisi_scores(slide_distribution, features_df)
@@ -810,6 +818,10 @@ class GPUHDBSCANClusterer:
         print("Strategy: Memory-efficient UMAP (Calculate → Test → Unload)")
         print("Objective: LISI score + cluster quality")
         
+        # Suppress verbose logging during optimization
+        original_log_level = logging.getLogger().level
+        logging.getLogger().setLevel(logging.WARNING)  # Only show warnings/errors
+        
         # Memory-efficient approach: Calculate one UMAP embedding at a time
         umap_component_options = [0, 32, 50, 128]
         normalize_options = [True, False]
@@ -846,8 +858,10 @@ class GPUHDBSCANClusterer:
                 temp_clusterer = GPUHDBSCANClusterer(
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
-                    random_state=self.random_state
+                    random_state=self.random_state,
+                    progress_tracker=None  # Disable progress tracking for silent mode
                 )
+                temp_clusterer._silent_mode = True  # Enable silent mode
                 
                 try:
                     features_processed = temp_clusterer.preprocess_features(
@@ -879,19 +893,20 @@ class GPUHDBSCANClusterer:
                 for min_cluster_size in [200, 500, 1000]:
                     for min_samples in [15, 25, 50]:
                         try:
-                            # Create HDBSCAN clusterer
+                            # Create HDBSCAN clusterer (silent mode)
                             hdbscan_clusterer = GPUHDBSCANClusterer(
                                 min_cluster_size=min_cluster_size,
                                 min_samples=min_samples,
                                 metric='euclidean',
                                 gpu_mode=self.gpu_mode,
                                 memory_limit_gb=self.memory_limit_gb,
-                                random_state=self.random_state
+                                random_state=self.random_state,
+                                progress_tracker=None  # Disable progress tracking
                             )
                             
-                            # Run clustering
-                            labels = hdbscan_clusterer.fit_predict(features_processed)
-                            analysis_results = hdbscan_clusterer.analyze_clusters(features_df)
+                            # Run clustering (silent mode)
+                            labels = hdbscan_clusterer.fit_predict(features_processed, silent=True)
+                            analysis_results = hdbscan_clusterer.analyze_clusters(features_df, silent=True)
                             
                             # Extract metrics
                             n_clusters = analysis_results['n_clusters']
@@ -1012,6 +1027,9 @@ class GPUHDBSCANClusterer:
         print(f"   • Best params: UMAP={best_result['umap_components']}, Normalize={'T' if best_result['normalize_per_slide'] else 'F'}, Size={best_result['min_cluster_size']}, Samples={best_result['min_samples']}")
         print(f"   • Results: LISI={best_result['mean_lisi']:.2f}, Clusters={best_result['n_clusters']}, Noise={best_result['noise_pct']:.1f}%")
         print("="*80)
+        
+        # Restore original logging level
+        logging.getLogger().setLevel(original_log_level)
         
         return {
             'method': 'optuna_memory_efficient',
@@ -1723,7 +1741,7 @@ class GPUHDBSCANClusterer:
         print(f"Quality report: {report_path}")
         print(f"Summary: {output_dir / 'quality_summary.json'}")
     
-    def fit_predict(self, features: np.ndarray) -> np.ndarray:
+    def fit_predict(self, features: np.ndarray, silent: bool = False) -> np.ndarray:
         """
         Perform HDBSCAN clustering on preprocessed features.
         
@@ -1733,22 +1751,27 @@ class GPUHDBSCANClusterer:
         Returns:
             Cluster labels (-1 for noise)
         """
-        print("\nStarting HDBSCAN clustering...")
-        print(f"Backend: {self.backend.upper()}")
-        print(f"Data: {features.shape[0]:,} cells × {features.shape[1]} features")
-        print(f"Parameters: min_cluster_size={self.min_cluster_size}, min_samples={self.min_samples}")
+        if not silent:
+            print("\nStarting HDBSCAN clustering...")
+            print(f"Backend: {self.backend.upper()}")
+            print(f"Data: {features.shape[0]:,} cells × {features.shape[1]} features")
+            print(f"Parameters: min_cluster_size={self.min_cluster_size}, min_samples={self.min_samples}")
         
         start_time = time.time()
         
-        # Show clustering progress with spinner
-        with tqdm(total=1, desc="HDBSCAN Clustering", bar_format='{desc}: {elapsed} elapsed') as pbar:
+        # Show clustering progress with spinner (only if not silent)
+        progress_desc = "HDBSCAN Clustering" if not silent else None
+        disable_progress = silent
+        
+        with tqdm(total=1, desc=progress_desc, bar_format='{desc}: {elapsed} elapsed', disable=disable_progress) as pbar:
             try:
                 if self.gpu_mode:
-                    pbar.set_description("GPU HDBSCAN Clustering")
+                    if not silent:
+                        pbar.set_description("GPU HDBSCAN Clustering")
                     
                     # Create GPU clusterer - cuML only supports 'euclidean' and 'l2'
                     gpu_metric = 'euclidean' if self.metric in ['euclidean', 'cosine'] else self.metric
-                    if self.metric == 'cosine':
+                    if self.metric == 'cosine' and not silent:
                         print("GPU cosine simulation: L2 normalized features + euclidean distance")
                     
                     self.clusterer = self.HDBSCAN(
@@ -1825,7 +1848,7 @@ class GPUHDBSCANClusterer:
         
         return self.labels_
     
-    def analyze_clusters(self, features_df: pd.DataFrame) -> Dict[str, Any]:
+    def analyze_clusters(self, features_df: pd.DataFrame, silent: bool = False) -> Dict[str, Any]:
         """
         Perform comprehensive cluster analysis.
         
@@ -1835,7 +1858,8 @@ class GPUHDBSCANClusterer:
         Returns:
             Dictionary with analysis results
         """
-        logger.info("📊 Analyzing clusters...")
+        if not silent:
+            logger.info("📊 Analyzing clusters...")
         
         if self.labels_ is None:
             raise ValueError("Must run clustering first")
@@ -1918,7 +1942,8 @@ class GPUHDBSCANClusterer:
             }
         }
         
-        logger.info(f"📈 Analysis complete: {n_clusters} clusters, {n_noise} noise points")
+        if not silent:
+            logger.info(f"📈 Analysis complete: {n_clusters} clusters, {n_noise} noise points")
         return analysis_results
     
     def generate_visualizations(self, 
