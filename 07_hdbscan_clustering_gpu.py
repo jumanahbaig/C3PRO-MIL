@@ -882,20 +882,18 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  Optuna not available. Install with: pip install optuna")
             return self.optimize_for_lisi(features_df)
         
-        print("\n🎯 OPTUNA PARAMETER OPTIMIZATION")
-        print("=" * 60)
-        print(f"🔄 Trials: {n_trials}")
-        print(f"⏱️  Timeout: {timeout_minutes} minutes")
-        print("🎯 Objectives: Maximize LISI + reasonable clusters + low noise")
-        print("=" * 60)
+        print("\nOptuna Parameter Optimization")
+        print("=" * 40)
+        print(f"Trials: {n_trials}, Timeout: {timeout_minutes}min")
+        print("Objectives: LISI score + cluster quality")
         
         def objective(trial):
             try:
                 # Optimized parameter ranges based on experience
                 min_cluster_size = trial.suggest_int('min_cluster_size', 100, 1000, step=50)
                 min_samples = trial.suggest_int('min_samples', 10, 100, step=5)
-                pca_components = trial.suggest_int('pca_components', 20, 80, step=10)
-                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 0.3, step=0.05)
+                pca_components = trial.suggest_int('pca_components', 0, 1536, step=256)
+                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 1.0, step=0.1)
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
                 
                 # Create temporary clusterer
@@ -939,8 +937,7 @@ class GPUHDBSCANClusterer:
                 score = lisi_component + cluster_component - noise_penalty
                 
                 # Log trial results
-                logger.info(f"Trial {trial.number}: LISI={mean_lisi:.2f}, Clusters={n_clusters}, "
-                          f"Noise={noise_pct:.1f}%, Score={score:.2f}")
+                print(f"Trial {trial.number+1:2d}: LISI={mean_lisi:.2f} Clusters={n_clusters:2d} Noise={noise_pct:4.1f}% Score={score:.1f}")
                 
                 return score
                 
@@ -967,14 +964,11 @@ class GPUHDBSCANClusterer:
             best_params = study.best_params
             best_score = study.best_value
             
-            print("\n🏆 OPTUNA OPTIMIZATION RESULTS:")
-            print("=" * 60)
-            print(f"🌟 Best Score: {best_score:.2f}")
-            print(f"🎯 Best Parameters:")
+            print(f"\nOptuna Results (Best Score: {best_score:.2f})")
+            print("=" * 40)
             for param, value in best_params.items():
-                print(f"   • {param}: {value}")
-            print(f"📊 Completed Trials: {len(study.trials)}")
-            print("=" * 60)
+                print(f"{param}: {value}")
+            print(f"Completed: {len(study.trials)} trials")
             
             return {
                 'method': 'optuna',
@@ -1010,8 +1004,8 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  No clustering results available for stability analysis")
             return {}
         
-        print(f"\n🔍 CLUSTER STABILITY ANALYSIS ({n_bootstraps} bootstrap samples)")
-        print("=" * 50)
+        print(f"\nCluster Stability Analysis ({n_bootstraps} bootstrap samples)")
+        print("=" * 40)
         
         from sklearn.metrics import adjusted_rand_score
         
@@ -1064,7 +1058,7 @@ class GPUHDBSCANClusterer:
                 ari_score = adjusted_rand_score(aligned_ref, bootstrap_labels)
                 stability_scores.append(ari_score)
                 
-                print(f"   Bootstrap {i+1}/{n_bootstraps}: ARI = {ari_score:.3f}")
+                print(f"Bootstrap {i+1}/{n_bootstraps}: ARI = {ari_score:.3f}")
                 
             except Exception as e:
                 logger.warning(f"Bootstrap {i+1} failed: {e}")
@@ -1077,17 +1071,16 @@ class GPUHDBSCANClusterer:
         mean_stability = np.mean(stability_scores)
         std_stability = np.std(stability_scores)
         
-        print(f"\n📊 Stability Results:")
-        print(f"   Mean ARI: {mean_stability:.3f} ± {std_stability:.3f}")
+        print(f"\nStability: Mean ARI = {mean_stability:.3f} ± {std_stability:.3f}")
         
         if mean_stability > 0.8:
-            print("✅ EXCELLENT stability")
+            print("Assessment: EXCELLENT")
         elif mean_stability > 0.6:
-            print("✅ GOOD stability") 
+            print("Assessment: GOOD") 
         elif mean_stability > 0.4:
-            print("⚠️  MODERATE stability")
+            print("Assessment: MODERATE")
         else:
-            print("❌ POOR stability - consider parameter adjustment")
+            print("Assessment: POOR - consider parameter adjustment")
         
         return {
             'mean_stability': mean_stability,
@@ -1119,8 +1112,8 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  Clustering results required for outlier detection")
             return None
         
-        print("\n🔍 INTRA-CLUSTER OUTLIER DETECTION")
-        print("=" * 40)
+        print("\nIntra-Cluster Outlier Detection")
+        print("=" * 35)
         
         from sklearn.ensemble import IsolationForest
         
@@ -1179,14 +1172,14 @@ class GPUHDBSCANClusterer:
         n_outliers = np.sum(outlier_labels == -1)
         outlier_pct = 100 * n_outliers / len(features_df)
         
-        print(f"🎯 Detected {n_outliers} outliers ({outlier_pct:.1f}%)")
+        print(f"Detected {n_outliers} outliers ({outlier_pct:.1f}%)")
         
         if outlier_pct > 20:
-            print("⚠️  High outlier rate - consider reviewing parameters")
+            print("Assessment: High outlier rate")
         elif outlier_pct < 5:
-            print("✅ Low outlier rate - clusters are well-defined")
+            print("Assessment: Low outlier rate - well-defined clusters")
         else:
-            print("✅ Moderate outlier rate - reasonable cluster quality")
+            print("Assessment: Moderate outlier rate")
         
         return results_df
     
@@ -1223,9 +1216,9 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  No clustering results available for spatial analysis")
             return {}
         
-        print(f"\n🗺️  SPATIAL COHERENCE ANALYSIS")
-        print(f"📍 Using coordinates: {x_col}, {y_col}")
-        print("=" * 40)
+        print(f"\nSpatial Coherence Analysis")
+        print(f"Using coordinates: {x_col}, {y_col}")
+        print("=" * 35)
         
         from scipy.spatial import ConvexHull
         from scipy.spatial.distance import pdist
@@ -1293,22 +1286,21 @@ class GPUHDBSCANClusterer:
         mean_compactness = np.mean(compactness_scores)
         std_compactness = np.std(compactness_scores)
         
-        print(f"📊 Spatial Coherence Results:")
-        print(f"   Analyzed clusters: {len(spatial_metrics)}/{len(valid_clusters)}")
-        print(f"   Mean compactness: {mean_compactness:.3f} ± {std_compactness:.3f}")
+        print(f"Analyzed clusters: {len(spatial_metrics)}/{len(valid_clusters)}")
+        print(f"Mean compactness: {mean_compactness:.3f} ± {std_compactness:.3f}")
         
         if mean_compactness < 0.3:
             interpretation = "excellent"
-            print("✅ EXCELLENT spatial coherence (very compact clusters)")
+            print("Assessment: EXCELLENT - very compact clusters")
         elif mean_compactness < 0.6:
             interpretation = "good"
-            print("✅ GOOD spatial coherence (reasonably compact)")
+            print("Assessment: GOOD - reasonably compact")
         elif mean_compactness < 0.8:
             interpretation = "moderate"
-            print("⚠️  MODERATE spatial coherence (somewhat scattered)")
+            print("Assessment: MODERATE - somewhat scattered")
         else:
             interpretation = "poor"
-            print("❌ POOR spatial coherence (highly scattered clusters)")
+            print("Assessment: POOR - highly scattered clusters")
         
         return {
             'cluster_metrics': spatial_metrics,
@@ -1340,8 +1332,8 @@ class GPUHDBSCANClusterer:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         
-        print("\n📋 GENERATING QUALITY REPORT")
-        print("=" * 40)
+        print("\nGenerating Quality Report")
+        print("=" * 30)
         
         # Extract key metrics
         n_clusters = analysis_results['n_clusters']
@@ -1685,8 +1677,8 @@ class GPUHDBSCANClusterer:
         with open(output_dir / 'quality_summary.json', 'w') as f:
             json.dump(summary_data, f, indent=2, default=str)
         
-        print(f"📋 Quality report generated: {report_path}")
-        print(f"📄 Summary saved: {output_dir / 'quality_summary.json'}")
+        print(f"Quality report: {report_path}")
+        print(f"Summary: {output_dir / 'quality_summary.json'}")
     
     def fit_predict(self, features: np.ndarray) -> np.ndarray:
         """
@@ -1698,20 +1690,18 @@ class GPUHDBSCANClusterer:
         Returns:
             Cluster labels (-1 for noise)
         """
-        print("🔄 Starting HDBSCAN clustering...")
-        
-        # Create indeterminate progress bar for clustering
-        print(f"🚀 Backend: {self.backend.upper()}")
-        print(f"📊 Data: {features.shape[0]:,} cells × {features.shape[1]} features")
-        print(f"⚙️  Parameters: min_cluster_size={self.min_cluster_size}, min_samples={self.min_samples}")
+        print("\nStarting HDBSCAN clustering...")
+        print(f"Backend: {self.backend.upper()}")
+        print(f"Data: {features.shape[0]:,} cells × {features.shape[1]} features")
+        print(f"Parameters: min_cluster_size={self.min_cluster_size}, min_samples={self.min_samples}")
         
         start_time = time.time()
         
         # Show clustering progress with spinner
-        with tqdm(total=1, desc="🔄 HDBSCAN Clustering", bar_format='{desc}: {elapsed} elapsed') as pbar:
+        with tqdm(total=1, desc="HDBSCAN Clustering", bar_format='{desc}: {elapsed} elapsed') as pbar:
             try:
                 if self.gpu_mode:
-                    pbar.set_description("🚀 GPU HDBSCAN Clustering")
+                    pbar.set_description("GPU HDBSCAN Clustering")
                     
                     # Create GPU clusterer
                     self.clusterer = self.HDBSCAN(
@@ -1739,7 +1729,7 @@ class GPUHDBSCANClusterer:
                         self.probabilities_ = self.probabilities_.values
                         
                 else:
-                    pbar.set_description("🖥️  CPU HDBSCAN Clustering")
+                    pbar.set_description("CPU HDBSCAN Clustering")
                     
                     # Create CPU clusterer
                     self.clusterer = self.HDBSCAN(
@@ -1778,9 +1768,8 @@ class GPUHDBSCANClusterer:
         n_clusters = len(unique_labels) - (1 if -1 in unique_labels else 0)
         n_noise = np.sum(self.labels_ == -1)
         
-        logger.info(f"✅ Clustering completed in {clustering_time:.2f} seconds")
-        logger.info(f"📊 Found {n_clusters} clusters")
-        logger.info(f"🔇 Noise points: {n_noise} ({100*n_noise/len(self.labels_):.1f}%)")
+        print(f"Clustering completed in {clustering_time:.2f} seconds")
+        print(f"Found {n_clusters} clusters, {n_noise} noise points ({100*n_noise/len(self.labels_):.1f}%)")
         
         if n_clusters == 0:
             logger.warning("⚠️  No clusters found! Consider reducing min_cluster_size or min_samples")
@@ -2949,14 +2938,12 @@ Examples:
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
     
-    # Test mode warning and adjustments
+            # Test mode warning and adjustments
     if args.test_mode:
-        print("🧪" + "="*60)
-        print("🧪 TEST MODE ENABLED")
-        print("🧪" + "="*60)
-        print(f"🧪 Processing only {args.max_test_files} files for quick validation")
-        print(f"🧪 Results will be saved with '_test' suffix")
-        print("🧪" + "="*60)
+        print("TEST MODE ENABLED")
+        print("="*40)
+        print(f"Processing only {args.max_test_files} files for validation")
+        print(f"Results saved with '_test' suffix")
         
         # Adjust output directory for test mode
         if not args.output_dir.endswith('_test'):
@@ -3012,7 +2999,7 @@ Examples:
         optimization_results = None
         
         if args.optimize_optuna:
-            print("\n🎯 OPTUNA OPTIMIZATION MODE")
+            print("\nOptuna Optimization Mode")
             optimization_results = clusterer.optimize_with_optuna(
                 features_df,
                 n_trials=args.optuna_trials,
@@ -3020,7 +3007,7 @@ Examples:
             )
             
             if optimization_results['best_params']:
-                print("\n🎯 Applying Optuna-optimized parameters...")
+                print("\nApplying optimized parameters...")
                 # Update clusterer with best parameters
                 clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
                 clusterer.min_samples = optimization_results['best_params']['min_samples']
@@ -3030,14 +3017,14 @@ Examples:
                 args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
                 
         elif args.optimize_lisi:
-            print("\n🎯 LISI OPTIMIZATION MODE")
+            print("\nLISI Optimization Mode")
             optimization_results = clusterer.optimize_for_lisi(
                 features_df, 
                 target_lisi=args.target_lisi
             )
             
             if optimization_results['best_params']:
-                print("\n🎯 Applying LISI-optimized parameters...")
+                print("\nApplying LISI-optimized parameters...")
                 # Update clusterer with best parameters
                 clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
                 clusterer.min_samples = optimization_results['best_params']['min_samples']
@@ -3071,18 +3058,15 @@ Examples:
         outlier_results = None
         
         if args.stability_analysis:
-            print("\n🔍 PERFORMING STABILITY ANALYSIS")
             stability_results = clusterer.analyze_cluster_stability(
                 features_df, 
                 n_bootstraps=args.stability_bootstraps
             )
         
         if args.spatial_analysis:
-            print("\n🗺️  PERFORMING SPATIAL COHERENCE ANALYSIS")
             spatial_results = clusterer.analyze_spatial_coherence(features_df)
         
         if args.outlier_detection:
-            print("\n🎯 PERFORMING OUTLIER DETECTION")
             outlier_results = clusterer.detect_cluster_outliers(
                 features_df,
                 contamination=args.outlier_contamination
@@ -3105,7 +3089,6 @@ Examples:
         
         # Step 7: Generate quality report (if requested)
         if args.generate_quality_report:
-            print("\n📋 GENERATING QUALITY REPORT")
             clusterer.generate_quality_report(
                 features_df=features_df,
                 analysis_results=analysis_results,
@@ -3118,30 +3101,28 @@ Examples:
         # Final summary with progress tracker
         progress.finish_pipeline()
         
-        print(f"📊 Final Results:")
-        print(f"   🔢 Clusters found: {analysis_results['n_clusters']}")
-        print(f"   🔇 Noise percentage: {analysis_results['noise_percentage']:.1f}%")
-        print(f"   🖥️  Backend used: {clusterer.backend.upper()}")
-        print(f"   📁 Results saved to: {args.output_dir}")
+        print(f"\nFinal Results:")
+        print(f"Clusters: {analysis_results['n_clusters']}")
+        print(f"Noise: {analysis_results['noise_percentage']:.1f}%")
+        print(f"Backend: {clusterer.backend.upper()}")
+        print(f"Results: {args.output_dir}")
         
         # Advanced analysis summary
         if stability_results:
-            print(f"   🔍 Stability (ARI): {stability_results['mean_stability']:.3f} ({stability_results['interpretation']})")
+            print(f"Stability (ARI): {stability_results['mean_stability']:.3f} ({stability_results['interpretation']})")
         if spatial_results:
-            print(f"   🗺️  Spatial coherence: {spatial_results['interpretation']} (compactness: {spatial_results['mean_compactness']:.3f})")
+            print(f"Spatial: {spatial_results['interpretation']} (compactness: {spatial_results['mean_compactness']:.3f})")
         if outlier_results is not None:
             n_outliers = outlier_results['is_outlier'].sum()
-            print(f"   🎯 Outliers detected: {n_outliers} ({100*n_outliers/len(outlier_results):.1f}%)")
+            print(f"Outliers: {n_outliers} ({100*n_outliers/len(outlier_results):.1f}%)")
         if args.generate_quality_report:
-            print(f"   📋 Quality report: {args.output_dir}/quality_report.html")
+            print(f"Quality report: {args.output_dir}/quality_report.html")
         
         if args.test_mode:
-            print("\n🧪" + "="*60)
-            print("🧪 TEST MODE COMPLETED SUCCESSFULLY!")
-            print("🧪" + "="*60)
-            print(f"🧪 Tested on {len(slide_names)} slides with {len(features_df)} cells")
-            print(f"🧪 If results look good, run without --test-mode for full dataset")
-            print("🧪" + "="*60)
+            print("\nTEST MODE COMPLETED")
+            print("="*30)
+            print(f"Tested: {len(slide_names)} slides, {len(features_df)} cells")
+            print("Next: run without --test-mode for full dataset")
         
         if analysis_results['n_clusters'] == 0:
             logger.warning("⚠️  No clusters found! Consider:")
