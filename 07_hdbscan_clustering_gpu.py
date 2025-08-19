@@ -437,7 +437,8 @@ class GPUHDBSCANClusterer:
                     pd.to_numeric(features_df[col].iloc[:100], errors='raise')
                     numeric_cols.append(col)
                 except (ValueError, TypeError):
-                    print(f"Skipping non-numeric column: {col}")
+                    if not hasattr(self, '_silent_mode') or not self._silent_mode:
+                        print(f"Skipping non-numeric column: {col}")
         
         if not numeric_cols:
             raise ValueError("No numeric feature columns found!")
@@ -463,11 +464,15 @@ class GPUHDBSCANClusterer:
         if umap_components and umap_components < features.shape[1]:
             preprocessing_steps.append("UMAP Reduction")
         
-        pbar = self.progress_tracker.create_progress_bar(
-            len(preprocessing_steps), 
-            "Preprocessing steps", 
-            "steps"
-        )
+        # Only show progress if not in silent mode
+        if hasattr(self, '_silent_mode') and self._silent_mode:
+            pbar = None
+        else:
+            pbar = self.progress_tracker.create_progress_bar(
+                len(preprocessing_steps), 
+                "Preprocessing steps", 
+                "steps"
+            ) if self.progress_tracker else None
         
         # Handle GPU preprocessing
         if self.gpu_mode:
@@ -476,16 +481,19 @@ class GPUHDBSCANClusterer:
                 features_gpu = self.cudf.DataFrame(features)
                 
                 if scale_features:
-                    pbar.set_description("GPU Feature Scaling")
+                    if pbar:
+                        pbar.set_description("GPU Feature Scaling")
                     scaler = self.GPUScaler()
                     features_scaled = scaler.fit_transform(features_gpu).values
                     self.scaler = scaler
-                    pbar.update(1)
+                    if pbar:
+                        pbar.update(1)
                 else:
                     features_scaled = features
                 
                 if umap_components and umap_components < features.shape[1]:
-                    pbar.set_description(f"GPU UMAP to {umap_components} components")
+                    if pbar:
+                        pbar.set_description(f"GPU UMAP to {umap_components} components")
                     umap_reducer = self.GPUUMAP(
                         n_components=umap_components, 
                         n_neighbors=umap_n_neighbors,
@@ -497,7 +505,8 @@ class GPUHDBSCANClusterer:
                     self.umap_reducer = umap_reducer
                     if not hasattr(self, '_silent_mode') or not self._silent_mode:
                         print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
-                    pbar.update(1)
+                    if pbar:
+                        pbar.update(1)
                 else:
                     features_reduced = features_scaled
                 
@@ -509,14 +518,17 @@ class GPUHDBSCANClusterer:
         else:
             # CPU preprocessing
             if scale_features:
-                pbar.set_description("CPU Feature Scaling")
+                if pbar:
+                    pbar.set_description("CPU Feature Scaling")
                 features_scaled = self.scaler.fit_transform(features)
-                pbar.update(1)
+                if pbar:
+                    pbar.update(1)
             else:
                 features_scaled = features
             
             if umap_components and umap_components < features.shape[1]:
-                pbar.set_description(f"CPU UMAP to {umap_components} components")
+                if pbar:
+                    pbar.set_description(f"CPU UMAP to {umap_components} components")
                 self.umap_reducer = umap.UMAP(
                     n_components=umap_components,
                     n_neighbors=umap_n_neighbors,
@@ -528,11 +540,13 @@ class GPUHDBSCANClusterer:
                 features_reduced = self.umap_reducer.fit_transform(features_scaled)
                 if not hasattr(self, '_silent_mode') or not self._silent_mode:
                     print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
-                pbar.update(1)
+                if pbar:
+                    pbar.update(1)
             else:
                 features_reduced = features_scaled
         
-        pbar.close()
+        if pbar:
+            pbar.close()
         
         self.features_scaled = features_scaled
         self.features_reduced = features_reduced
@@ -558,14 +572,19 @@ class GPUHDBSCANClusterer:
         normalized_chunks = []
         slide_groups = features_df.groupby('slide_name')
         
-        pbar = self.progress_tracker.create_progress_bar(
-            len(slide_groups), 
-            "Normalizing slides", 
-            "slides"
-        )
+        # Only show progress if not in silent mode
+        if hasattr(self, '_silent_mode') and self._silent_mode:
+            pbar = None
+        else:
+            pbar = self.progress_tracker.create_progress_bar(
+                len(slide_groups), 
+                "Normalizing slides", 
+                "slides"
+            ) if self.progress_tracker else None
         
         for slide_name, slide_data in slide_groups:
-            pbar.set_description(f"Normalizing {slide_name}")
+            if pbar:
+                pbar.set_description(f"Normalizing {slide_name}")
             
             # Extract features for this slide
             slide_features = slide_data[numeric_cols].values
@@ -575,14 +594,17 @@ class GPUHDBSCANClusterer:
             slide_features_norm = scaler.fit_transform(slide_features)
             
             normalized_chunks.append(slide_features_norm)
-            pbar.update(1)
+            if pbar:
+                pbar.update(1)
         
-        pbar.close()
+        if pbar:
+            pbar.close()
         
         # Combine all normalized slides
         features_normalized = np.vstack(normalized_chunks)
         
-        print(f"Per-slide normalization: {len(slide_groups)} slides processed")
+        if not hasattr(self, '_silent_mode') or not self._silent_mode:
+            print(f"Per-slide normalization: {len(slide_groups)} slides processed")
         
         return features_normalized
     
@@ -1840,10 +1862,11 @@ class GPUHDBSCANClusterer:
         n_clusters = len(unique_labels) - (1 if -1 in unique_labels else 0)
         n_noise = np.sum(self.labels_ == -1)
         
-        print(f"Clustering completed in {clustering_time:.2f} seconds")
-        print(f"Found {n_clusters} clusters, {n_noise} noise points ({100*n_noise/len(self.labels_):.1f}%)")
+        if not silent:
+            print(f"Clustering completed in {clustering_time:.2f} seconds")
+            print(f"Found {n_clusters} clusters, {n_noise} noise points ({100*n_noise/len(self.labels_):.1f}%)")
         
-        if n_clusters == 0:
+        if n_clusters == 0 and not silent:
             logger.warning("⚠️  No clusters found! Consider reducing min_cluster_size or min_samples")
         
         return self.labels_
