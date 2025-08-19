@@ -475,7 +475,87 @@ python convert_npz_to_float32.py --input file.npz --output file_compressed.npz
 - Feature extraction completed
 - For large datasets: Multi-GPU instance recommended
 
-#### 4c. Cherry-Picked Slides Analysis
+#### 4c. Advanced HDBSCAN Clustering (NEW! 🧬)
+
+**🔬 Research-Grade HDBSCAN with Advanced Optimization**
+
+Enhanced HDBSCAN implementation with GPU acceleration, parameter optimization, and comprehensive quality analysis:
+
+##### Basic Usage
+```bash
+python 07_hdbscan_clustering_gpu.py \
+    --input ./output/features/ \
+    --output-dir ./hdbscan_results
+```
+
+##### Advanced Optimization (RECOMMENDED)
+```bash
+# Optuna multi-objective optimization
+python 07_hdbscan_clustering_gpu.py \
+    --input ./output/features/ \
+    --optimize-optuna \
+    --optuna-trials 20 \
+    --generate-quality-report
+```
+
+##### Comprehensive Analysis Suite
+```bash
+# All advanced features enabled
+python 07_hdbscan_clustering_gpu.py \
+    --input ./output/features/ \
+    --optimize-optuna \
+    --stability-analysis \
+    --outlier-detection \
+    --spatial-analysis \
+    --generate-quality-report
+```
+
+**🔧 Key Features:**
+- **Optuna Optimization**: Multi-objective parameter optimization (LISI + cluster quality)
+- **Stability Analysis**: Bootstrap-based clustering reproducibility assessment
+- **Outlier Detection**: Intra-cluster outlier identification with Isolation Forest
+- **Spatial Coherence**: Spatial compactness analysis (when coordinates available)
+- **Quality Report**: Interactive HTML report with actionable recommendations
+
+**📊 Parameters:**
+- `--min-cluster-size`: Minimum cluster size (default: 1000)
+- `--min-samples`: Minimum neighborhood density (default: 100)
+- `--pca-components`: PCA dimensions (default: 50, 0 to disable)
+- `--normalize-per-slide`: Per-slide normalization for batch effect correction
+- `--cpu-mode`: Force CPU mode (automatic GPU fallback available)
+
+**🎯 Output Structure:**
+```
+hdbscan_results/
+├── quality_report.html              # Interactive quality dashboard
+├── quality_summary.json             # Machine-readable analysis
+├── hdbscan_clustering_results.csv   # Complete results with outlier info
+├── cluster_summary.csv              # Cluster statistics
+├── analysis_results.json            # Advanced metrics
+└── visualizations/                  # PCA, t-SNE, heatmaps
+    ├── clusters_pca_interactive.html
+    ├── clusters_tsne_static.png
+    └── slide_cluster_heatmap.png
+```
+
+**⏱️ Expected Runtimes:**
+- Basic clustering: 10-30 minutes
+- With Optuna optimization: 30-60 minutes  
+- Comprehensive analysis: 60-90 minutes
+
+**📦 Dependencies:**
+```bash
+# Required
+pip install numpy pandas matplotlib seaborn plotly scikit-learn
+
+# Optional (for advanced features)
+pip install optuna scipy
+
+# GPU acceleration
+conda install -c rapidsai cuml cudf
+```
+
+#### 4d. Cherry-Picked Slides Analysis
 ```bash
 ./run_cherry_picked_clustering.sh
 # Or manually:

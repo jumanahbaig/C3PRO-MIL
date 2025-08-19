@@ -47,6 +47,22 @@ from tqdm import tqdm
 warnings.filterwarnings('ignore', category=FutureWarning)
 warnings.filterwarnings('ignore', category=UserWarning)
 
+# Optional dependencies for advanced features
+try:
+    import optuna
+    OPTUNA_AVAILABLE = True
+except ImportError:
+    OPTUNA_AVAILABLE = False
+    
+try:
+    from sklearn.ensemble import IsolationForest
+    from sklearn.metrics import adjusted_rand_score
+    from scipy.spatial import ConvexHull
+    from scipy.spatial.distance import pdist
+    SKLEARN_SCIPY_AVAILABLE = True
+except ImportError:
+    SKLEARN_SCIPY_AVAILABLE = False
+
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -852,6 +868,831 @@ class GPUHDBSCANClusterer:
             'best_results': best_results,
             'target_achieved': best_lisi >= target_lisi if best_params else False
         }
+    
+    def optimize_with_optuna(self, 
+                           features_df: pd.DataFrame, 
+                           n_trials: int = 20,
+                           timeout_minutes: int = 60) -> Dict[str, Any]:
+        """
+        Advanced parameter optimization using Optuna with multi-objective optimization.
+        
+        Args:
+            features_df: Original features DataFrame
+            n_trials: Number of optimization trials (default: 20 for speed)
+            timeout_minutes: Maximum optimization time
+            
+        Returns:
+            Dictionary with best parameters and optimization results
+        """
+        if not OPTUNA_AVAILABLE:
+            logger.warning("⚠️  Optuna not available. Install with: pip install optuna")
+            return self.optimize_for_lisi(features_df)
+        
+        print("\n🎯 OPTUNA PARAMETER OPTIMIZATION")
+        print("=" * 60)
+        print(f"🔄 Trials: {n_trials}")
+        print(f"⏱️  Timeout: {timeout_minutes} minutes")
+        print("🎯 Objectives: Maximize LISI + reasonable clusters + low noise")
+        print("=" * 60)
+        
+        def objective(trial):
+            try:
+                # Optimized parameter ranges based on experience
+                min_cluster_size = trial.suggest_int('min_cluster_size', 100, 1000, step=50)
+                min_samples = trial.suggest_int('min_samples', 10, 100, step=5)
+                pca_components = trial.suggest_int('pca_components', 20, 80, step=10)
+                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 0.3, step=0.05)
+                normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
+                
+                # Create temporary clusterer
+                temp_clusterer = GPUHDBSCANClusterer(
+                    min_cluster_size=min_cluster_size,
+                    min_samples=min_samples,
+                    cluster_selection_epsilon=cluster_selection_epsilon,
+                    gpu_mode=self.gpu_mode,
+                    memory_limit_gb=self.memory_limit_gb,
+                    random_state=self.random_state
+                )
+                
+                # Preprocess with trial parameters
+                features_processed = temp_clusterer.preprocess_features(
+                    features_df,
+                    pca_components=pca_components,
+                    normalize_per_slide=normalize_per_slide
+                )
+                
+                # Run clustering
+                labels = temp_clusterer.fit_predict(features_processed)
+                analysis_results = temp_clusterer.analyze_clusters(features_df)
+                
+                # Extract metrics
+                n_clusters = analysis_results['n_clusters']
+                noise_pct = analysis_results['noise_percentage']
+                
+                if n_clusters == 0:
+                    return -1000  # Heavy penalty for no clusters
+                
+                # Calculate LISI score
+                slide_distribution = analysis_results['slide_distribution']
+                lisi_scores = temp_clusterer._calculate_lisi_scores(slide_distribution, features_df)
+                mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 0
+                
+                # Multi-objective scoring (simplified composite score)
+                lisi_component = mean_lisi * 15  # Primary objective
+                cluster_component = min(n_clusters * 0.2, 10)  # Bonus for reasonable number
+                noise_penalty = max(0, (noise_pct - 25) * 0.3)  # Penalty for excess noise
+                
+                score = lisi_component + cluster_component - noise_penalty
+                
+                # Log trial results
+                logger.info(f"Trial {trial.number}: LISI={mean_lisi:.2f}, Clusters={n_clusters}, "
+                          f"Noise={noise_pct:.1f}%, Score={score:.2f}")
+                
+                return score
+                
+            except Exception as e:
+                logger.warning(f"Trial {trial.number} failed: {e}")
+                return -1000
+        
+        # Create and run study
+        try:
+            import optuna
+            study = optuna.create_study(
+                direction='maximize',
+                study_name='hdbscan_optimization',
+                storage=None  # In-memory
+            )
+            
+            study.optimize(
+                objective, 
+                n_trials=n_trials, 
+                timeout=timeout_minutes * 60,
+                show_progress_bar=True
+            )
+            
+            best_params = study.best_params
+            best_score = study.best_value
+            
+            print("\n🏆 OPTUNA OPTIMIZATION RESULTS:")
+            print("=" * 60)
+            print(f"🌟 Best Score: {best_score:.2f}")
+            print(f"🎯 Best Parameters:")
+            for param, value in best_params.items():
+                print(f"   • {param}: {value}")
+            print(f"📊 Completed Trials: {len(study.trials)}")
+            print("=" * 60)
+            
+            return {
+                'method': 'optuna',
+                'best_params': best_params,
+                'best_score': best_score,
+                'n_trials': len(study.trials),
+                'study': study
+            }
+            
+        except Exception as e:
+            logger.error(f"❌ Optuna optimization failed: {e}")
+            logger.info("🔄 Falling back to LISI optimization...")
+            return self.optimize_for_lisi(features_df)
+    
+    def analyze_cluster_stability(self, 
+                                features_df: pd.DataFrame, 
+                                n_bootstraps: int = 5) -> Dict[str, Any]:
+        """
+        Simplified cluster stability analysis using bootstrap sampling.
+        
+        Args:
+            features_df: Original features DataFrame
+            n_bootstraps: Number of bootstrap samples (reduced for speed)
+            
+        Returns:
+            Dictionary with stability metrics
+        """
+        if not SKLEARN_SCIPY_AVAILABLE:
+            logger.warning("⚠️  Scikit-learn/SciPy not available for stability analysis")
+            return {}
+        
+        if self.labels_ is None:
+            logger.warning("⚠️  No clustering results available for stability analysis")
+            return {}
+        
+        print(f"\n🔍 CLUSTER STABILITY ANALYSIS ({n_bootstraps} bootstrap samples)")
+        print("=" * 50)
+        
+        from sklearn.metrics import adjusted_rand_score
+        
+        stability_scores = []
+        reference_labels = self.labels_.copy()
+        
+        # Convert to CPU if needed
+        if hasattr(reference_labels, 'get'):
+            reference_labels = reference_labels.get()
+        elif hasattr(reference_labels, 'values'):
+            reference_labels = reference_labels.values
+        
+        original_params = {
+            'min_cluster_size': self.min_cluster_size,
+            'min_samples': self.min_samples,
+            'cluster_selection_epsilon': self.cluster_selection_epsilon
+        }
+        
+        for i in range(n_bootstraps):
+            try:
+                # Bootstrap sampling
+                n_samples = len(features_df)
+                bootstrap_idx = np.random.choice(n_samples, n_samples, replace=True)
+                bootstrap_features = features_df.iloc[bootstrap_idx]
+                
+                # Create temporary clusterer with same parameters
+                temp_clusterer = GPUHDBSCANClusterer(
+                    min_cluster_size=self.min_cluster_size,
+                    min_samples=self.min_samples,
+                    cluster_selection_epsilon=self.cluster_selection_epsilon,
+                    gpu_mode=self.gpu_mode,
+                    random_state=self.random_state + i  # Different seed
+                )
+                
+                # Preprocess and cluster bootstrap sample
+                features_processed = temp_clusterer.preprocess_features(
+                    bootstrap_features,
+                    pca_components=self.pca.n_components_ if hasattr(self.pca, 'n_components_') else 50
+                )
+                bootstrap_labels = temp_clusterer.fit_predict(features_processed)
+                
+                # Convert to CPU if needed
+                if hasattr(bootstrap_labels, 'get'):
+                    bootstrap_labels = bootstrap_labels.get()
+                elif hasattr(bootstrap_labels, 'values'):
+                    bootstrap_labels = bootstrap_labels.values
+                
+                # Calculate ARI with reference
+                aligned_ref = reference_labels[bootstrap_idx]
+                ari_score = adjusted_rand_score(aligned_ref, bootstrap_labels)
+                stability_scores.append(ari_score)
+                
+                print(f"   Bootstrap {i+1}/{n_bootstraps}: ARI = {ari_score:.3f}")
+                
+            except Exception as e:
+                logger.warning(f"Bootstrap {i+1} failed: {e}")
+                continue
+        
+        if not stability_scores:
+            logger.warning("❌ No successful bootstrap samples")
+            return {}
+        
+        mean_stability = np.mean(stability_scores)
+        std_stability = np.std(stability_scores)
+        
+        print(f"\n📊 Stability Results:")
+        print(f"   Mean ARI: {mean_stability:.3f} ± {std_stability:.3f}")
+        
+        if mean_stability > 0.8:
+            print("✅ EXCELLENT stability")
+        elif mean_stability > 0.6:
+            print("✅ GOOD stability") 
+        elif mean_stability > 0.4:
+            print("⚠️  MODERATE stability")
+        else:
+            print("❌ POOR stability - consider parameter adjustment")
+        
+        return {
+            'mean_stability': mean_stability,
+            'std_stability': std_stability,
+            'stability_scores': stability_scores,
+            'interpretation': 'excellent' if mean_stability > 0.8 else 
+                           'good' if mean_stability > 0.6 else
+                           'moderate' if mean_stability > 0.4 else 'poor'
+        }
+    
+    def detect_cluster_outliers(self, 
+                              features_df: pd.DataFrame, 
+                              contamination: float = 0.1) -> Optional[pd.DataFrame]:
+        """
+        Simplified outlier detection within clusters using Isolation Forest.
+        
+        Args:
+            features_df: Original features DataFrame
+            contamination: Expected proportion of outliers
+            
+        Returns:
+            DataFrame with outlier information or None if unavailable
+        """
+        if not SKLEARN_SCIPY_AVAILABLE:
+            logger.warning("⚠️  Scikit-learn not available for outlier detection")
+            return None
+        
+        if self.labels_ is None or self.features_reduced is None:
+            logger.warning("⚠️  Clustering results required for outlier detection")
+            return None
+        
+        print("\n🔍 INTRA-CLUSTER OUTLIER DETECTION")
+        print("=" * 40)
+        
+        from sklearn.ensemble import IsolationForest
+        
+        # Convert labels to CPU
+        labels_cpu = self.labels_
+        if hasattr(labels_cpu, 'get'):
+            labels_cpu = labels_cpu.get()
+        elif hasattr(labels_cpu, 'values'):
+            labels_cpu = labels_cpu.values
+        
+        # Convert features to CPU
+        features_cpu = self.features_reduced
+        if hasattr(features_cpu, 'get'):
+            features_cpu = features_cpu.get()
+        elif hasattr(features_cpu, 'values'):
+            features_cpu = features_cpu.values
+        
+        outlier_scores = np.zeros(len(features_df))
+        outlier_labels = np.zeros(len(features_df), dtype=int)
+        
+        unique_clusters = np.unique(labels_cpu)
+        valid_clusters = [c for c in unique_clusters if c != -1]
+        
+        for cluster_id in valid_clusters:
+            mask = labels_cpu == cluster_id
+            cluster_features = features_cpu[mask]
+            
+            if len(cluster_features) < 20:  # Skip small clusters
+                continue
+            
+            try:
+                # Isolation Forest per cluster
+                iso_forest = IsolationForest(
+                    contamination=contamination,
+                    random_state=self.random_state,
+                    n_jobs=1  # Conservative for stability
+                )
+                
+                cluster_outlier_preds = iso_forest.fit_predict(cluster_features)
+                cluster_outlier_scores = iso_forest.score_samples(cluster_features)
+                
+                # Store results
+                outlier_labels[mask] = cluster_outlier_preds
+                outlier_scores[mask] = cluster_outlier_scores
+                
+            except Exception as e:
+                logger.warning(f"Outlier detection failed for cluster {cluster_id}: {e}")
+                continue
+        
+        # Create results DataFrame
+        results_df = features_df.copy()
+        results_df['cluster'] = labels_cpu
+        results_df['outlier_score'] = outlier_scores
+        results_df['is_outlier'] = outlier_labels == -1
+        
+        n_outliers = np.sum(outlier_labels == -1)
+        outlier_pct = 100 * n_outliers / len(features_df)
+        
+        print(f"🎯 Detected {n_outliers} outliers ({outlier_pct:.1f}%)")
+        
+        if outlier_pct > 20:
+            print("⚠️  High outlier rate - consider reviewing parameters")
+        elif outlier_pct < 5:
+            print("✅ Low outlier rate - clusters are well-defined")
+        else:
+            print("✅ Moderate outlier rate - reasonable cluster quality")
+        
+        return results_df
+    
+    def analyze_spatial_coherence(self, features_df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Simplified spatial coherence analysis for clusters when coordinates available.
+        
+        Args:
+            features_df: Original features DataFrame with optional x_coord, y_coord columns
+            
+        Returns:
+            Dictionary with spatial coherence metrics or empty dict if unavailable
+        """
+        # Check for spatial coordinates
+        coord_cols = ['x_coord', 'y_coord', 'x', 'y', 'centroid_x', 'centroid_y']
+        x_col = y_col = None
+        
+        for col in coord_cols:
+            if col in features_df.columns:
+                if x_col is None and ('x' in col.lower() or 'centroid_x' in col.lower()):
+                    x_col = col
+                elif y_col is None and ('y' in col.lower() or 'centroid_y' in col.lower()):
+                    y_col = col
+        
+        if x_col is None or y_col is None:
+            logger.info("ℹ️  No spatial coordinates found (x_coord, y_coord) - skipping spatial analysis")
+            return {}
+        
+        if not SKLEARN_SCIPY_AVAILABLE:
+            logger.warning("⚠️  SciPy not available for spatial coherence analysis")
+            return {}
+        
+        if self.labels_ is None:
+            logger.warning("⚠️  No clustering results available for spatial analysis")
+            return {}
+        
+        print(f"\n🗺️  SPATIAL COHERENCE ANALYSIS")
+        print(f"📍 Using coordinates: {x_col}, {y_col}")
+        print("=" * 40)
+        
+        from scipy.spatial import ConvexHull
+        from scipy.spatial.distance import pdist
+        
+        # Convert labels to CPU
+        labels_cpu = self.labels_
+        if hasattr(labels_cpu, 'get'):
+            labels_cpu = labels_cpu.get()
+        elif hasattr(labels_cpu, 'values'):
+            labels_cpu = labels_cpu.values
+        
+        spatial_metrics = {}
+        compactness_scores = []
+        
+        unique_clusters = np.unique(labels_cpu)
+        valid_clusters = [c for c in unique_clusters if c != -1]
+        
+        for cluster_id in valid_clusters:
+            mask = labels_cpu == cluster_id
+            cluster_coords = features_df.loc[mask, [x_col, y_col]].values
+            
+            if len(cluster_coords) < 4:  # Need at least 4 points for ConvexHull
+                continue
+            
+            try:
+                # Remove duplicate coordinates
+                unique_coords = np.unique(cluster_coords, axis=0)
+                if len(unique_coords) < 3:
+                    continue
+                
+                # Calculate spatial metrics
+                hull = ConvexHull(unique_coords)
+                convex_area = hull.volume  # 2D area
+                
+                # Calculate bounding box area for comparison
+                x_range = np.max(unique_coords[:, 0]) - np.min(unique_coords[:, 0])
+                y_range = np.max(unique_coords[:, 1]) - np.min(unique_coords[:, 1])
+                bbox_area = x_range * y_range
+                
+                # Compactness: ratio of convex hull to bounding box
+                compactness = convex_area / bbox_area if bbox_area > 0 else 1.0
+                
+                # Cell density
+                density = len(cluster_coords) / convex_area if convex_area > 0 else 0
+                
+                spatial_metrics[int(cluster_id)] = {
+                    'compactness': float(compactness),
+                    'convex_area': float(convex_area),
+                    'bbox_area': float(bbox_area),
+                    'n_cells': len(cluster_coords),
+                    'density': float(density)
+                }
+                
+                compactness_scores.append(compactness)
+                
+            except Exception as e:
+                logger.warning(f"Spatial analysis failed for cluster {cluster_id}: {e}")
+                continue
+        
+        if not spatial_metrics:
+            logger.warning("❌ No clusters suitable for spatial analysis")
+            return {}
+        
+        # Overall analysis
+        mean_compactness = np.mean(compactness_scores)
+        std_compactness = np.std(compactness_scores)
+        
+        print(f"📊 Spatial Coherence Results:")
+        print(f"   Analyzed clusters: {len(spatial_metrics)}/{len(valid_clusters)}")
+        print(f"   Mean compactness: {mean_compactness:.3f} ± {std_compactness:.3f}")
+        
+        if mean_compactness < 0.3:
+            interpretation = "excellent"
+            print("✅ EXCELLENT spatial coherence (very compact clusters)")
+        elif mean_compactness < 0.6:
+            interpretation = "good"
+            print("✅ GOOD spatial coherence (reasonably compact)")
+        elif mean_compactness < 0.8:
+            interpretation = "moderate"
+            print("⚠️  MODERATE spatial coherence (somewhat scattered)")
+        else:
+            interpretation = "poor"
+            print("❌ POOR spatial coherence (highly scattered clusters)")
+        
+        return {
+            'cluster_metrics': spatial_metrics,
+            'mean_compactness': mean_compactness,
+            'std_compactness': std_compactness,
+            'n_analyzed_clusters': len(spatial_metrics),
+            'interpretation': interpretation,
+            'coordinate_columns': [x_col, y_col]
+        }
+    
+    def generate_quality_report(self, 
+                              features_df: pd.DataFrame, 
+                              analysis_results: Dict[str, Any],
+                              output_dir: str,
+                              stability_results: Optional[Dict] = None,
+                              spatial_results: Optional[Dict] = None,
+                              outlier_results: Optional[pd.DataFrame] = None) -> None:
+        """
+        Generate comprehensive quality report with recommendations.
+        
+        Args:
+            features_df: Original features DataFrame
+            analysis_results: Basic clustering analysis results
+            output_dir: Output directory for report
+            stability_results: Optional stability analysis results
+            spatial_results: Optional spatial coherence results
+            outlier_results: Optional outlier detection results
+        """
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        print("\n📋 GENERATING QUALITY REPORT")
+        print("=" * 40)
+        
+        # Extract key metrics
+        n_clusters = analysis_results['n_clusters']
+        noise_pct = analysis_results['noise_percentage']
+        
+        # LISI analysis
+        slide_distribution = analysis_results['slide_distribution']
+        lisi_scores = self._calculate_lisi_scores(slide_distribution, features_df)
+        mean_lisi = np.mean(list(lisi_scores.values())) if lisi_scores else 0
+        
+        # Cluster size statistics
+        cluster_sizes = list(analysis_results['cluster_sizes'].values())
+        cv_cluster_size = np.std(cluster_sizes) / np.mean(cluster_sizes) if cluster_sizes else 0
+        
+        # Quality scores
+        cluster_score = "good" if n_clusters >= 5 else "warning" if n_clusters >= 2 else "bad"
+        noise_score = "good" if noise_pct <= 30 else "warning" if noise_pct <= 50 else "bad"
+        lisi_score = "good" if mean_lisi >= 2.0 else "warning" if mean_lisi >= 1.5 else "bad"
+        size_score = "good" if cv_cluster_size <= 1.0 else "warning" if cv_cluster_size <= 2.0 else "bad"
+        
+        # Generate HTML report
+        html_content = f"""
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HDBSCAN Quality Report</title>
+    <style>
+        body {{ 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+            margin: 0; 
+            padding: 30px; 
+            background-color: #f8f9fa;
+            line-height: 1.6;
+        }}
+        .container {{ max-width: 1200px; margin: 0 auto; }}
+        .header {{ 
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white; 
+            padding: 30px; 
+            border-radius: 15px; 
+            text-align: center;
+            margin-bottom: 30px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+        }}
+        .header h1 {{ margin: 0; font-size: 2.5em; font-weight: 300; }}
+        .header p {{ margin: 10px 0 0 0; font-size: 1.2em; opacity: 0.9; }}
+        
+        .metrics-grid {{ 
+            display: grid; 
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); 
+            gap: 20px; 
+            margin-bottom: 30px; 
+        }}
+        
+        .metric {{ 
+            background: white; 
+            padding: 25px; 
+            border-radius: 10px; 
+            box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+            border-left: 5px solid #ddd;
+        }}
+        .metric.good {{ border-left-color: #28a745; }}
+        .metric.warning {{ border-left-color: #ffc107; }}
+        .metric.bad {{ border-left-color: #dc3545; }}
+        
+        .metric-title {{ font-size: 1.2em; font-weight: 600; margin-bottom: 10px; color: #333; }}
+        .metric-value {{ font-size: 2em; font-weight: bold; margin-bottom: 5px; }}
+        .metric-desc {{ color: #666; font-size: 0.9em; }}
+        
+        .recommendations {{ 
+            background: white; 
+            padding: 30px; 
+            border-radius: 10px; 
+            margin-bottom: 30px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+        }}
+        
+        .recommendation {{ 
+            background: #e8f5e8; 
+            border-left: 4px solid #28a745;
+            padding: 20px; 
+            margin: 15px 0; 
+            border-radius: 5px; 
+        }}
+        
+        .parameter-info {{ 
+            background: #f8f9fa; 
+            padding: 20px; 
+            border-radius: 10px; 
+            margin-top: 20px;
+        }}
+        
+        .status-good {{ color: #28a745; font-weight: bold; }}
+        .status-warning {{ color: #ffc107; font-weight: bold; }}
+        .status-bad {{ color: #dc3545; font-weight: bold; }}
+        
+        .additional-analyses {{ 
+            display: grid; 
+            grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); 
+            gap: 20px; 
+            margin-top: 30px;
+        }}
+        
+        .analysis-card {{ 
+            background: white; 
+            padding: 25px; 
+            border-radius: 10px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔬 HDBSCAN Quality Report</h1>
+            <p>Comprehensive Clustering Analysis & Recommendations</p>
+            <p style="font-size: 0.9em; opacity: 0.8;">Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}</p>
+        </div>
+        
+        <div class="metrics-grid">
+            <div class="metric {cluster_score}">
+                <div class="metric-title">🎯 Number of Clusters</div>
+                <div class="metric-value">{n_clusters}</div>
+                <div class="metric-desc">
+                    <span class="status-{cluster_score}">
+                        {'✅ Good diversity' if cluster_score == 'good' else '⚠️ Limited diversity' if cluster_score == 'warning' else '❌ Too few clusters'}
+                    </span>
+                </div>
+            </div>
+            
+            <div class="metric {noise_score}">
+                <div class="metric-title">🔇 Noise Percentage</div>
+                <div class="metric-value">{noise_pct:.1f}%</div>
+                <div class="metric-desc">
+                    <span class="status-{noise_score}">
+                        {'✅ Reasonable noise' if noise_score == 'good' else '⚠️ High noise' if noise_score == 'warning' else '❌ Excessive noise'}
+                    </span>
+                </div>
+            </div>
+            
+            <div class="metric {lisi_score}">
+                <div class="metric-title">🧬 LISI Score (Slide Mixing)</div>
+                <div class="metric-value">{mean_lisi:.2f}</div>
+                <div class="metric-desc">
+                    <span class="status-{lisi_score}">
+                        {'✅ Good slide mixing' if lisi_score == 'good' else '⚠️ Moderate mixing' if lisi_score == 'warning' else '❌ Poor slide mixing'}
+                    </span>
+                </div>
+            </div>
+            
+            <div class="metric {size_score}">
+                <div class="metric-title">📊 Cluster Size Balance</div>
+                <div class="metric-value">{cv_cluster_size:.2f}</div>
+                <div class="metric-desc">
+                    <span class="status-{size_score}">
+                        {'✅ Well balanced' if size_score == 'good' else '⚠️ Some variation' if size_score == 'warning' else '❌ High variation'}
+                    </span>
+                </div>
+            </div>
+        </div>
+"""
+        
+        # Add recommendations based on metrics
+        recommendations = []
+        
+        if n_clusters < 3:
+            recommendations.append({
+                'title': '🎯 Increase Cluster Resolution',
+                'content': [
+                    'Try --min-cluster-size 200-500 (smaller clusters)',
+                    'Try --min-samples 20-50 (less strict density)',
+                    'Consider --pca-components 30-50 (reduce dimensionality)'
+                ]
+            })
+        
+        if noise_pct > 40:
+            recommendations.append({
+                'title': '🔧 Reduce Noise Level',
+                'content': [
+                    'Lower --min-samples to increase density tolerance',
+                    'Enable --normalize-per-slide for batch effect correction',
+                    'Check feature preprocessing quality'
+                ]
+            })
+        
+        if mean_lisi < 1.8:
+            recommendations.append({
+                'title': '🔄 Improve Slide Mixing',
+                'content': [
+                    'Enable --normalize-per-slide (critical for batch effects)',
+                    'Lower --min-samples for broader neighborhoods',
+                    'Try --pca-components 20-40 for better integration'
+                ]
+            })
+        
+        if cv_cluster_size > 1.5:
+            recommendations.append({
+                'title': '⚖️ Balance Cluster Sizes',
+                'content': [
+                    'Adjust --min-cluster-size for more uniform clusters',
+                    'Consider --cluster-selection-epsilon > 0 for merging',
+                    'Review data distribution for outliers'
+                ]
+            })
+        
+        # Add recommendations to HTML
+        if recommendations:
+            html_content += '''
+        <div class="recommendations">
+            <h2>💡 Recommendations for Improvement</h2>
+'''
+            for rec in recommendations:
+                html_content += f'''
+            <div class="recommendation">
+                <strong>{rec['title']}</strong>
+                <ul>'''
+                for item in rec['content']:
+                    html_content += f'<li>{item}</li>'
+                html_content += '</ul></div>'
+            
+            html_content += '</div>'
+        else:
+            html_content += '''
+        <div class="recommendations">
+            <h2>🎉 Excellent Results!</h2>
+            <div class="recommendation">
+                <strong>✅ No major issues detected</strong><br>
+                Your clustering parameters are well-tuned and producing high-quality results.
+            </div>
+        </div>
+'''
+        
+        # Add additional analyses if available
+        additional_content = ""
+        
+        if stability_results:
+            stability_interp = stability_results.get('interpretation', 'unknown')
+            stability_score = stability_results.get('mean_stability', 0)
+            additional_content += f'''
+            <div class="analysis-card">
+                <h3>🔍 Stability Analysis</h3>
+                <p><strong>Mean ARI Score:</strong> {stability_score:.3f}</p>
+                <p><strong>Interpretation:</strong> <span class="status-{'good' if stability_interp in ['excellent', 'good'] else 'warning' if stability_interp == 'moderate' else 'bad'}">{stability_interp.title()}</span></p>
+                <p>Bootstrap sampling shows {'high' if stability_score > 0.6 else 'moderate' if stability_score > 0.4 else 'low'} reproducibility of clustering results.</p>
+            </div>
+'''
+        
+        if spatial_results:
+            spatial_interp = spatial_results.get('interpretation', 'unknown')
+            mean_compact = spatial_results.get('mean_compactness', 0)
+            additional_content += f'''
+            <div class="analysis-card">
+                <h3>🗺️ Spatial Coherence</h3>
+                <p><strong>Mean Compactness:</strong> {mean_compact:.3f}</p>
+                <p><strong>Interpretation:</strong> <span class="status-{'good' if spatial_interp in ['excellent', 'good'] else 'warning' if spatial_interp == 'moderate' else 'bad'}">{spatial_interp.title()}</span></p>
+                <p>Clusters show {'high' if mean_compact < 0.4 else 'moderate' if mean_compact < 0.7 else 'low'} spatial coherence.</p>
+            </div>
+'''
+        
+        if outlier_results is not None:
+            n_outliers = outlier_results['is_outlier'].sum()
+            outlier_pct = 100 * n_outliers / len(outlier_results)
+            additional_content += f'''
+            <div class="analysis-card">
+                <h3>🎯 Outlier Detection</h3>
+                <p><strong>Intra-cluster Outliers:</strong> {n_outliers} ({outlier_pct:.1f}%)</p>
+                <p><strong>Assessment:</strong> <span class="status-{'good' if outlier_pct < 10 else 'warning' if outlier_pct < 20 else 'bad'}">{'Low' if outlier_pct < 10 else 'Moderate' if outlier_pct < 20 else 'High'}</span></p>
+                <p>{'Well-defined clusters' if outlier_pct < 10 else 'Some cluster heterogeneity' if outlier_pct < 20 else 'Consider parameter adjustment'}.</p>
+            </div>
+'''
+        
+        if additional_content:
+            html_content += f'''
+        <div class="additional-analyses">
+            <h2>🔬 Advanced Analyses</h2>
+        </div>
+        <div class="additional-analyses">
+{additional_content}
+        </div>
+'''
+        
+        # Add parameter information
+        params = analysis_results['clustering_parameters']
+        html_content += f'''
+        <div class="parameter-info">
+            <h3>⚙️ Current Parameters</h3>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px;">
+                <div><strong>min_cluster_size:</strong> {params['min_cluster_size']}</div>
+                <div><strong>min_samples:</strong> {params['min_samples']}</div>
+                <div><strong>backend:</strong> {params['backend'].upper()}</div>
+                <div><strong>method:</strong> {params['cluster_selection_method']}</div>
+            </div>
+            
+            <h4 style="margin-top: 20px;">📚 Parameter Tuning Guide</h4>
+            <p><strong>For Higher Resolution:</strong> ↓ min_cluster_size, ↓ min_samples</p>
+            <p><strong>For Less Noise:</strong> ↓ min_samples, --normalize-per-slide</p>
+            <p><strong>For Better Mixing:</strong> --normalize-per-slide, ↓ pca_components</p>
+        </div>
+        
+    </div>
+</body>
+</html>
+'''
+        
+        # Save report
+        report_path = output_dir / 'quality_report.html'
+        with open(report_path, 'w', encoding='utf-8') as f:
+            f.write(html_content)
+        
+        # Save JSON summary
+        summary_data = {
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'basic_metrics': {
+                'n_clusters': n_clusters,
+                'noise_percentage': noise_pct,
+                'mean_lisi': mean_lisi,
+                'cv_cluster_size': cv_cluster_size
+            },
+            'quality_scores': {
+                'cluster_diversity': cluster_score,
+                'noise_level': noise_score,
+                'slide_mixing': lisi_score,
+                'size_balance': size_score
+            },
+            'parameters': params,
+            'recommendations': recommendations
+        }
+        
+        if stability_results:
+            summary_data['stability_analysis'] = stability_results
+        if spatial_results:
+            summary_data['spatial_analysis'] = spatial_results
+        if outlier_results is not None:
+            summary_data['outlier_analysis'] = {
+                'n_outliers': int(n_outliers),
+                'outlier_percentage': float(outlier_pct)
+            }
+        
+        with open(output_dir / 'quality_summary.json', 'w') as f:
+            json.dump(summary_data, f, indent=2, default=str)
+        
+        print(f"📋 Quality report generated: {report_path}")
+        print(f"📄 Summary saved: {output_dir / 'quality_summary.json'}")
     
     def fit_predict(self, features: np.ndarray) -> np.ndarray:
         """
@@ -2027,14 +2868,20 @@ Examples:
   # Basic usage with NPZ file
   python 07_hdbscan_clustering_gpu.py --input combined_features.npz --output hdbscan_results
   
-  # Use CSV directory with custom parameters
-  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --min-cluster-size 500 --min-samples 50
+  # Advanced optimization with Optuna (RECOMMENDED)
+  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-optuna --optuna-trials 30 --generate-quality-report
   
-  # CPU mode with PCA preprocessing
-  python 07_hdbscan_clustering_gpu.py --input features.npz --cpu-mode --pca-components 30
+  # Comprehensive analysis with all features
+  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-optuna --stability-analysis --outlier-detection --spatial-analysis --generate-quality-report
   
-  # High-resolution clustering
-  python 07_hdbscan_clustering_gpu.py --input features.npz --min-cluster-size 200 --min-samples 20
+  # LISI optimization mode (legacy)
+  python 07_hdbscan_clustering_gpu.py --input ./output/features/ --optimize-lisi --target-lisi 2.5
+  
+  # CPU mode with quality analysis
+  python 07_hdbscan_clustering_gpu.py --input features.npz --cpu-mode --stability-analysis --generate-quality-report
+  
+  # High-resolution clustering with spatial analysis
+  python 07_hdbscan_clustering_gpu.py --input features.npz --min-cluster-size 200 --min-samples 20 --spatial-analysis
         """)
     
     # Input/Output arguments
@@ -2067,6 +2914,26 @@ Examples:
                        help='Auto-optimize parameters to maximize slide diversity (LISI score)')
     parser.add_argument('--target-lisi', type=float, default=2.5,
                        help='Target LISI score for optimization (default: 2.5)')
+    
+    # Advanced analysis options
+    parser.add_argument('--optimize-optuna', action='store_true',
+                       help='Use Optuna for advanced parameter optimization')
+    parser.add_argument('--optuna-trials', type=int, default=20,
+                       help='Number of Optuna optimization trials (default: 20)')
+    parser.add_argument('--optuna-timeout', type=int, default=60,
+                       help='Optuna optimization timeout in minutes (default: 60)')
+    parser.add_argument('--stability-analysis', action='store_true',
+                       help='Perform cluster stability analysis with bootstrap sampling')
+    parser.add_argument('--stability-bootstraps', type=int, default=5,
+                       help='Number of bootstrap samples for stability analysis (default: 5)')
+    parser.add_argument('--outlier-detection', action='store_true',
+                       help='Detect intra-cluster outliers using Isolation Forest')
+    parser.add_argument('--outlier-contamination', type=float, default=0.1,
+                       help='Expected outlier contamination rate (default: 0.1)')
+    parser.add_argument('--spatial-analysis', action='store_true',
+                       help='Analyze spatial coherence of clusters (requires x_coord, y_coord columns)')
+    parser.add_argument('--generate-quality-report', action='store_true',
+                       help='Generate comprehensive HTML quality report with recommendations')
     
     # Performance parameters
     parser.add_argument('--cpu-mode', action='store_true',
@@ -2155,15 +3022,36 @@ Examples:
             print(f"🧪 Test mode: Limited to {len(slide_names)} slides")
         progress.complete_step("Data Loading")
         
-        # LISI Optimization mode
-        if args.optimize_lisi:
+        # Advanced Optimization modes
+        optimization_results = None
+        
+        if args.optimize_optuna:
+            print("\n🎯 OPTUNA OPTIMIZATION MODE")
+            optimization_results = clusterer.optimize_with_optuna(
+                features_df,
+                n_trials=args.optuna_trials,
+                timeout_minutes=args.optuna_timeout
+            )
+            
+            if optimization_results['best_params']:
+                print("\n🎯 Applying Optuna-optimized parameters...")
+                # Update clusterer with best parameters
+                clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
+                clusterer.min_samples = optimization_results['best_params']['min_samples']
+                if 'cluster_selection_epsilon' in optimization_results['best_params']:
+                    clusterer.cluster_selection_epsilon = optimization_results['best_params']['cluster_selection_epsilon']
+                args.pca_components = optimization_results['best_params']['pca_components'] 
+                args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
+                
+        elif args.optimize_lisi:
+            print("\n🎯 LISI OPTIMIZATION MODE")
             optimization_results = clusterer.optimize_for_lisi(
                 features_df, 
                 target_lisi=args.target_lisi
             )
             
             if optimization_results['best_params']:
-                print("\n🎯 Applying optimized parameters...")
+                print("\n🎯 Applying LISI-optimized parameters...")
                 # Update clusterer with best parameters
                 clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
                 clusterer.min_samples = optimization_results['best_params']['min_samples']
@@ -2191,6 +3079,29 @@ Examples:
         analysis_results = clusterer.analyze_clusters(features_df)
         progress.complete_step("Results Analysis")
         
+        # Advanced analyses (optional)
+        stability_results = None
+        spatial_results = None
+        outlier_results = None
+        
+        if args.stability_analysis:
+            print("\n🔍 PERFORMING STABILITY ANALYSIS")
+            stability_results = clusterer.analyze_cluster_stability(
+                features_df, 
+                n_bootstraps=args.stability_bootstraps
+            )
+        
+        if args.spatial_analysis:
+            print("\n🗺️  PERFORMING SPATIAL COHERENCE ANALYSIS")
+            spatial_results = clusterer.analyze_spatial_coherence(features_df)
+        
+        if args.outlier_detection:
+            print("\n🎯 PERFORMING OUTLIER DETECTION")
+            outlier_results = clusterer.detect_cluster_outliers(
+                features_df,
+                contamination=args.outlier_contamination
+            )
+        
         # Step 5: Generate visualizations
         progress.start_step("Visualization Generation")
         clusterer.generate_visualizations(
@@ -2206,6 +3117,18 @@ Examples:
         clusterer.save_results(features_df, analysis_results, args.output_dir, test_mode=args.test_mode)
         progress.complete_step("Save Results")
         
+        # Step 7: Generate quality report (if requested)
+        if args.generate_quality_report:
+            print("\n📋 GENERATING QUALITY REPORT")
+            clusterer.generate_quality_report(
+                features_df=features_df,
+                analysis_results=analysis_results,
+                output_dir=args.output_dir,
+                stability_results=stability_results,
+                spatial_results=spatial_results,
+                outlier_results=outlier_results
+            )
+        
         # Final summary with progress tracker
         progress.finish_pipeline()
         
@@ -2214,6 +3137,17 @@ Examples:
         print(f"   🔇 Noise percentage: {analysis_results['noise_percentage']:.1f}%")
         print(f"   🖥️  Backend used: {clusterer.backend.upper()}")
         print(f"   📁 Results saved to: {args.output_dir}")
+        
+        # Advanced analysis summary
+        if stability_results:
+            print(f"   🔍 Stability (ARI): {stability_results['mean_stability']:.3f} ({stability_results['interpretation']})")
+        if spatial_results:
+            print(f"   🗺️  Spatial coherence: {spatial_results['interpretation']} (compactness: {spatial_results['mean_compactness']:.3f})")
+        if outlier_results is not None:
+            n_outliers = outlier_results['is_outlier'].sum()
+            print(f"   🎯 Outliers detected: {n_outliers} ({100*n_outliers/len(outlier_results):.1f}%)")
+        if args.generate_quality_report:
+            print(f"   📋 Quality report: {args.output_dir}/quality_report.html")
         
         if args.test_mode:
             print("\n🧪" + "="*60)
