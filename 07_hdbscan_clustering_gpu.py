@@ -36,8 +36,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.preprocessing import StandardScaler
-from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
+import umap
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -213,7 +213,7 @@ class GPUHDBSCANClusterer:
         # Initialize clusterer
         self.clusterer = None
         self.scaler = StandardScaler()
-        self.pca = None
+        self.umap_reducer = None
         self.tsne = None
         
         # Results storage
@@ -234,14 +234,14 @@ class GPUHDBSCANClusterer:
                 import cuml
                 from cuml import HDBSCAN as cuHDBSCAN
                 from cuml.preprocessing import StandardScaler as cuStandardScaler
-                from cuml.decomposition import PCA as cuPCA
+                from cuml.manifold import UMAP as cuUMAP
                 import cudf
                 
                 logger.info("🚀 GPU acceleration enabled with cuML")
                 self.backend = 'gpu'
                 self.HDBSCAN = cuHDBSCAN
                 self.GPUScaler = cuStandardScaler
-                self.GPUPCA = cuPCA
+                self.GPUUMAP = cuUMAP
                 self.cudf = cudf
                 
                 # Test GPU availability
@@ -401,16 +401,23 @@ class GPUHDBSCANClusterer:
     
     def preprocess_features(self, 
                           features_df: pd.DataFrame, 
-                          pca_components: Optional[int] = 50,
+                          umap_components: Optional[int] = 50,
                           scale_features: bool = True,
-                          normalize_per_slide: bool = False) -> np.ndarray:
+                          normalize_per_slide: bool = False,
+                          umap_n_neighbors: int = 15,
+                          umap_min_dist: float = 0.1,
+                          umap_metric: str = 'euclidean') -> np.ndarray:
         """
-        Preprocess features with scaling and optional PCA.
+        Preprocess features with scaling and optional UMAP dimensionality reduction.
         
         Args:
             features_df: DataFrame with features
-            pca_components: Number of PCA components (None to skip PCA)
+            umap_components: Number of UMAP components (None to skip UMAP)
             scale_features: Whether to standardize features
+            normalize_per_slide: Whether to normalize per slide
+            umap_n_neighbors: Number of neighbors for UMAP
+            umap_min_dist: Minimum distance for UMAP
+            umap_metric: Distance metric for UMAP
             
         Returns:
             Preprocessed feature array
@@ -449,8 +456,8 @@ class GPUHDBSCANClusterer:
         preprocessing_steps = []
         if scale_features:
             preprocessing_steps.append("Feature Scaling")
-        if pca_components and pca_components < features.shape[1]:
-            preprocessing_steps.append("PCA Reduction")
+        if umap_components and umap_components < features.shape[1]:
+            preprocessing_steps.append("UMAP Reduction")
         
         pbar = self.progress_tracker.create_progress_bar(
             len(preprocessing_steps), 
@@ -473,12 +480,18 @@ class GPUHDBSCANClusterer:
                 else:
                     features_scaled = features
                 
-                if pca_components and pca_components < features.shape[1]:
-                    pbar.set_description(f"GPU PCA to {pca_components} components")
-                    pca = self.GPUPCA(n_components=pca_components, random_state=self.random_state)
-                    features_reduced = pca.fit_transform(self.cudf.DataFrame(features_scaled)).values
-                    self.pca = pca
-                    print(f"PCA explained variance: {pca.explained_variance_ratio_.sum():.3f}")
+                if umap_components and umap_components < features.shape[1]:
+                    pbar.set_description(f"GPU UMAP to {umap_components} components")
+                    umap_reducer = self.GPUUMAP(
+                        n_components=umap_components, 
+                        n_neighbors=umap_n_neighbors,
+                        min_dist=umap_min_dist,
+                        metric=umap_metric,
+                        random_state=self.random_state
+                    )
+                    features_reduced = umap_reducer.fit_transform(self.cudf.DataFrame(features_scaled)).values
+                    self.umap_reducer = umap_reducer
+                    print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
                     pbar.update(1)
                 else:
                     features_reduced = features_scaled
@@ -486,7 +499,7 @@ class GPUHDBSCANClusterer:
             except Exception as e:
                 logger.warning(f"GPU preprocessing failed: {e}, falling back to CPU")
                 self.gpu_mode = False
-                return self.preprocess_features(features_df, pca_components, scale_features)
+                return self.preprocess_features(features_df, umap_components, scale_features, normalize_per_slide, umap_n_neighbors, umap_min_dist, umap_metric)
         
         else:
             # CPU preprocessing
@@ -497,11 +510,18 @@ class GPUHDBSCANClusterer:
             else:
                 features_scaled = features
             
-            if pca_components and pca_components < features.shape[1]:
-                pbar.set_description(f"CPU PCA to {pca_components} components")
-                self.pca = PCA(n_components=pca_components, random_state=self.random_state)
-                features_reduced = self.pca.fit_transform(features_scaled)
-                print(f"PCA explained variance: {self.pca.explained_variance_ratio_.sum():.3f}")
+            if umap_components and umap_components < features.shape[1]:
+                pbar.set_description(f"CPU UMAP to {umap_components} components")
+                self.umap_reducer = umap.UMAP(
+                    n_components=umap_components,
+                    n_neighbors=umap_n_neighbors,
+                    min_dist=umap_min_dist,
+                    metric=umap_metric,
+                    random_state=self.random_state,
+                    verbose=False
+                )
+                features_reduced = self.umap_reducer.fit_transform(features_scaled)
+                print(f"UMAP reduced features from {features_scaled.shape[1]} to {umap_components} dimensions")
                 pbar.update(1)
             else:
                 features_reduced = features_scaled
@@ -672,7 +692,7 @@ class GPUHDBSCANClusterer:
         
         # Parameter search space
         param_combinations = [
-            # (min_cluster_size, min_samples, pca_components, normalize_per_slide)
+            # (min_cluster_size, min_samples, umap_components, normalize_per_slide)
             (200, 20, 30, True),
             (300, 30, 40, True), 
             (500, 50, 50, True),
@@ -682,10 +702,10 @@ class GPUHDBSCANClusterer:
         
         print(f"🔍 Testing {len(param_combinations)} parameter combinations...")
         
-        for i, (min_cluster_size, min_samples, pca_components, normalize_per_slide) in enumerate(param_combinations):
+        for i, (min_cluster_size, min_samples, umap_components, normalize_per_slide) in enumerate(param_combinations):
             print(f"\n🧪 Iteration {i+1}/{len(param_combinations)}")
             print(f"   Parameters: min_cluster_size={min_cluster_size}, min_samples={min_samples}")
-            print(f"              pca_components={pca_components}, normalize_per_slide={normalize_per_slide}")
+            print(f"              umap_components={umap_components}, normalize_per_slide={normalize_per_slide}")
             
             try:
                 # Create temporary clusterer with test parameters
@@ -700,7 +720,7 @@ class GPUHDBSCANClusterer:
                 # Preprocess with test parameters
                 features_processed = temp_clusterer.preprocess_features(
                     features_df,
-                    pca_components=pca_components,
+                    umap_components=umap_components,
                     scale_features=True,
                     normalize_per_slide=normalize_per_slide
                 )
@@ -728,7 +748,7 @@ class GPUHDBSCANClusterer:
                         best_params = {
                             'min_cluster_size': min_cluster_size,
                             'min_samples': min_samples,
-                            'pca_components': pca_components,
+                            'umap_components': umap_components,
                             'normalize_per_slide': normalize_per_slide
                         }
                         best_results = {
@@ -801,7 +821,7 @@ class GPUHDBSCANClusterer:
                 # Practical parameter ranges for comprehensive testing
                 min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
                 min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
-                pca_components = trial.suggest_categorical('pca_components', [0, 256])
+                umap_components = trial.suggest_categorical('umap_components', [0, 32, 50, 128])
                 cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
                 metric = trial.suggest_categorical('metric', ['euclidean', 'cosine'])
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
@@ -820,7 +840,7 @@ class GPUHDBSCANClusterer:
                 # Preprocess with trial parameters
                 features_processed = temp_clusterer.preprocess_features(
                     features_df,
-                    pca_components=pca_components,
+                    umap_components=umap_components,
                     normalize_per_slide=normalize_per_slide
                 )
                 
@@ -848,7 +868,7 @@ class GPUHDBSCANClusterer:
                 score = lisi_component + cluster_component - noise_penalty
                 
                 # Clean trial output
-                params_str = f"size={min_cluster_size} samples={min_samples} pca={pca_components} eps={cluster_selection_epsilon:.1f} metric={metric} norm={normalize_per_slide}"
+                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} eps={cluster_selection_epsilon:.1f} metric={metric} norm={normalize_per_slide}"
                 result_str = f"LISI={mean_lisi:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
                 print(f"Test {trial.number+1:3d}: {params_str} -> {result_str}")
                 
@@ -861,13 +881,13 @@ class GPUHDBSCANClusterer:
         # Calculate total combinations for complete grid search
         min_cluster_sizes = [200, 500, 1000]                    # 3 values
         min_samples_vals = [15, 25, 50]                         # 3 values  
-        pca_components_vals = [0, 256]                          # 2 values
+        umap_components_vals = [0, 32, 50, 128]                  # 4 values
         epsilon_vals = [0.0, 1.0, 2.0]                         # 3 values
         metric_vals = ['euclidean', 'cosine']                   # 2 values
         normalize_vals = [True, False]                          # 2 values
         
         total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
-                            len(pca_components_vals) * len(epsilon_vals) * 
+                            len(umap_components_vals) * len(epsilon_vals) * 
                             len(metric_vals) * len(normalize_vals))
         
         print(f"Total parameter combinations to test: {total_combinations}")
@@ -973,7 +993,7 @@ class GPUHDBSCANClusterer:
                 # Preprocess and cluster bootstrap sample
                 features_processed = temp_clusterer.preprocess_features(
                     bootstrap_features,
-                    pca_components=self.pca.n_components_ if hasattr(self.pca, 'n_components_') else 50
+                    umap_components=self.umap_reducer.n_components if hasattr(self.umap_reducer, 'n_components') else 50
                 )
                 bootstrap_labels = temp_clusterer.fit_predict(features_processed)
                 
@@ -1562,7 +1582,7 @@ class GPUHDBSCANClusterer:
             <h4 style="margin-top: 20px;">📚 Parameter Tuning Guide</h4>
             <p><strong>For Higher Resolution:</strong> ↓ min_cluster_size, ↓ min_samples</p>
             <p><strong>For Less Noise:</strong> ↓ min_samples, --normalize-per-slide</p>
-            <p><strong>For Better Mixing:</strong> --normalize-per-slide, ↓ pca_components</p>
+            <p><strong>For Better Mixing:</strong> --normalize-per-slide, ↓ umap_components</p>
         </div>
         
     </div>
@@ -1825,7 +1845,7 @@ class GPUHDBSCANClusterer:
         print("🎨 Generating visualizations...")
         
         # Count total visualization steps
-        viz_steps = ["Cluster Analysis", "Slide Heatmap", "Interactive PCA"]
+        viz_steps = ["Cluster Analysis", "Slide Heatmap", "Interactive Plots"]
         if self.probabilities_ is not None:
             viz_steps.append("Probability Analysis")
         if generate_tsne and len(features_df) <= max_points_viz:
@@ -1953,7 +1973,7 @@ class GPUHDBSCANClusterer:
             pbar.update(1)
         
         # 4. Interactive plotly visualizations
-        pbar.set_description("🔄 Interactive PCA plots")
+        pbar.set_description("🔄 Interactive plots")
         if self.features_reduced is not None and self.features_reduced.shape[1] >= 2:
             # Convert features to CPU if needed
             if hasattr(self.features_reduced, 'get'):
@@ -2815,8 +2835,15 @@ Examples:
                        help='Alpha parameter for cluster selection (default: 1.0)')
     
     # Preprocessing parameters
-    parser.add_argument('--pca-components', type=int, default=50,
-                       help='Number of PCA components (default: 50, 0 to disable PCA and use full 1024 dimensions)')
+    parser.add_argument('--umap-components', type=int, default=50,
+                       help='Number of UMAP components (default: 50, 0 to disable UMAP and use full 1024 dimensions)')
+    parser.add_argument('--umap-neighbors', type=int, default=15,
+                       help='Number of neighbors for UMAP (default: 15)')
+    parser.add_argument('--umap-min-dist', type=float, default=0.1,
+                       help='Minimum distance for UMAP (default: 0.1)')
+    parser.add_argument('--umap-metric', type=str, default='euclidean',
+                       choices=['euclidean', 'manhattan', 'cosine', 'correlation'],
+                       help='Distance metric for UMAP (default: euclidean)')
     parser.add_argument('--no-scaling', action='store_true',
                        help='Skip feature standardization')
     parser.add_argument('--normalize-per-slide', action='store_true',
@@ -2943,7 +2970,7 @@ Examples:
                     clusterer.cluster_selection_epsilon = optimization_results['best_params']['cluster_selection_epsilon']
                 if 'metric' in optimization_results['best_params']:
                     clusterer.metric = optimization_results['best_params']['metric']
-                args.pca_components = optimization_results['best_params']['pca_components'] 
+                args.umap_components = optimization_results['best_params']['umap_components'] 
                 args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
                 
         elif args.optimize_lisi:
@@ -2958,17 +2985,20 @@ Examples:
                 # Update clusterer with best parameters
                 clusterer.min_cluster_size = optimization_results['best_params']['min_cluster_size']
                 clusterer.min_samples = optimization_results['best_params']['min_samples']
-                args.pca_components = optimization_results['best_params']['pca_components'] 
+                args.umap_components = optimization_results['best_params']['umap_components'] 
                 args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
                 
         # Step 2: Preprocess features
         progress.start_step("Feature Preprocessing")
-        pca_components = args.pca_components if args.pca_components > 0 else None
+        umap_components = args.umap_components if args.umap_components > 0 else None
         features_processed = clusterer.preprocess_features(
             features_df, 
-            pca_components=pca_components,
+            umap_components=umap_components,
             scale_features=not args.no_scaling,
-            normalize_per_slide=args.normalize_per_slide
+            normalize_per_slide=args.normalize_per_slide,
+            umap_n_neighbors=args.umap_neighbors,
+            umap_min_dist=args.umap_min_dist,
+            umap_metric=args.umap_metric
         )
         progress.complete_step("Feature Preprocessing")
         
