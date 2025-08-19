@@ -508,6 +508,13 @@ class GPUHDBSCANClusterer:
         
         pbar.close()
         
+        # Apply L2 normalization if cosine metric requested (workaround for cuML limitation)
+        if self.metric == 'cosine':
+            from sklearn.preprocessing import normalize
+            print("Applying L2 normalization for cosine distance simulation...")
+            features_reduced = normalize(features_reduced, norm='l2', axis=1)
+            print("L2 normalization: Each sample now has unit norm")
+        
         self.features_scaled = features_scaled
         self.features_reduced = features_reduced
         
@@ -1626,14 +1633,18 @@ class GPUHDBSCANClusterer:
                 if self.gpu_mode:
                     pbar.set_description("GPU HDBSCAN Clustering")
                     
-                    # Create GPU clusterer
+                    # Create GPU clusterer - cuML only supports 'euclidean' and 'l2'
+                    gpu_metric = 'euclidean' if self.metric in ['euclidean', 'cosine'] else self.metric
+                    if self.metric == 'cosine':
+                        print("GPU cosine simulation: L2 normalized features + euclidean distance")
+                    
                     self.clusterer = self.HDBSCAN(
                         min_cluster_size=self.min_cluster_size,
                         min_samples=self.min_samples,
                         cluster_selection_epsilon=self.cluster_selection_epsilon,
                         cluster_selection_method=self.cluster_selection_method,
                         alpha=self.alpha,
-                        metric=self.metric
+                        metric=gpu_metric
                     )
                     
                     # Convert to GPU format
