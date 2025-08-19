@@ -855,9 +855,9 @@ class GPUHDBSCANClusterer:
         # Initialize results table
         print(f"\nTesting {len(umap_component_options) * len(normalize_options)} UMAP configs × 9 HDBSCAN params = 48 total combinations")
         print("\n📊 RESULTS TABLE:")
-        print("-" * 120)
-        print(f"{'Test':<4} {'UMAP':<4} {'Norm':<4} {'Size':<5} {'Samples':<7} {'LISI':<6} {'Clusters':<8} {'Noise%':<6} {'Score':<6} {'Status':<10}")
-        print("-" * 120)
+        print("-" * 140)
+        print(f"{'Test':<4} {'UMAP':<4} {'Norm':<4} {'Size':<5} {'Samples':<7} {'LISI':<6} {'Clusters':<8} {'Noise%':<6} {'Score':<6} {'Status':<10} {'Error':<20}")
+        print("-" * 140)
         
         # Iterate through each UMAP configuration
         for components in umap_component_options:
@@ -895,6 +895,7 @@ class GPUHDBSCANClusterer:
                     umap_status = "✅"
                 except Exception as e:
                     # If UMAP fails, skip all HDBSCAN tests for this config
+                    umap_error = f"UMAP: {str(e)[:15]}..."
                     for min_cluster_size in [200, 500, 1000]:
                         for min_samples in [15, 25, 50]:
                             test_num = len(all_trial_results) + 1
@@ -904,10 +905,10 @@ class GPUHDBSCANClusterer:
                                 'min_cluster_size': min_cluster_size,
                                 'min_samples': min_samples,
                                 'score': -1000,
-                                'error': f"UMAP failed: {str(e)[:30]}..."
+                                'error': umap_error
                             })
                             norm_str = "T" if normalize_per_slide else "F"
-                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'UMAP_FAIL':<10}")
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'UMAP_FAIL':<10} {umap_error:<20}")
                     continue
                 
                 # 2. Test all HDBSCAN parameter combinations on this embedding
@@ -965,21 +966,23 @@ class GPUHDBSCANClusterer:
                             test_num = len(all_trial_results)
                             norm_str = "T" if normalize_per_slide else "F"
                             status = "✅" if score > 0 else "❌"
-                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.1f} {status:<10}")
+                            error_msg = ""  # No error for successful tests
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.1f} {status:<10} {error_msg:<20}")
                             
                         except Exception as e:
                             # Add failed result in table format
+                            error_short = str(e)[:20] + "..." if len(str(e)) > 20 else str(e)
                             all_trial_results.append({
                                 'umap_components': components,
                                 'normalize_per_slide': normalize_per_slide,
                                 'min_cluster_size': min_cluster_size,
                                 'min_samples': min_samples,
                                 'score': -1000,
-                                'error': str(e)[:30] + "..."
+                                'error': error_short
                             })
                             test_num = len(all_trial_results)
                             norm_str = "T" if normalize_per_slide else "F"
-                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'FAIL':<10}")
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'FAIL':<10} {error_short:<20}")
                 
                 # 3. Aggressive GPU memory cleanup after testing this UMAP configuration
                 if self.gpu_mode:
@@ -1033,7 +1036,7 @@ class GPUHDBSCANClusterer:
                         pass
         
         # 4. Final results summary
-        print("-" * 120)
+        print("-" * 140)
         
         valid_results = [r for r in all_trial_results if r['score'] > -1000]
         if not valid_results:
