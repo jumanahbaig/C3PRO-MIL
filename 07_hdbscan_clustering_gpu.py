@@ -180,6 +180,7 @@ class GPUHDBSCANClusterer:
                  cluster_selection_epsilon: float = 0.0,
                  cluster_selection_method: str = 'eom',
                  alpha: float = 1.0,
+                 metric: str = 'euclidean',
                  gpu_mode: bool = True,
                  memory_limit_gb: float = 48.0,
                  random_state: int = 42,
@@ -193,6 +194,7 @@ class GPUHDBSCANClusterer:
             cluster_selection_epsilon: Distance threshold for cluster merging
             cluster_selection_method: 'eom' (Excess of Mass) or 'leaf'
             alpha: Alpha parameter for cluster selection (1.0 = standard)
+            metric: Distance metric ('euclidean', 'cosine', 'manhattan')
             gpu_mode: Use GPU acceleration if available
             memory_limit_gb: Memory limit for chunked processing
             random_state: Random seed for reproducibility
@@ -202,6 +204,7 @@ class GPUHDBSCANClusterer:
         self.cluster_selection_epsilon = cluster_selection_epsilon
         self.cluster_selection_method = cluster_selection_method
         self.alpha = alpha
+        self.metric = metric
         self.gpu_mode = gpu_mode
         self.memory_limit_gb = memory_limit_gb
         self.random_state = random_state
@@ -890,6 +893,7 @@ class GPUHDBSCANClusterer:
                 min_samples = trial.suggest_categorical('min_samples', [10, 50])
                 pca_components = trial.suggest_categorical('pca_components', [0, 256])
                 cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 1.0, step=0.1)
+                metric = trial.suggest_categorical('metric', ['euclidean', 'cosine'])
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
                 
                 # Create temporary clusterer
@@ -897,6 +901,7 @@ class GPUHDBSCANClusterer:
                     min_cluster_size=min_cluster_size,
                     min_samples=min_samples,
                     cluster_selection_epsilon=cluster_selection_epsilon,
+                    metric=metric,
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
                     random_state=self.random_state
@@ -932,8 +937,10 @@ class GPUHDBSCANClusterer:
                 
                 score = lisi_component + cluster_component - noise_penalty
                 
-                # Log trial results
-                print(f"Trial {trial.number+1:2d}: LISI={mean_lisi:.2f} Clusters={n_clusters:2d} Noise={noise_pct:4.1f}% Score={score:.1f}")
+                # Clean trial output
+                params_str = f"size={min_cluster_size} samples={min_samples} pca={pca_components} eps={cluster_selection_epsilon:.1f} metric={metric} norm={normalize_per_slide}"
+                result_str = f"LISI={mean_lisi:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
+                print(f"Test {trial.number+1:3d}: {params_str} -> {result_str}")
                 
                 return score
                 
@@ -946,15 +953,17 @@ class GPUHDBSCANClusterer:
         min_samples_vals = [10, 50]                             # 2 values  
         pca_components_vals = [0, 256]                          # 2 values
         epsilon_vals = [round(x * 0.1, 1) for x in range(0, 11)]  # 11 values
+        metric_vals = ['euclidean', 'cosine']                   # 2 values
         normalize_vals = [True, False]                          # 2 values
         
         total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
-                            len(pca_components_vals) * len(epsilon_vals) * len(normalize_vals))
+                            len(pca_components_vals) * len(epsilon_vals) * 
+                            len(metric_vals) * len(normalize_vals))
         
         print(f"Total parameter combinations to test: {total_combinations}")
         print("This may take several hours for complete optimization...")
         
-        # Create and run study
+        # Create and run study with callback for best score tracking
         try:
             import optuna
             study = optuna.create_study(
@@ -963,8 +972,13 @@ class GPUHDBSCANClusterer:
                 storage=None  # In-memory
             )
             
+            # Callback to show best score so far
+            def callback(study, trial):
+                if study.best_trial.number == trial.number:
+                    print(f"*** NEW BEST: Score={study.best_value:.1f} ***")
+            
             # Run optimization without limits - let it test all combinations
-            study.optimize(objective, show_progress_bar=True)
+            study.optimize(objective, callbacks=[callback], show_progress_bar=False)
             
             best_params = study.best_params
             best_score = study.best_value
@@ -1715,7 +1729,8 @@ class GPUHDBSCANClusterer:
                         min_samples=self.min_samples,
                         cluster_selection_epsilon=self.cluster_selection_epsilon,
                         cluster_selection_method=self.cluster_selection_method,
-                        alpha=self.alpha
+                        alpha=self.alpha,
+                        metric=self.metric
                     )
                     
                     # Convert to GPU format
@@ -1743,7 +1758,8 @@ class GPUHDBSCANClusterer:
                         min_samples=self.min_samples,
                         cluster_selection_epsilon=self.cluster_selection_epsilon,
                         cluster_selection_method=self.cluster_selection_method,
-                        alpha=self.alpha
+                        alpha=self.alpha,
+                        metric=self.metric
                     )
                     
                     # Fit and predict
@@ -3011,6 +3027,8 @@ Examples:
                 clusterer.min_samples = optimization_results['best_params']['min_samples']
                 if 'cluster_selection_epsilon' in optimization_results['best_params']:
                     clusterer.cluster_selection_epsilon = optimization_results['best_params']['cluster_selection_epsilon']
+                if 'metric' in optimization_results['best_params']:
+                    clusterer.metric = optimization_results['best_params']['metric']
                 args.pca_components = optimization_results['best_params']['pca_components'] 
                 args.normalize_per_slide = optimization_results['best_params']['normalize_per_slide']
                 
