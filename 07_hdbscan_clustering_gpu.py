@@ -865,15 +865,13 @@ class GPUHDBSCANClusterer:
     
     def optimize_with_optuna(self, 
                            features_df: pd.DataFrame, 
-                           n_trials: int = 20,
-                           timeout_minutes: int = 60) -> Dict[str, Any]:
+                           n_trials: int = 20) -> Dict[str, Any]:
         """
         Advanced parameter optimization using Optuna with multi-objective optimization.
         
         Args:
             features_df: Original features DataFrame
-            n_trials: Number of optimization trials (default: 20 for speed)
-            timeout_minutes: Maximum optimization time
+            n_trials: Number of optimization trials (default: 20)
             
         Returns:
             Dictionary with best parameters and optimization results
@@ -884,7 +882,7 @@ class GPUHDBSCANClusterer:
         
         print("\nOptuna Parameter Optimization")
         print("=" * 40)
-        print(f"Trials: {n_trials}, Timeout: {timeout_minutes}min")
+        print(f"Trials: {n_trials}")
         print("Objectives: LISI score + cluster quality")
         
         def objective(trial):
@@ -956,8 +954,7 @@ class GPUHDBSCANClusterer:
             
             study.optimize(
                 objective, 
-                n_trials=n_trials, 
-                timeout=timeout_minutes * 60,
+                n_trials=n_trials,
                 show_progress_bar=True
             )
             
@@ -2895,8 +2892,7 @@ Examples:
                        help='Use Optuna for advanced parameter optimization')
     parser.add_argument('--optuna-trials', type=int, default=20,
                        help='Number of Optuna optimization trials (default: 20)')
-    parser.add_argument('--optuna-timeout', type=int, default=60,
-                       help='Optuna optimization timeout in minutes (default: 60)')
+
     parser.add_argument('--stability-analysis', action='store_true',
                        help='Perform cluster stability analysis with bootstrap sampling')
     parser.add_argument('--stability-bootstraps', type=int, default=5,
@@ -3002,8 +2998,7 @@ Examples:
             print("\nOptuna Optimization Mode")
             optimization_results = clusterer.optimize_with_optuna(
                 features_df,
-                n_trials=args.optuna_trials,
-                timeout_minutes=args.optuna_timeout
+                n_trials=args.optuna_trials
             )
             
             if optimization_results['best_params']:
