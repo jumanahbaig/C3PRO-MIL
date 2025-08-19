@@ -806,38 +806,64 @@ class GPUHDBSCANClusterer:
         
         print("\nOptuna Comprehensive Parameter Optimization")
         print("=" * 50)
-        print("Testing all parameter combinations systematically")
+        print("Pre-calculating UMAP embeddings for efficiency...")
         print("Objectives: LISI score + cluster quality")
         
-        def objective(trial):
-            try:
-                # Practical parameter ranges for comprehensive testing
-                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
-                min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
-                umap_components = trial.suggest_categorical('umap_components', [0, 32, 50, 128])
-                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
-                metric = trial.suggest_categorical('metric', ['euclidean'])
-                normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
+        # 1. Pre-calculate UMAP embeddings for each dimension and normalization setting
+        umap_component_options = [0, 32, 50, 128]
+        normalize_options = [True, False]
+        umap_embeddings = {}
+        
+        print(f"Generating {len(umap_component_options) * len(normalize_options)} UMAP embeddings...")
+        for components in umap_component_options:
+            for normalize_per_slide in normalize_options:
+                key = (components, normalize_per_slide)
+                print(f"  -> UMAP components={components}, normalize_per_slide={normalize_per_slide}")
                 
-                # Create temporary clusterer
+                # Create temporary clusterer for preprocessing only
                 temp_clusterer = GPUHDBSCANClusterer(
-                    min_cluster_size=min_cluster_size,
-                    min_samples=min_samples,
-                    cluster_selection_epsilon=cluster_selection_epsilon,
-                    metric=metric,
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
                     random_state=self.random_state
                 )
                 
-                # Preprocess with trial parameters
-                features_processed = temp_clusterer.preprocess_features(
+                # Preprocess features with UMAP
+                umap_embeddings[key] = temp_clusterer.preprocess_features(
                     features_df,
-                    umap_components=umap_components,
-                    normalize_per_slide=normalize_per_slide
+                    umap_components=components,
+                    normalize_per_slide=normalize_per_slide,
+                    scale_features=True
+                )
+                print(f"     ✅ Generated embedding: {umap_embeddings[key].shape}")
+        
+        print(f"✅ All UMAP embeddings calculated! Now optimizing HDBSCAN parameters...")
+        
+        def objective(trial):
+            try:
+                # Choose pre-calculated embedding
+                umap_components = trial.suggest_categorical('umap_components', umap_component_options)
+                normalize_per_slide = trial.suggest_categorical('normalize_per_slide', normalize_options)
+                
+                # Get pre-calculated features
+                features_processed = umap_embeddings[(umap_components, normalize_per_slide)]
+                
+                # HDBSCAN parameters only (no more preprocessing needed!)
+                min_cluster_size = trial.suggest_categorical('min_cluster_size', [200, 500, 1000])
+                min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
+                cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
+                
+                # Create HDBSCAN clusterer (no preprocessing needed)
+                temp_clusterer = GPUHDBSCANClusterer(
+                    min_cluster_size=min_cluster_size,
+                    min_samples=min_samples,
+                    cluster_selection_epsilon=cluster_selection_epsilon,
+                    metric='euclidean',  # Fixed metric
+                    gpu_mode=self.gpu_mode,
+                    memory_limit_gb=self.memory_limit_gb,
+                    random_state=self.random_state
                 )
                 
-                # Run clustering
+                # Run clustering directly on pre-processed features
                 labels = temp_clusterer.fit_predict(features_processed)
                 analysis_results = temp_clusterer.analyze_clusters(features_df)
                 
@@ -861,7 +887,7 @@ class GPUHDBSCANClusterer:
                 score = lisi_component + cluster_component - noise_penalty
                 
                 # Clean trial output
-                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} eps={cluster_selection_epsilon:.1f} metric={metric} norm={normalize_per_slide}"
+                params_str = f"size={min_cluster_size} samples={min_samples} umap={umap_components} eps={cluster_selection_epsilon:.1f} norm={normalize_per_slide}"
                 result_str = f"LISI={mean_lisi:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
                 print(f"Test {trial.number+1:3d}: {params_str} -> {result_str}")
                 
@@ -871,17 +897,15 @@ class GPUHDBSCANClusterer:
                 logger.warning(f"Trial {trial.number} failed: {e}")
                 return -1000
         
-        # Calculate total combinations for complete grid search
+        # Calculate total combinations for complete grid search  
         min_cluster_sizes = [200, 500, 1000]                    # 3 values
-        min_samples_vals = [15, 25, 50]                         # 3 values  
-        umap_components_vals = [0, 32, 50, 128]                  # 4 values
+        min_samples_vals = [15, 25, 50]                         # 3 values
         epsilon_vals = [0.0, 1.0, 2.0]                         # 3 values
-        metric_vals = ['euclidean']                             # 1 value
-        normalize_vals = [True, False]                          # 2 values
+        # UMAP embeddings already pre-calculated: 4 components × 2 normalize = 8 embeddings
         
         total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
-                            len(umap_components_vals) * len(epsilon_vals) * 
-                            len(metric_vals) * len(normalize_vals))
+                            len(umap_component_options) * len(epsilon_vals) * 
+                            len(normalize_options))
         
         print(f"Total parameter combinations to test: {total_combinations}")
         print("This may take several hours for complete optimization...")
