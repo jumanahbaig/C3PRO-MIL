@@ -528,13 +528,6 @@ class GPUHDBSCANClusterer:
         
         pbar.close()
         
-        # Apply L2 normalization if cosine metric requested (workaround for cuML limitation)
-        if self.metric == 'cosine':
-            from sklearn.preprocessing import normalize
-            print("Applying L2 normalization for cosine distance simulation...")
-            features_reduced = normalize(features_reduced, norm='l2', axis=1)
-            print("L2 normalization: Each sample now has unit norm")
-        
         self.features_scaled = features_scaled
         self.features_reduced = features_reduced
         
@@ -823,7 +816,7 @@ class GPUHDBSCANClusterer:
                 min_samples = trial.suggest_categorical('min_samples', [15, 25, 50])
                 umap_components = trial.suggest_categorical('umap_components', [0, 32, 50, 128])
                 cluster_selection_epsilon = trial.suggest_float('cluster_selection_epsilon', 0.0, 2.0, step=1.0)
-                metric = trial.suggest_categorical('metric', ['euclidean', 'cosine'])
+                metric = trial.suggest_categorical('metric', ['euclidean'])
                 normalize_per_slide = trial.suggest_categorical('normalize_per_slide', [True, False])
                 
                 # Create temporary clusterer
@@ -883,7 +876,7 @@ class GPUHDBSCANClusterer:
         min_samples_vals = [15, 25, 50]                         # 3 values  
         umap_components_vals = [0, 32, 50, 128]                  # 4 values
         epsilon_vals = [0.0, 1.0, 2.0]                         # 3 values
-        metric_vals = ['euclidean', 'cosine']                   # 2 values
+        metric_vals = ['euclidean']                             # 1 value
         normalize_vals = [True, False]                          # 2 values
         
         total_combinations = (len(min_cluster_sizes) * len(min_samples_vals) * 
@@ -2842,7 +2835,7 @@ Examples:
     parser.add_argument('--umap-min-dist', type=float, default=0.1,
                        help='Minimum distance for UMAP (default: 0.1)')
     parser.add_argument('--umap-metric', type=str, default='euclidean',
-                       choices=['euclidean', 'manhattan', 'cosine', 'correlation'],
+                       choices=['euclidean', 'manhattan', 'correlation'],
                        help='Distance metric for UMAP (default: euclidean)')
     parser.add_argument('--no-scaling', action='store_true',
                        help='Skip feature standardization')
