@@ -265,13 +265,7 @@ class GPUHDBSCANClusterer:
                 logger.error("   CPU: pip install hdbscan")
                 sys.exit(1)
     
-    def _estimate_memory_usage(self, n_samples: int, n_features: int) -> float:
-        """Estimate memory usage in GB for given dataset size."""
-        # Rough estimation: features + distance matrix + clustering overhead
-        feature_memory = n_samples * n_features * 8 / (1024**3)  # float64
-        distance_memory = n_samples * n_samples * 4 / (1024**3)  # float32 distance matrix
-        overhead = 2.0  # Algorithm overhead
-        return feature_memory + distance_memory + overhead
+
     
     def _load_features_from_csv_dir(self, features_dir: str, test_mode: bool = False, max_test_files: int = 2) -> Tuple[pd.DataFrame, List[str]]:
         """Load and combine features from CSV directory or subdirectories."""
@@ -1705,14 +1699,6 @@ class GPUHDBSCANClusterer:
             Cluster labels (-1 for noise)
         """
         print("🔄 Starting HDBSCAN clustering...")
-        
-        # Estimate memory usage
-        estimated_memory = self._estimate_memory_usage(features.shape[0], features.shape[1])
-        print(f"📊 Estimated memory usage: {estimated_memory:.2f} GB")
-        
-        if estimated_memory > self.memory_limit_gb:
-            print(f"⚠️  Estimated memory ({estimated_memory:.2f} GB) exceeds limit ({self.memory_limit_gb} GB)")
-            print("💡 Consider reducing min_cluster_size or using sampling")
         
         # Create indeterminate progress bar for clustering
         print(f"🚀 Backend: {self.backend.upper()}")
