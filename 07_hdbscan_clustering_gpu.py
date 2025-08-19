@@ -804,10 +804,11 @@ class GPUHDBSCANClusterer:
             logger.warning("⚠️  Optuna not available. Install with: pip install optuna")
             return self.optimize_for_lisi(features_df)
         
-        print("\nOptuna Comprehensive Parameter Optimization")
-        print("=" * 50)
-        print("Memory-efficient UMAP strategy: Calculate → Test → Unload")
-        print("Objectives: LISI score + cluster quality")
+        print("\n" + "="*80)
+        print("🎯 OPTUNA COMPREHENSIVE PARAMETER OPTIMIZATION")
+        print("="*80)
+        print("Strategy: Memory-efficient UMAP (Calculate → Test → Unload)")
+        print("Objective: LISI score + cluster quality")
         
         # Memory-efficient approach: Calculate one UMAP embedding at a time
         umap_component_options = [0, 32, 50, 128]
@@ -817,49 +818,63 @@ class GPUHDBSCANClusterer:
         all_trial_results = []
         trial_counter = 0
         
-        print(f"Testing {len(umap_component_options) * len(normalize_options)} UMAP configurations...")
+        # Initialize results table
+        print(f"\nTesting {len(umap_component_options) * len(normalize_options)} UMAP configs × 9 HDBSCAN params = 48 total combinations")
+        print("\n📊 RESULTS TABLE:")
+        print("-" * 120)
+        print(f"{'Test':<4} {'UMAP':<4} {'Norm':<4} {'Size':<5} {'Samples':<7} {'LISI':<6} {'Clusters':<8} {'Noise%':<6} {'Score':<6} {'Status':<10}")
+        print("-" * 120)
         
         # Iterate through each UMAP configuration
         for components in umap_component_options:
             for normalize_per_slide in normalize_options:
-                trial_counter += 1
-                print(f"\n🔄 UMAP Config {trial_counter}/8: components={components}, normalize={normalize_per_slide}")
-                
-                # Check GPU memory before starting this configuration
+                # Check GPU memory before starting (silent check)
+                memory_warning = ""
                 if self.gpu_mode:
                     try:
                         import torch
                         if torch.cuda.is_available():
-                            memory_allocated = torch.cuda.memory_allocated() / 1e9
                             memory_reserved = torch.cuda.memory_reserved() / 1e9
                             memory_total = torch.cuda.get_device_properties(0).total_memory / 1e9
                             memory_free = memory_total - memory_reserved
-                            print(f"   📊 GPU Memory: {memory_allocated:.2f}GB used, {memory_free:.2f}GB free, {memory_total:.2f}GB total")
-                            
-                            # Warning if less than 5GB free
                             if memory_free < 5.0:
-                                print(f"   ⚠️  WARNING: Low GPU memory available ({memory_free:.2f}GB)")
+                                memory_warning = f" ⚠️({memory_free:.1f}GB free)"
                     except:
                         pass
                 
-                # 1. Calculate UMAP embedding for this configuration
+                # 1. Calculate UMAP embedding for this configuration (silent)
                 temp_clusterer = GPUHDBSCANClusterer(
                     gpu_mode=self.gpu_mode,
                     memory_limit_gb=self.memory_limit_gb,
                     random_state=self.random_state
                 )
                 
-                print(f"   -> Generating UMAP embedding...")
-                features_processed = temp_clusterer.preprocess_features(
-                    features_df,
-                    umap_components=components,
-                    normalize_per_slide=normalize_per_slide,
-                    scale_features=True
-                )
-                print(f"   ✅ Embedding shape: {features_processed.shape}")
+                try:
+                    features_processed = temp_clusterer.preprocess_features(
+                        features_df,
+                        umap_components=components,
+                        normalize_per_slide=normalize_per_slide,
+                        scale_features=True
+                    )
+                    umap_status = "✅"
+                except Exception as e:
+                    # If UMAP fails, skip all HDBSCAN tests for this config
+                    for min_cluster_size in [200, 500, 1000]:
+                        for min_samples in [15, 25, 50]:
+                            test_num = len(all_trial_results) + 1
+                            all_trial_results.append({
+                                'umap_components': components,
+                                'normalize_per_slide': normalize_per_slide,
+                                'min_cluster_size': min_cluster_size,
+                                'min_samples': min_samples,
+                                'score': -1000,
+                                'error': f"UMAP failed: {str(e)[:30]}..."
+                            })
+                            norm_str = "T" if normalize_per_slide else "F"
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'UMAP_FAIL':<10}")
+                    continue
                 
                 # 2. Test all HDBSCAN parameter combinations on this embedding
-                print(f"   -> Testing HDBSCAN parameters on this embedding...")
                 
                 for min_cluster_size in [200, 500, 1000]:
                     for min_samples in [15, 25, 50]:
@@ -909,23 +924,25 @@ class GPUHDBSCANClusterer:
                             }
                             all_trial_results.append(trial_result)
                             
-                            # Print progress
+                            # Print in table format
                             test_num = len(all_trial_results)
-                            params_str = f"size={min_cluster_size} samples={min_samples} umap={components} norm={normalize_per_slide}"
-                            result_str = f"LISI={trial_result['mean_lisi']:.2f} Clusters={n_clusters} Noise={noise_pct:.1f}% Score={score:.1f}"
-                            print(f"      Test {test_num:2d}: {params_str} -> {result_str}")
+                            norm_str = "T" if normalize_per_slide else "F"
+                            status = "✅" if score > 0 else "❌"
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {mean_lisi:<6.2f} {n_clusters:<8} {noise_pct:<6.1f} {score:<6.1f} {status:<10}")
                             
                         except Exception as e:
-                            logger.warning(f"      Trial failed: {e}")
-                            # Still add a failed result to maintain count
+                            # Add failed result in table format
                             all_trial_results.append({
                                 'umap_components': components,
                                 'normalize_per_slide': normalize_per_slide,
                                 'min_cluster_size': min_cluster_size,
                                 'min_samples': min_samples,
                                 'score': -1000,
-                                'error': str(e)
+                                'error': str(e)[:30] + "..."
                             })
+                            test_num = len(all_trial_results)
+                            norm_str = "T" if normalize_per_slide else "F"
+                            print(f"{test_num:<4} {components:<4} {norm_str:<4} {min_cluster_size:<5} {min_samples:<7} {'--':<6} {'--':<8} {'--':<6} {-1000:<6} {'FAIL':<10}")
                 
                 # 3. Aggressive GPU memory cleanup after testing this UMAP configuration
                 if self.gpu_mode:
@@ -964,36 +981,37 @@ class GPUHDBSCANClusterer:
                         except:
                             pass
                         
-                        # Check memory after cleanup
+                        # Silent cleanup - only show if there are memory issues
                         if torch.cuda.is_available():
                             memory_after = torch.cuda.memory_allocated() / 1e9
                             memory_reserved_after = torch.cuda.memory_reserved() / 1e9
-                            memory_freed = memory_before - memory_after
-                            reserved_freed = memory_reserved_before - memory_reserved_after
-                            
-                            print(f"   🧹 GPU memory cleanup: {memory_freed:.2f}GB freed, {reserved_freed:.2f}GB cache freed")
-                            print(f"   📊 Current GPU usage: {memory_after:.2f}GB allocated, {memory_reserved_after:.2f}GB reserved")
-                        else:
-                            print(f"   ✅ GPU memory aggressively cleared")
+                            # Only show cleanup info if memory warning was present
+                            if memory_warning:
+                                memory_freed = memory_before - memory_after
+                                print(f"{'':>120}🧹 Freed {memory_freed:.1f}GB")
                             
                     except Exception as e:
-                        print(f"   ⚠️ GPU cleanup warning: {e}")
+                        if memory_warning:  # Only show errors if there was a memory issue
+                            print(f"{'':>120}⚠️ Cleanup issue: {str(e)[:20]}")
                         pass
-                
-                print(f"   ✅ Completed {(components, normalize_per_slide)} configuration")
         
-        # 4. Find best result from all trials
+        # 4. Final results summary
+        print("-" * 120)
+        
         valid_results = [r for r in all_trial_results if r['score'] > -1000]
         if not valid_results:
-            logger.error("No valid clustering results found!")
+            print("❌ No valid clustering results found!")
             return {'method': 'optuna_memory_efficient', 'best_params': None, 'error': 'No valid results'}
         
         best_result = max(valid_results, key=lambda x: x['score'])
+        failed_count = len(all_trial_results) - len(valid_results)
         
-        print(f"\n🏆 BEST RESULT from {len(all_trial_results)} trials:")
-        print(f"Parameters: umap={best_result['umap_components']}, normalize={best_result['normalize_per_slide']}")
-        print(f"           size={best_result['min_cluster_size']}, samples={best_result['min_samples']}")
-        print(f"Results: LISI={best_result['mean_lisi']:.2f}, Clusters={best_result['n_clusters']}, Score={best_result['score']:.1f}")
+        print(f"\n🏆 OPTIMIZATION COMPLETE:")
+        print(f"   • Total tests: {len(all_trial_results)} ({len(valid_results)} successful, {failed_count} failed)")
+        print(f"   • Best score: {best_result['score']:.2f}")
+        print(f"   • Best params: UMAP={best_result['umap_components']}, Normalize={'T' if best_result['normalize_per_slide'] else 'F'}, Size={best_result['min_cluster_size']}, Samples={best_result['min_samples']}")
+        print(f"   • Results: LISI={best_result['mean_lisi']:.2f}, Clusters={best_result['n_clusters']}, Noise={best_result['noise_pct']:.1f}%")
+        print("="*80)
         
         return {
             'method': 'optuna_memory_efficient',
