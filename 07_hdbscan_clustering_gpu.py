@@ -608,13 +608,14 @@ class GPUHDBSCANClusterer:
         
         return features_normalized
     
-    def _analyze_slide_mixing(self, slide_distribution: Dict[int, Dict[str, int]], features_df: pd.DataFrame) -> None:
+    def _analyze_slide_mixing(self, slide_distribution: Dict[int, Dict[str, int]], features_df: pd.DataFrame, silent: bool = False) -> None:
         """
         Analyze and provide recommendations for slide mixing in clusters.
         
         Args:
             slide_distribution: Dictionary mapping cluster_id to slide counts
             features_df: Original features DataFrame
+            silent: Whether to suppress output
         """
         if not slide_distribution:
             return
@@ -1924,7 +1925,7 @@ class GPUHDBSCANClusterer:
                 slide_distribution[label_int] = slides_in_cluster
         
         # Analyze slide mixing quality
-        self._analyze_slide_mixing(slide_distribution, features_df)
+        self._analyze_slide_mixing(slide_distribution, features_df, silent)
         
         # Cluster quality metrics
         quality_metrics = {}
