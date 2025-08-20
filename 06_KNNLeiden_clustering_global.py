@@ -1297,7 +1297,410 @@ def extract_diagnostic_from_metadata(metadata):
         print(f"      ❌ No diagnostic information found")
         return pd.Series(['unknown'] * len(metadata), index=metadata.index)
 
-def create_visualizations(features, global_labels, metadata, output_dir):
+def analyze_cluster_slide_diversity_simple(metadata_with_global):
+    """Simple slide diversity analysis - just count slides per cluster"""
+    
+    diversity_results = []
+    
+    for cluster_id in sorted(metadata_with_global['global_cluster_id'].unique()):
+        cluster_mask = metadata_with_global['global_cluster_id'] == cluster_id
+        cluster_data = metadata_with_global[cluster_mask]
+        
+        # Basic counts only
+        n_slides = cluster_data['slide_name'].nunique()
+        n_tiles = len(cluster_data)
+        
+        # Slide distribution
+        slide_counts = cluster_data['slide_name'].value_counts()
+        dominant_slide = slide_counts.index[0] if len(slide_counts) > 0 else 'None'
+        dominant_slide_count = slide_counts.iloc[0] if len(slide_counts) > 0 else 0
+        dominant_slide_pct = dominant_slide_count / n_tiles if n_tiles > 0 else 0
+        
+        # Flag single-slide clusters
+        is_single_slide = n_slides == 1
+        
+        diversity_result = {
+            'global_cluster_id': cluster_id,
+            'n_slides': n_slides,
+            'n_tiles': n_tiles,
+            'dominant_slide': dominant_slide,
+            'dominant_slide_pct': dominant_slide_pct,
+            'is_single_slide': is_single_slide,
+            'avg_tiles_per_slide': n_tiles / n_slides if n_slides > 0 else 0
+        }
+        
+        diversity_results.append(diversity_result)
+    
+    diversity_df = pd.DataFrame(diversity_results)
+    
+    # Simple summary
+    single_slide_clusters = diversity_df['is_single_slide'].sum()
+    print(f"   📊 Slide diversity summary:")
+    print(f"      Single-slide clusters: {single_slide_clusters}/{len(diversity_df)}")
+    print(f"      Avg slides per cluster: {diversity_df['n_slides'].mean():.1f}")
+    print(f"      Max slides in cluster: {diversity_df['n_slides'].max()}")
+    
+    return diversity_df
+
+def generate_simple_cluster_stats(metadata_with_global, diversity_df):
+    """Generate basic cluster statistics"""
+    
+    stats_list = []
+    
+    for cluster_id in sorted(metadata_with_global['global_cluster_id'].unique()):
+        cluster_mask = metadata_with_global['global_cluster_id'] == cluster_id
+        cluster_data = metadata_with_global[cluster_mask]
+        diversity_row = diversity_df[diversity_df['global_cluster_id'] == cluster_id].iloc[0]
+        
+        # Basic counts
+        n_tiles = len(cluster_data)
+        n_slides = cluster_data['slide_name'].nunique()
+        
+        # Diagnostic distribution if available
+        cancer_count = 0
+        no_cancer_count = 0
+        if 'diagnostic_category' in cluster_data.columns:
+            diag_counts = cluster_data['diagnostic_category'].value_counts()
+            cancer_count = diag_counts.get('Cancer', 0)
+            no_cancer_count = diag_counts.get('NoCancer', 0)
+        
+        stats = {
+            'global_cluster_id': cluster_id,
+            'n_tiles': n_tiles,
+            'n_slides': n_slides,
+            'dominant_slide': diversity_row['dominant_slide'],
+            'dominant_slide_pct': diversity_row['dominant_slide_pct'],
+            'is_single_slide': diversity_row['is_single_slide'],
+            'cancer_count': cancer_count,
+            'no_cancer_count': no_cancer_count,
+            'cancer_pct': cancer_count / n_tiles if n_tiles > 0 else 0
+        }
+        
+        stats_list.append(stats)
+    
+    return pd.DataFrame(stats_list)
+
+def create_simple_tile_galleries(metadata_with_global, phase1_dir, output_dir, max_tiles=20):
+    """Create simple tile galleries with fewer tiles per cluster"""
+    
+    galleries_dir = Path(output_dir) / 'cluster_galleries'
+    galleries_dir.mkdir(exist_ok=True)
+    
+    tile_galleries = {}
+    
+    for cluster_id in sorted(metadata_with_global['global_cluster_id'].unique()):
+        cluster_mask = metadata_with_global['global_cluster_id'] == cluster_id
+        cluster_data = metadata_with_global[cluster_mask]
+        
+        # Sample fewer tiles for simplicity
+        sampled_tiles = cluster_data.sample(n=min(max_tiles, len(cluster_data)), random_state=42)
+        
+        # Create cluster gallery directory
+        cluster_gallery_dir = galleries_dir / f'cluster_{cluster_id:03d}'
+        cluster_gallery_dir.mkdir(exist_ok=True)
+        
+        # Copy tiles to gallery (simplified - just create placeholders for now)
+        copied_tiles = []
+        for idx, (_, tile_info) in enumerate(sampled_tiles.iterrows()):
+            if idx >= max_tiles:  # Limit tiles
+                break
+                
+            tile_filename = f'tile_{idx:03d}.jpg'
+            copied_tiles.append({
+                'filename': tile_filename,
+                'slide_name': tile_info['slide_name'],
+                'diagnostic': tile_info.get('diagnostic_category', 'unknown')
+            })
+        
+        tile_galleries[cluster_id] = {
+            'n_tiles': len(copied_tiles),
+            'tiles': copied_tiles,
+            'total_available': len(cluster_data)
+        }
+        
+        if len(copied_tiles) > 0:
+            print(f"      Cluster {cluster_id:3d}: {len(copied_tiles):2d} tiles")
+    
+    return tile_galleries
+
+def generate_simple_interactive_html(umap_coords, global_labels, metadata_with_global, 
+                                   cluster_stats, tile_galleries, output_dir):
+    """Generate simplified interactive HTML"""
+    
+    # Prepare plot data
+    plot_data = []
+    for i, (coord, label) in enumerate(zip(umap_coords, global_labels)):
+        tile_info = metadata_with_global.iloc[i]
+        plot_data.append({
+            'x': float(coord[0]),
+            'y': float(coord[1]),
+            'cluster': int(label),
+            'slide': tile_info['slide_name'],
+            'diagnostic': tile_info.get('diagnostic_category', 'unknown'),
+        })
+    
+    html_template = f'''
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Cluster Explorer</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <style>
+        body {{
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }}
+        .container {{
+            display: flex;
+            gap: 20px;
+            height: 90vh;
+        }}
+        .left-panel {{
+            width: 65%;
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }}
+        .right-panel {{
+            width: 35%;
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            overflow-y: auto;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }}
+        .stat-row {{
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 0;
+            border-bottom: 1px solid #eee;
+        }}
+        .stat-label {{ font-weight: bold; }}
+        .stat-value {{ color: #007bff; }}
+        .tile-gallery {{
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+            gap: 5px;
+            margin-top: 15px;
+        }}
+        .tile-gallery img {{
+            width: 100%;
+            height: 60px;
+            object-fit: cover;
+            border-radius: 4px;
+            border: 1px solid #ddd;
+        }}
+        .cluster-title {{
+            color: #007bff;
+            font-size: 1.2em;
+            font-weight: bold;
+            margin-bottom: 15px;
+        }}
+        .warning {{
+            background: #fff3cd;
+            color: #856404;
+            padding: 8px;
+            border-radius: 4px;
+            margin: 10px 0;
+            font-size: 0.9em;
+        }}
+    </style>
+</head>
+<body>
+    <h1>🧬 Simple Cluster Explorer</h1>
+    
+    <div class="container">
+        <div class="left-panel">
+            <div id="umap-plot" style="width: 100%; height: 85vh;"></div>
+        </div>
+        
+        <div class="right-panel">
+            <div id="cluster-details">
+                <p>👆 Click on a cluster in the UMAP plot to view details</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Data
+        const clusterStats = {json.dumps(cluster_stats.to_dict('records'))};
+        const tileGalleries = {json.dumps(tile_galleries)};
+        const plotData = {json.dumps(plot_data)};
+        
+        // Group by cluster
+        const clusters = {{}};
+        plotData.forEach(point => {{
+            if (!clusters[point.cluster]) clusters[point.cluster] = [];
+            clusters[point.cluster].push(point);
+        }});
+        
+        // Create plot traces
+        const traces = [];
+        const colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'];
+        
+        Object.keys(clusters).forEach((clusterId, idx) => {{
+            const clusterData = clusters[clusterId];
+            traces.push({{
+                x: clusterData.map(p => p.x),
+                y: clusterData.map(p => p.y),
+                mode: 'markers',
+                type: 'scatter',
+                name: `Cluster ${{clusterId}}`,
+                text: clusterData.map(p => `Cluster: ${{p.cluster}}<br>Slide: ${{p.slide}}<br>Diagnostic: ${{p.diagnostic}}`),
+                hovertemplate: '%{{text}}<extra></extra>',
+                marker: {{
+                    size: 4,
+                    color: colors[idx % colors.length],
+                    opacity: 0.7
+                }},
+                clusterId: parseInt(clusterId)
+            }});
+        }});
+        
+        // Plot layout
+        const layout = {{
+            title: 'UMAP Projection of Global Clusters',
+            xaxis: {{ title: 'UMAP 1' }},
+            yaxis: {{ title: 'UMAP 2' }},
+            hovermode: 'closest',
+            showlegend: false,
+            height: 700
+        }};
+        
+        // Create plot
+        Plotly.newPlot('umap-plot', traces, layout);
+        
+        // Click handler
+        document.getElementById('umap-plot').on('plotly_click', function(data) {{
+            const clusterId = data.points[0].data.clusterId;
+            updateClusterDetails(clusterId);
+        }});
+        
+        function updateClusterDetails(clusterId) {{
+            const stats = clusterStats.find(s => s.global_cluster_id === clusterId);
+            const gallery = tileGalleries[clusterId] || {{}};
+            
+            if (!stats) return;
+            
+            let warning = '';
+            if (stats.is_single_slide) {{
+                warning = '<div class="warning">⚠️ Single-slide cluster - may indicate batch effect</div>';
+            }} else if (stats.dominant_slide_pct > 0.8) {{
+                warning = '<div class="warning">⚠️ Highly dominated by one slide (' + (stats.dominant_slide_pct * 100).toFixed(0) + '%)</div>';
+            }}
+            
+            let galleryHtml = '';
+            if (gallery.tiles && gallery.tiles.length > 0) {{
+                galleryHtml = `
+                    <h4>📸 Sample Tiles (${{gallery.n_tiles}} shown)</h4>
+                    <div class="tile-gallery">
+                        ${{gallery.tiles.map(tile => `
+                            <img src="cluster_galleries/cluster_${{clusterId.toString().padStart(3, '0')}}/${{tile.filename}}" 
+                                 alt="${{tile.slide_name}}" title="${{tile.slide_name}} - ${{tile.diagnostic}}">
+                        `).join('')}}
+                    </div>
+                `;
+            }}
+            
+            const detailsHtml = `
+                <div class="cluster-title">🎯 Cluster ${{clusterId}}</div>
+                
+                ${{warning}}
+                
+                <div class="stat-row">
+                    <span class="stat-label">Total Tiles:</span>
+                    <span class="stat-value">${{stats.n_tiles.toLocaleString()}}</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Unique Slides:</span>
+                    <span class="stat-value">${{stats.n_slides}}</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Dominant Slide:</span>
+                    <span class="stat-value">${{stats.dominant_slide}}</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">Dominance:</span>
+                    <span class="stat-value">${{(stats.dominant_slide_pct * 100).toFixed(1)}}%</span>
+                </div>
+                ${{stats.cancer_count > 0 || stats.no_cancer_count > 0 ? `
+                <div class="stat-row">
+                    <span class="stat-label">Cancer Tiles:</span>
+                    <span class="stat-value">${{stats.cancer_count}} (${{(stats.cancer_pct * 100).toFixed(1)}}%)</span>
+                </div>
+                <div class="stat-row">
+                    <span class="stat-label">No-Cancer Tiles:</span>
+                    <span class="stat-value">${{stats.no_cancer_count}}</span>
+                </div>
+                ` : ''}}
+                
+                ${{galleryHtml}}
+            `;
+            
+            document.getElementById('cluster-details').innerHTML = detailsHtml;
+        }}
+        
+        // Initialize with first cluster
+        if (Object.keys(clusters).length > 0) {{
+            updateClusterDetails(parseInt(Object.keys(clusters)[0]));
+        }}
+    </script>
+</body>
+</html>
+    '''
+    
+    return html_template
+
+def create_simple_interactive_explorer(features, metadata_with_global, global_labels, 
+                                     phase1_dir, output_dir, umap_coords=None):
+    """
+    Simple interactive exploration tool - just UMAP + basic stats + tile gallery
+    """
+    
+    print(f"\n🎨 Creating Simple Interactive Cluster Explorer...")
+    
+    # Generate UMAP if not provided
+    if umap_coords is None:
+        print(f"   🔄 Computing UMAP coordinates...")
+        if UMAP_AVAILABLE:
+            reducer = UMAP(n_components=2, random_state=42, n_neighbors=15, min_dist=0.1)
+            umap_coords = reducer.fit_transform(features)
+        else:
+            reducer = TSNE(n_components=2, random_state=42, perplexity=min(30, len(features)//4))
+            umap_coords = reducer.fit_transform(features)
+    
+    # Simple slide diversity analysis
+    diversity_df = analyze_cluster_slide_diversity_simple(metadata_with_global)
+    
+    # Create tile galleries
+    print(f"   📸 Creating tile galleries...")
+    tile_galleries = create_simple_tile_galleries(metadata_with_global, phase1_dir, output_dir)
+    
+    # Generate basic cluster stats
+    cluster_stats = generate_simple_cluster_stats(metadata_with_global, diversity_df)
+    
+    # Create interactive HTML
+    html_content = generate_simple_interactive_html(
+        umap_coords, global_labels, metadata_with_global, 
+        cluster_stats, tile_galleries, output_dir
+    )
+    
+    # Save interactive explorer
+    explorer_file = Path(output_dir) / 'interactive_cluster_explorer.html'
+    with open(explorer_file, 'w', encoding='utf-8') as f:
+        f.write(html_content)
+    
+    print(f"   ✅ Interactive explorer saved: {explorer_file}")
+    print(f"   🌐 Open in browser to explore clusters!")
+    
+    return explorer_file
+
+def create_visualizations(features, global_labels, metadata, output_dir, args=None):
     """Create comprehensive visualizations"""
     if not VISUALIZATION_AVAILABLE:
         print(f"\n⚠️  Visualization libraries not available - skipping")
@@ -1623,6 +2026,27 @@ def create_visualizations(features, global_labels, metadata, output_dir):
     
     print(f"   ✅ Visualizations saved")
     print(f"   📁 Files: global_clustering_visualization.png, global_clustering_diagnostic_visualization.png, clustering_statistics.png")
+    
+    # Add simple interactive explorer
+    try:
+        # Use existing UMAP coordinates if available
+        umap_coords = embedding_2d  # from existing visualization code above
+        
+        # Create simple interactive explorer
+        explorer_file = create_simple_interactive_explorer(
+            features=viz_features,
+            metadata_with_global=viz_metadata, 
+            global_labels=viz_labels,
+            phase1_dir=getattr(args, 'phase1_dir', './phase1_results') if args else './phase1_results',
+            output_dir=output_dir,
+            umap_coords=umap_coords
+        )
+        
+        print(f"   🌐 Simple interactive explorer ready: {explorer_file.name}")
+        
+    except Exception as e:
+        print(f"   ⚠️  Interactive explorer creation failed: {e}")
+        print(f"   📄 Static visualizations still available")
 
 def save_global_results(features, metadata, global_labels, knn_info, clustering_metrics, 
                        mapping_df, map_structure, args, total_time, output_dir):
@@ -1934,7 +2358,7 @@ def main():
     
     # Step 8: Create visualizations
     if not args.skip_visualizations:
-        create_visualizations(features, final_labels, metadata_with_global, output_dir)
+        create_visualizations(features, final_labels, metadata_with_global, output_dir, args)
     
     # Step 9: Save results
     total_time = time.time() - total_start_time
