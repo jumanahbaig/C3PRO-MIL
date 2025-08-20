@@ -51,6 +51,7 @@ warnings.filterwarnings("ignore")
 try:
     from sklearn.metrics.pairwise import pairwise_distances
     from scipy.spatial.distance import pdist, squareform
+    import re  # For filename pattern analysis
     LISI_AVAILABLE = True
     print("LISI score computation available")
 except ImportError:
@@ -960,6 +961,177 @@ def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_reso
     
     return high_labels, high_metrics
 
+def extract_coordinates_from_filename(filename):
+    """
+    Extract centroid coordinates from tile filename
+    Format: cell_{centroidX}_{centroidY}_{counter}.jpg
+    Example: cell_10000_22120_025127.jpg -> X=10000, Y=22120, counter=25127
+    """
+    import os
+    
+    # Get just the filename without path
+    basename = os.path.basename(str(filename))
+    
+    # Extract coordinates using regex
+    # Pattern: cell_{X}_{Y}_{counter}.jpg
+    pattern = r'cell_(\d+)_(\d+)_(\d+)\.jpg'
+    match = re.match(pattern, basename)
+    
+    if match:
+        centroid_x = int(match.group(1))
+        centroid_y = int(match.group(2))
+        counter = int(match.group(3))
+        
+        return {
+            'centroid_x': centroid_x,
+            'centroid_y': centroid_y,
+            'counter': counter
+        }
+    else:
+        # Fallback: try to extract any numbers from filename
+        numbers = re.findall(r'\d+', basename)
+        if len(numbers) >= 3:
+            return {
+                'centroid_x': int(numbers[-3]),
+                'centroid_y': int(numbers[-2]),
+                'counter': int(numbers[-1])
+            }
+        else:
+            return {
+                'centroid_x': -1,
+                'centroid_y': -1,
+                'counter': -1
+            }
+
+def detect_adjacent_tiles_cluster(cluster_info, adjacency_threshold=50):
+    """
+    Detect if a cluster contains predominantly adjacent/similar tiles
+    
+    Args:
+        cluster_info: DataFrame with tile information for the cluster
+        adjacency_threshold: Distance threshold to consider tiles as adjacent (in pixels)
+    
+    Returns:
+        dict with adjacency analysis results
+    """
+    n_tiles = len(cluster_info)
+    
+    if n_tiles < 3:  # Too few tiles to determine adjacency
+        return {
+            'is_adjacent_cluster': False,
+            'adjacency_ratio': 0.0,
+            'n_tiles': n_tiles,
+            'mean_distance': None,
+            'reason': 'insufficient_tiles'
+        }
+    
+    # Try to get spatial coordinates
+    coords = None
+    
+    # Method 1: Check if coordinates are already in columns
+    if 'centroid_x' in cluster_info.columns and 'centroid_y' in cluster_info.columns:
+        coords = cluster_info[['centroid_x', 'centroid_y']].values
+    
+    # Method 2: Extract coordinates from filenames
+    elif 'tile_filename' in cluster_info.columns:
+        extracted_coords = []
+        for filename in cluster_info['tile_filename']:
+            coord_data = extract_coordinates_from_filename(filename)
+            if coord_data['centroid_x'] != -1 and coord_data['centroid_y'] != -1:
+                extracted_coords.append([coord_data['centroid_x'], coord_data['centroid_y']])
+            else:
+                extracted_coords = None
+                break
+        
+        if extracted_coords and len(extracted_coords) == n_tiles:
+            coords = np.array(extracted_coords)
+    
+    # Spatial coordinate analysis
+    if coords is not None:
+        # Calculate pairwise distances between all tiles
+        try:
+            from scipy.spatial.distance import pdist, squareform
+            distances = squareform(pdist(coords, metric='euclidean'))
+        except ImportError:
+            # Fallback to manual distance calculation if scipy not available
+            distances = np.zeros((n_tiles, n_tiles))
+            for i in range(n_tiles):
+                for j in range(i + 1, n_tiles):
+                    dist = np.linalg.norm(coords[i] - coords[j])
+                    distances[i, j] = distances[j, i] = dist
+        
+        # Count adjacent pairs (excluding self-comparison)
+        adjacent_pairs = 0
+        total_pairs = 0
+        
+        for i in range(n_tiles):
+            for j in range(i + 1, n_tiles):
+                total_pairs += 1
+                if distances[i, j] <= adjacency_threshold:
+                    adjacent_pairs += 1
+        
+        adjacency_ratio = adjacent_pairs / total_pairs if total_pairs > 0 else 0
+        mean_distance = np.mean(distances[np.triu_indices(len(distances), k=1)])
+        
+        # Consider cluster as "adjacent" if >70% of tile pairs are within threshold
+        is_adjacent = adjacency_ratio > 0.7
+        
+        return {
+            'is_adjacent_cluster': is_adjacent,
+            'adjacency_ratio': adjacency_ratio,
+            'n_tiles': n_tiles,
+            'mean_distance': mean_distance,
+            'adjacent_pairs': adjacent_pairs,
+            'total_pairs': total_pairs,
+            'adjacency_threshold': adjacency_threshold,
+            'reason': 'spatial_analysis'
+        }
+    
+    # Fallback: filename-based detection for sequential tiles
+    elif 'tile_filename' in cluster_info.columns:
+        filenames = cluster_info['tile_filename'].values
+        
+        # Extract numeric parts from filenames to detect sequential naming
+        numeric_parts = []
+        for filename in filenames:
+            # Extract all numbers from filename
+            numbers = re.findall(r'\d+', str(filename))
+            if numbers:
+                # Use the last number (usually the tile counter)
+                numeric_parts.append(int(numbers[-1]))
+        
+        if len(numeric_parts) >= 3:
+            # Sort and check for sequential patterns
+            sorted_numbers = sorted(numeric_parts)
+            sequential_count = 0
+            
+            for i in range(len(sorted_numbers) - 1):
+                if sorted_numbers[i + 1] - sorted_numbers[i] <= 2:  # Allow gap of 2
+                    sequential_count += 1
+            
+            sequentiality_ratio = sequential_count / (len(sorted_numbers) - 1)
+            
+            # Consider cluster as "adjacent" if >60% of tiles are sequential
+            is_adjacent = sequentiality_ratio > 0.6
+            
+            return {
+                'is_adjacent_cluster': is_adjacent,
+                'adjacency_ratio': sequentiality_ratio,
+                'n_tiles': n_tiles,
+                'mean_distance': None,
+                'sequential_tiles': sequential_count,
+                'reason': 'filename_analysis'
+            }
+    
+    # No spatial or filename information available
+    return {
+        'is_adjacent_cluster': False,
+        'adjacency_ratio': 0.0,
+        'n_tiles': n_tiles,
+        'mean_distance': None,
+        'reason': 'no_spatial_info'
+    }
+
 def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n_samples=200):
     """Sample representative tiles from each cluster with spatial diversity"""
     print(f"   Sampling {n_samples} tiles per cluster with spatial diversity...")
@@ -967,6 +1139,7 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
     unique_clusters = np.unique(leiden_labels)
     sampled_data = {}
     total_sampled = 0
+    cluster_adjacency_stats = {}
     
     for cluster_id in unique_clusters:
         cluster_mask = leiden_labels == cluster_id
@@ -975,6 +1148,13 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
         
         # Get cluster tiles information
         cluster_info = sample_info_slide.iloc[cluster_indices].copy()
+        
+        # Detect if cluster contains adjacent tiles
+        adjacency_analysis = detect_adjacent_tiles_cluster(cluster_info)
+        cluster_adjacency_stats[cluster_id] = adjacency_analysis
+        
+        if adjacency_analysis['is_adjacent_cluster']:
+            print(f"      ⚠️  Cluster {cluster_id}: Detected adjacent tiles (ratio: {adjacency_analysis['adjacency_ratio']:.2f})")
         
         # Strategy for diverse sampling
         if cluster_size >= n_samples:
@@ -996,14 +1176,20 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
             'features': sampled_features,
             'sample_info': sampled_info,
             'cluster_size': cluster_size,
-            'n_sampled': len(sampled_indices)
+            'n_sampled': len(sampled_indices),
+            'adjacency_analysis': adjacency_analysis
         }
         
         total_sampled += len(sampled_indices)
     
     print(f"   Sampling completed: {total_sampled:,} tiles from {len(unique_clusters)} clusters")
     
-    return sampled_data
+    # Report adjacency findings
+    adjacent_clusters = [cid for cid, stats in cluster_adjacency_stats.items() if stats['is_adjacent_cluster']]
+    if adjacent_clusters:
+        print(f"   ⚠️  Adjacent clusters detected: {len(adjacent_clusters)}/{len(unique_clusters)} clusters")
+    
+    return sampled_data, cluster_adjacency_stats
 
 def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
     """Sample tiles with spatial diversity to avoid adjacent/similar tiles"""
@@ -1431,7 +1617,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Step 4: Sample representative tiles from final clusters
         print(f"\nStep 4: Tile Sampling from Final Clusters")
         final_labels = all_high_labels
-        sampled_data = sample_tiles_per_cluster(
+        sampled_data, cluster_adjacency_stats = sample_tiles_per_cluster(
             final_labels, 
             sample_info_slide, 
             features_slide, 
@@ -1440,6 +1626,20 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         
         # Calculate timing before building metrics
         slide_time = time.time() - slide_start_time
+        
+        # Calculate cluster size statistics
+        cluster_sizes = [sampled_data[cid]['cluster_size'] for cid in sampled_data.keys()]
+        largest_cluster_size = max(cluster_sizes) if cluster_sizes else 0
+        smallest_cluster_size = min(cluster_sizes) if cluster_sizes else 0
+        
+        # Get best LISI score from crude optimization
+        best_lisi_score = max([opt['normalized_lisi'] for opt in crude_optimization if 'normalized_lisi' in opt], default=0.0)
+        
+        # Calculate high resolution used
+        high_resolution_used = optimal_crude_resolution * args.high_resolution_factor
+        
+        # Count adjacent clusters
+        adjacent_clusters_count = sum(1 for stats in cluster_adjacency_stats.values() if stats['is_adjacent_cluster'])
         
         # Combine metrics
         slide_metrics = {
@@ -1453,12 +1653,23 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'crude_clustering': {
                 'optimal_resolution': optimal_crude_resolution,
                 'n_crude_clusters': len(unique_crude_clusters),
-                'optimization_results': crude_optimization
+                'optimization_results': crude_optimization,
+                'best_lisi_score': best_lisi_score
             },
             'high_clustering': {
                 'resolution_factor': args.high_resolution_factor,
+                'high_resolution_used': high_resolution_used,
                 'n_final_clusters': len(np.unique(final_labels)),
-                'clustering_results': high_clustering_results
+                'clustering_results': high_clustering_results,
+                'largest_cluster_size': largest_cluster_size,
+                'smallest_cluster_size': smallest_cluster_size,
+                'cluster_sizes': cluster_sizes
+            },
+            'adjacency_analysis': {
+                'adjacent_clusters_count': adjacent_clusters_count,
+                'total_clusters': len(cluster_adjacency_stats),
+                'adjacent_ratio': adjacent_clusters_count / len(cluster_adjacency_stats) if cluster_adjacency_stats else 0.0,
+                'cluster_adjacency_details': cluster_adjacency_stats
             },
             'clustering_method': 'crude_high'
         }
@@ -1563,6 +1774,17 @@ def save_global_results(all_results, args, total_time):
             'total_sampled_tiles': len(global_tiles_df),
             'total_clusters_found': sum(r['metrics']['high_clustering']['n_final_clusters'] for r in successful_slides),
             'average_clusters_per_slide': np.mean([r['metrics']['high_clustering']['n_final_clusters'] for r in successful_slides]) if successful_slides else 0,
+            # Adjacency statistics
+            'total_adjacent_clusters': sum(r['metrics']['adjacency_analysis']['adjacent_clusters_count'] for r in successful_slides),
+            'slides_with_adjacent_clusters': sum(1 for r in successful_slides if r['metrics']['adjacency_analysis']['adjacent_clusters_count'] > 0),
+            'average_adjacent_clusters_per_slide': np.mean([r['metrics']['adjacency_analysis']['adjacent_clusters_count'] for r in successful_slides]) if successful_slides else 0,
+            # LISI score statistics
+            'average_lisi_score': np.mean([r['metrics']['crude_clustering']['best_lisi_score'] for r in successful_slides]) if successful_slides else 0,
+            'min_lisi_score': min([r['metrics']['crude_clustering']['best_lisi_score'] for r in successful_slides]) if successful_slides else 0,
+            'max_lisi_score': max([r['metrics']['crude_clustering']['best_lisi_score'] for r in successful_slides]) if successful_slides else 0,
+            # Cluster size statistics
+            'average_largest_cluster_size': np.mean([r['metrics']['high_clustering']['largest_cluster_size'] for r in successful_slides]) if successful_slides else 0,
+            'average_smallest_cluster_size': np.mean([r['metrics']['high_clustering']['smallest_cluster_size'] for r in successful_slides]) if successful_slides else 0,
             **diagnostic_stats  # Add diagnostic statistics if available
         },
         'slide_results': []
@@ -1578,11 +1800,32 @@ def save_global_results(all_results, args, total_time):
         }
         
         if result['success']:
+            metrics = result['metrics']
             slide_summary.update({
-                'total_cells': result['metrics']['total_cells'],
-                'n_clusters': result['metrics']['high_clustering']['n_final_clusters'],
-                'clustering_time': result['metrics'].get('clustering_time', 0),
-                'method': result['metrics'].get('method', result['metrics']['clustering_method'])
+                'total_cells': metrics['total_cells'],
+                'n_clusters': metrics['high_clustering']['n_final_clusters'],
+                'clustering_time': metrics.get('clustering_time', 0),
+                'method': metrics.get('method', metrics['clustering_method']),
+                # Crude clustering details
+                'crude_resolution': metrics['crude_clustering']['optimal_resolution'],
+                'crude_lisi_score': metrics['crude_clustering']['best_lisi_score'],
+                'n_crude_clusters': metrics['crude_clustering']['n_crude_clusters'],
+                # High resolution clustering details
+                'high_resolution_factor': metrics['high_clustering']['resolution_factor'],
+                'high_resolution_used': metrics['high_clustering']['high_resolution_used'],
+                'largest_cluster_size': metrics['high_clustering']['largest_cluster_size'],
+                'smallest_cluster_size': metrics['high_clustering']['smallest_cluster_size'],
+                # Adjacency analysis
+                'adjacent_clusters_count': metrics['adjacency_analysis']['adjacent_clusters_count'],
+                'adjacent_clusters_ratio': metrics['adjacency_analysis']['adjacent_ratio'],
+                'has_adjacent_clusters': metrics['adjacency_analysis']['adjacent_clusters_count'] > 0,
+                # Cluster size distribution summary
+                'cluster_size_stats': {
+                    'mean_size': np.mean(metrics['high_clustering']['cluster_sizes']) if metrics['high_clustering']['cluster_sizes'] else 0,
+                    'median_size': np.median(metrics['high_clustering']['cluster_sizes']) if metrics['high_clustering']['cluster_sizes'] else 0,
+                    'std_size': np.std(metrics['high_clustering']['cluster_sizes']) if metrics['high_clustering']['cluster_sizes'] else 0,
+                    'size_range': metrics['high_clustering']['largest_cluster_size'] - metrics['high_clustering']['smallest_cluster_size']
+                }
             })
         else:
             slide_summary['error'] = result['error']
@@ -1600,6 +1843,19 @@ def save_global_results(all_results, args, total_time):
     print(f"   📊 Total clusters found: {phase1_metadata['results_summary']['total_clusters_found']:,}")
     print(f"   📊 Average clusters/slide: {phase1_metadata['results_summary']['average_clusters_per_slide']:.1f}")
     print(f"   ⏱️  Total processing time: {total_time/60:.1f} minutes")
+    
+    print(f"\n📊 CLUSTERING QUALITY METRICS:")
+    print(f"   📊 Average LISI score: {phase1_metadata['results_summary']['average_lisi_score']:.3f}")
+    print(f"   📊 LISI score range: {phase1_metadata['results_summary']['min_lisi_score']:.3f} - {phase1_metadata['results_summary']['max_lisi_score']:.3f}")
+    print(f"   📊 Average largest cluster: {phase1_metadata['results_summary']['average_largest_cluster_size']:.0f} tiles")
+    print(f"   📊 Average smallest cluster: {phase1_metadata['results_summary']['average_smallest_cluster_size']:.0f} tiles")
+    
+    print(f"\n⚠️  ADJACENCY ANALYSIS:")
+    print(f"   📊 Total adjacent clusters: {phase1_metadata['results_summary']['total_adjacent_clusters']:,}")
+    print(f"   📊 Slides with adjacent clusters: {phase1_metadata['results_summary']['slides_with_adjacent_clusters']}/{len(successful_slides)}")
+    print(f"   📊 Average adjacent clusters/slide: {phase1_metadata['results_summary']['average_adjacent_clusters_per_slide']:.1f}")
+    if phase1_metadata['results_summary']['total_adjacent_clusters'] > 0:
+        print(f"   ⚠️  WARNING: Some clusters may contain adjacent/duplicate tiles!")
     
     # Display diagnostic statistics if available
     if diagnostic_stats and 'diagnostic_distribution' in diagnostic_stats:
