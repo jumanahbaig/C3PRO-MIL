@@ -9,13 +9,13 @@ This script processes each slide individually with a two-stage clustering approa
 4. Representative tile sampling for Phase 2 global consolidation
 
 Usage:
-    python lambda_KNNLeiden_clustering_per_slide.py \
+    python 06_KNNLeiden_clustering_per_slide.py \
         --features-dir ./output/features/ \
         --k-neighbors 30 \
         --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
         --high-resolution-factor 2.0 \
         --samples-per-cluster 50 \
-        --output-dir phase1_results \
+        --output-dir ./output/phase1_results_KNN_Leiden \
         --gpu-mode
 
 Key Features:
@@ -1265,8 +1265,13 @@ def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
                 noise = np.random.randint(-min(5, total_tiles//10), min(5, total_tiles//10))
                 selected_positions[i] = max(0, min(total_tiles-1, selected_positions[i] + noise))
             
-            selected_original_indices = sorted_df.iloc[selected_positions]['index'].values
-            return cluster_indices[selected_original_indices]
+            # Get the corresponding cluster_indices directly from the positions in the sorted DataFrame
+            selected_cluster_indices = []
+            for pos in selected_positions:
+                # pos is the position in the sorted DataFrame, which corresponds to cluster_indices[pos]
+                selected_cluster_indices.append(cluster_indices[pos])
+            
+            return np.array(selected_cluster_indices)
         
         else:
             # Pure random fallback
