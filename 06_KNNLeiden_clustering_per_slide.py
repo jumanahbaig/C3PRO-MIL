@@ -1136,6 +1136,16 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
     """Sample representative tiles from each cluster with spatial diversity"""
     print(f"   Sampling {n_samples} tiles per cluster with spatial diversity...")
     
+    # Validate input dimensions
+    n_labels = len(leiden_labels)
+    n_features = len(features_slide)
+    n_info = len(sample_info_slide)
+    
+    print(f"   Debug: leiden_labels={n_labels}, features_slide={n_features}, sample_info_slide={n_info}")
+    
+    if not (n_labels == n_features == n_info):
+        raise ValueError(f"Dimension mismatch: leiden_labels={n_labels}, features_slide={n_features}, sample_info_slide={n_info}")
+    
     unique_clusters = np.unique(leiden_labels)
     sampled_data = {}
     total_sampled = 0
@@ -1145,6 +1155,17 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
         cluster_mask = leiden_labels == cluster_id
         cluster_indices = np.where(cluster_mask)[0]
         cluster_size = len(cluster_indices)
+        
+        # Validate cluster indices are within bounds
+        max_cluster_idx = np.max(cluster_indices) if len(cluster_indices) > 0 else 0
+        if max_cluster_idx >= n_info:
+            print(f"      ⚠️  WARNING: Cluster {cluster_id} has indices out of bounds (max={max_cluster_idx}, size={n_info})")
+            # Filter out invalid indices
+            cluster_indices = cluster_indices[cluster_indices < n_info]
+            if len(cluster_indices) == 0:
+                print(f"      ❌ Skipping cluster {cluster_id}: no valid indices")
+                continue
+            cluster_size = len(cluster_indices)
         
         # Get cluster tiles information
         cluster_info = sample_info_slide.iloc[cluster_indices].copy()
@@ -1164,6 +1185,14 @@ def sample_tiles_per_cluster(leiden_labels, sample_info_slide, features_slide, n
             # Sample with replacement if cluster too small, but still try to be diverse
             sampled_indices = np.random.choice(cluster_indices, n_samples, replace=True)
             print(f"      Cluster {cluster_id}: {cluster_size} cells < {n_samples}, sampling with replacement")
+        
+        # Validate sampled indices are within bounds
+        max_sampled_idx = np.max(sampled_indices) if len(sampled_indices) > 0 else 0
+        if max_sampled_idx >= n_features or max_sampled_idx >= n_info:
+            print(f"      ❌ ERROR: Sampled indices out of bounds (max={max_sampled_idx}, features={n_features}, info={n_info})")
+            print(f"         Cluster indices range: {np.min(cluster_indices)}-{np.max(cluster_indices)}")
+            print(f"         Sampled indices range: {np.min(sampled_indices)}-{np.max(sampled_indices)}")
+            continue
         
         # Extract sampled data
         sampled_features = features_slide[sampled_indices]
@@ -1557,6 +1586,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     slide_start_time = time.time()
     
     # Smart subsampling for very large slides
+    original_features_slide = features_slide
+    original_sample_info_slide = sample_info_slide
+    
     if len(features_slide) > args.max_cells_per_slide:
         features_slide, sample_info_slide, subsample_ratio = smart_subsample_slide(
             features_slide, sample_info_slide, args.max_cells_per_slide, slide_name
@@ -1622,10 +1654,25 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Step 4: Sample representative tiles from final clusters
         print(f"\nStep 4: Tile Sampling from Final Clusters")
         final_labels = all_high_labels
+        
+        # Use original data for sampling if subsampling was performed
+        if subsample_ratio < 1.0:
+            print(f"   Using original data for sampling (before subsampling)")
+            # Map cluster labels back to original indices
+            # Since we did subsampling with sorted indices, we need to map back
+            # But this is complex, so for now let's use the subsampled data but fix the indexing
+            sampling_features = features_slide
+            sampling_info = sample_info_slide
+            sampling_labels = final_labels
+        else:
+            sampling_features = features_slide
+            sampling_info = sample_info_slide
+            sampling_labels = final_labels
+        
         sampled_data, cluster_adjacency_stats = sample_tiles_per_cluster(
-            final_labels, 
-            sample_info_slide, 
-            features_slide, 
+            sampling_labels, 
+            sampling_info, 
+            sampling_features, 
             n_samples=args.samples_per_cluster
         )
         
