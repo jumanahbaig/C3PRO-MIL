@@ -340,12 +340,36 @@ parameter_optimization_results/
 
 ---
 
-#### 4a. Traditional UMAP + K-means Clustering
+#### 4a. UMAP + K-means Clustering (Single GPU)
 ```bash
-python 05_clustering_analysis_phase1.py \
-    --features_dir ./output/features \
-    --output_dir ./output/clustering_results
+# Basic clustering with default parameters (3D UMAP)
+python 05_UMAPKmeans_LL.py --npz-file features.npz --k 40
+
+# Custom UMAP parameters with larger sample and 2D visualization
+python 05_UMAPKmeans_LL.py --npz-file features.npz --k 200 \
+    --umap-sample-size 500000 --umap-neighbors 30 --umap-min-dist 0.05 --umap-dimensions 2
+
+# High-memory processing with larger chunks and 5D UMAP for better granularity
+python 05_UMAPKmeans_LL.py --npz-file features.npz --k 100 \
+    --chunk-size-gb 15 --umap-sample-size 1000000 --umap-dimensions 5
+
+# Use cached data for faster subsequent runs
+python 05_UMAPKmeans_LL.py --use-cache --k 50 --umap-dimensions 10
 ```
+
+**🎯 Key Features (2024 Update)**:
+- **Single GPU optimized**: Removed multi-GPU complexity for better readability
+- **Flexible UMAP dimensions**: 1D-20D+ support with adaptive visualizations
+- **Memory efficient**: Chunked processing with aggressive GPU cleanup
+- **Enhanced granularity**: Support for larger sample sizes on H100 GPUs
+- **Clean output**: Reduced emojis and verbose logging for production use
+- **Comprehensive documentation**: Clear usage examples and parameter descriptions
+
+**📊 UMAP Dimension Guidelines**:
+- **2D**: Best for visualization, faster processing
+- **3D**: Good balance of visualization and information preservation
+- **5-10D**: Higher granularity clustering, more biological detail
+- **10D+**: Maximum information retention, may require larger sample sizes
 
 #### 4b. Lambda Labs Cloud GPU (Complete Guide) 🚀
 
@@ -364,11 +388,11 @@ ssh ubuntu@YOUR_LAMBDA_IP
 source activate_gpu_env.sh
 python quick_test.py --npz-file your_file.npz
 
-# 4. Run clustering
-python lambda_labs_clustering.py --npz-file your_file.npz --k 40
+# 4. Run clustering (NEW: Single GPU optimized script)
+python 05_UMAPKmeans_LL.py --npz-file your_file.npz --k 40
 
 # 5. Download results
-scp -r ubuntu@YOUR_LAMBDA_IP:~/lambda_clustering_results/ ./
+scp -r ubuntu@YOUR_LAMBDA_IP:~/clustering_results/ ./
 ```
 
 ##### Instance Recommendations
@@ -380,22 +404,23 @@ scp -r ubuntu@YOUR_LAMBDA_IP:~/lambda_clustering_results/ ./
 | 20-100M cells | 1x A100 | 80GB | $1.85 | $4-8 | 40min |
 | **100GB+ datasets** | **8x A100** | **320GB** | **$8-12** | **$20-35** | **2-3h** |
 
-##### Multi-GPU for Large Datasets (137GB+)
-For very large datasets, use multi-GPU processing:
+##### Large Datasets Processing (137GB+)
+For very large datasets, use the optimized single GPU script with larger chunks:
 
 ```bash
-# For 100GB+ datasets - use multi-GPU mode
-python lambda_labs_clustering.py \
+# For 100GB+ datasets - optimized single GPU with large chunks
+python 05_UMAPKmeans_LL.py \
     --npz-file your_large_file.npz \
-    --multi-gpu \
     --chunk-size-gb 25 \
-    --k 40
+    --k 40 \
+    --umap-sample-size 1000000 \
+    --umap-dimensions 5
 
 # Features:
-# ✅ No sampling required - processes entire dataset
-# ✅ Distributed GPU computing across 4-8 GPUs  
 # ✅ Memory-efficient chunked processing
-# ✅ Automatic fallback to single GPU if needed
+# ✅ Large UMAP sample sizes for better granularity
+# ✅ Flexible dimensions for enhanced clustering
+# ✅ Aggressive GPU memory cleanup
 ```
 
 ##### Transfer from Remote Server
@@ -414,17 +439,20 @@ If your data is on a remote server:
 
 ##### Command Options
 ```bash
-# Basic usage (auto-detects best mode)
-python lambda_labs_clustering.py --npz-file file.npz
+# Basic usage with default parameters
+python 05_UMAPKmeans_LL.py --npz-file file.npz
 
-# Advanced options
-python lambda_labs_clustering.py \
+# Advanced options with UMAP parameters
+python 05_UMAPKmeans_LL.py \
     --npz-file file.npz \
     --k 40 \                           # Number of clusters
-    --multi-gpu \                      # Force multi-GPU mode
     --chunk-size-gb 20 \               # Memory per chunk  
     --output-dir results \             # Output directory
-    --skip-viz \                       # Skip visualizations (faster)
+    --umap-sample-size 500000 \        # UMAP sample size
+    --umap-neighbors 30 \              # UMAP neighbors
+    --umap-min-dist 0.05 \             # UMAP min distance
+    --umap-dimensions 5 \              # UMAP dimensions
+    --kmeans-n-init 20 \               # KMeans initializations
     --use-cache \                      # Use cached data (2nd run)
     --cache-file data_cache.pkl        # Cache file location
 ```
@@ -434,11 +462,12 @@ For testing different parameters on the same dataset:
 
 ```bash
 # First run - creates cache automatically
-python lambda_labs_clustering.py --npz-file large_file.npz --k 30
+python 05_UMAPKmeans_LL.py --npz-file large_file.npz --k 30
 
 # Subsequent runs - use cache (skip 20min data loading!)
-python lambda_labs_clustering.py --use-cache --k 40
-python lambda_labs_clustering.py --use-cache --k 50
+python 05_UMAPKmeans_LL.py --use-cache --k 40
+python 05_UMAPKmeans_LL.py --use-cache --k 50 --umap-dimensions 2
+python 05_UMAPKmeans_LL.py --use-cache --k 100 --umap-dimensions 10
 ```
 
 ##### Troubleshooting
@@ -459,8 +488,11 @@ mamba install -c rapidsai cuml=22.12 cupy -y
 # Reduce chunk size
 --chunk-size-gb 10
 
-# Or increase sampling for UMAP
---max-umap-samples 1000000
+# Or reduce UMAP sample size
+--umap-sample-size 100000
+
+# Or reduce UMAP dimensions
+--umap-dimensions 2
 ```
 
 **"Upload too slow"**
@@ -816,7 +848,7 @@ The following files enable GPU clustering on Lambda Labs cloud instances:
 
 | File | Description |
 |------|-------------|
-| `lambda_labs_clustering.py` | Main GPU clustering script with multi-GPU support |
+| `05_UMAPKmeans_LL.py` | **NEW!** Main single GPU clustering script with UMAP dimensions support |
 | `lambda_setup.sh` | Automated environment setup (cuML, RAPIDS, dependencies) |
 | `upload_to_lambda.sh` | Standard file upload script with progress tracking |
 | `upload_to_lambda_custom.sh` | Server-to-server transfer script for large files |
@@ -827,10 +859,11 @@ The following files enable GPU clustering on Lambda Labs cloud instances:
 
 ### Benefits of Lambda Labs GPU
 - **Cost**: $1-35 total for clustering (vs $1000+ for local GPU)
-- **Speed**: Multi-GPU A100s process 200M+ cells in 2-3 hours
-- **Scalability**: Handle 100GB+ datasets without sampling
-- **Multi-GPU**: Distributed processing across 4-8 GPUs
+- **Speed**: Single GPU A100s process 200M+ cells in 2-3 hours
+- **Scalability**: Handle 100GB+ datasets with chunked processing
+- **Memory Efficiency**: Optimized single GPU with aggressive cleanup
 - **Convenience**: No local GPU setup required
+- **Flexibility**: Support for 1D-20D+ UMAP dimensions
 
 ## 🔧 Configuration
 
