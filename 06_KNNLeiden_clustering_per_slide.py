@@ -850,7 +850,7 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
 
 def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_neighbors_list, crude_resolutions, use_gpu=True):
     """
-    Perform crude clustering with multiple K neighbors and resolutions, optimizing LISI
+    Perform crude clustering optimization with multiple K neighbors and resolutions (TESTING ONLY)
     
     Args:
         features_slide: feature matrix for the slide
@@ -860,16 +860,16 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
         use_gpu: whether to use GPU acceleration
     
     Returns:
-        optimal_k, optimal_resolution, best_crude_labels, optimization_results
+        optimal_k, optimal_resolution, optimization_results (no clustering labels)
     """
-    print(f"   Testing K neighbors: {k_neighbors_list}")
-    print(f"   Testing crude clustering resolutions: {crude_resolutions}")
+    print(f"   🧪 OPTIMIZATION MODE: Testing K neighbors: {k_neighbors_list}")
+    print(f"   🧪 OPTIMIZATION MODE: Testing crude clustering resolutions: {crude_resolutions}")
+    print(f"   ⚠️  No results will be saved during optimization phase")
     
     optimization_results = []
     best_score = -np.inf
     optimal_k = k_neighbors_list[0]
     optimal_resolution = crude_resolutions[0]
-    best_crude_labels = None
     
     for k_neighbors in k_neighbors_list:
         print(f"      Testing K={k_neighbors}...")
@@ -908,13 +908,57 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                     best_score = score
                     optimal_k = k_neighbors
                     optimal_resolution = resolution
-                    best_crude_labels = leiden_labels.copy()
             else:
                 print(f"            LISI computation failed")
     
-    print(f"   Optimal combination: K={optimal_k}, resolution={optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
+    print(f"   🎯 Optimal combination: K={optimal_k}, resolution={optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
+    print(f"   ✅ Optimization complete. Will now run final clustering with optimal parameters.")
     
-    return optimal_k, optimal_resolution, best_crude_labels, optimization_results
+    return optimal_k, optimal_resolution, optimization_results
+
+def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k, optimal_resolution, use_gpu=True):
+    """
+    Perform final crude clustering with optimal parameters found during optimization
+    
+    Args:
+        features_slide: feature matrix for the slide
+        sample_info_slide: sample info DataFrame for the slide
+        optimal_k: optimal K neighbors from optimization
+        optimal_resolution: optimal resolution from optimization
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        crude_labels, final_metrics
+    """
+    print(f"   🎯 FINAL CLUSTERING: K={optimal_k}, resolution={optimal_resolution:.1f}")
+    
+    # Create scanpy object and compute neighbors with optimal K
+    adata = create_scanpy_object(features_slide, sample_info_slide, optimal_k, use_gpu=use_gpu)
+    
+    # Perform clustering with optimal resolution
+    crude_labels, clustering_metrics = perform_leiden_clustering(
+        adata, resolution=optimal_resolution, use_gpu=use_gpu
+    )
+    
+    # Compute final LISI scores
+    lisi_metrics = evaluate_clustering_with_lisi(
+        adata.X, crude_labels, k_neighbors=optimal_k, use_gpu=use_gpu
+    )
+    
+    final_metrics = {
+        'optimal_k': optimal_k,
+        'optimal_resolution': optimal_resolution,
+        'n_crude_clusters': len(np.unique(crude_labels)),
+        'clustering_metrics': clustering_metrics,
+        'lisi_metrics': lisi_metrics,
+        'best_lisi_score': lisi_metrics['normalized_lisi'] if lisi_metrics else 0.0
+    }
+    
+    print(f"   ✅ Final clustering complete: {len(np.unique(crude_labels))} clusters")
+    if lisi_metrics:
+        print(f"   📊 Final LISI score: {lisi_metrics['mean_lisi']:.3f} (normalized: {lisi_metrics['normalized_lisi']:.3f})")
+    
+    return crude_labels, final_metrics
 
 def perform_high_resolution_clustering(adata_subset, crude_cluster_id, base_resolution, 
                                      resolution_factor=2.0, optimal_k=30, use_gpu=True):
@@ -1613,21 +1657,27 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         print(f"   Warning: Adjusting K values from {args.k_neighbors_list} to {adjusted_k_list} (slide too small)")
     
     try:
-        # Step 1: Crude clustering with K neighbors and resolution optimization
-        print(f"\nStep 1: Crude Clustering with K & Resolution Optimization")
-        optimal_k, optimal_crude_resolution, crude_labels, crude_optimization = perform_crude_clustering_optimization(
+        # Step 1: Parameter optimization (testing only, no saving)
+        print(f"\nStep 1: Parameter Optimization (K neighbors + resolutions)")
+        optimal_k, optimal_crude_resolution, crude_optimization = perform_crude_clustering_optimization(
             features_slide, sample_info_slide, adjusted_k_list, args.crude_resolutions, use_gpu=args.gpu_mode
         )
         
-        # Step 2: High resolution clustering on each crude cluster (or skip if requested)
+        # Step 2: Final crude clustering with optimal parameters
+        print(f"\nStep 2: Final Crude Clustering with Optimal Parameters")
+        crude_labels, crude_final_metrics = perform_final_crude_clustering(
+            features_slide, sample_info_slide, optimal_k, optimal_crude_resolution, use_gpu=args.gpu_mode
+        )
+        
+        # Step 3: High resolution clustering on each crude cluster (or skip if requested)
         if args.skip_high_resolution:
-            print(f"\nStep 2: Skipping High Resolution Clustering (--skip-high-resolution enabled)")
+            print(f"\nStep 3: Skipping High Resolution Clustering (--skip-high-resolution enabled)")
             print(f"   Using crude clustering results as final clusters")
             all_high_labels = crude_labels.copy()
             high_clustering_results = []
             total_high_clusters = len(np.unique(crude_labels))
         else:
-            print(f"\nStep 2: High Resolution Clustering")
+            print(f"\nStep 3: High Resolution Clustering")
             unique_crude_clusters = np.unique(crude_labels)
             all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
             high_clustering_results = []
@@ -1670,8 +1720,8 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
                     all_high_labels[crude_mask] = total_high_clusters
                     total_high_clusters += 1
         
-        # Step 3: Sample representative tiles from final clusters
-        print(f"\nStep 3: Tile Sampling from Final Clusters")
+        # Step 4: Sample representative tiles from final clusters
+        print(f"\nStep 4: Tile Sampling from Final Clusters")
         final_labels = all_high_labels
         
         # Use original data for sampling if subsampling was performed
@@ -1703,8 +1753,8 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         largest_cluster_size = max(cluster_sizes) if cluster_sizes else 0
         smallest_cluster_size = min(cluster_sizes) if cluster_sizes else 0
         
-        # Get best LISI score from crude optimization
-        best_lisi_score = max([opt['normalized_lisi'] for opt in crude_optimization if 'normalized_lisi' in opt], default=0.0)
+        # Get best LISI score from final clustering
+        best_lisi_score = crude_final_metrics['best_lisi_score']
         
         # Calculate high resolution used (if not skipped)
         if args.skip_high_resolution:
@@ -1728,8 +1778,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'crude_clustering': {
                 'optimal_k': optimal_k,
                 'optimal_resolution': optimal_crude_resolution,
-                'n_crude_clusters': len(unique_crude_clusters) if not args.skip_high_resolution else len(np.unique(crude_labels)),
+                'n_crude_clusters': crude_final_metrics['n_crude_clusters'],
                 'optimization_results': crude_optimization,
+                'final_clustering_metrics': crude_final_metrics,
                 'best_lisi_score': best_lisi_score
             },
             'high_clustering': {
@@ -1751,8 +1802,8 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'clustering_method': 'crude_high'
         }
         
-        # Step 4: Save results
-        print(f"\nStep 4: Saving Results")
+        # Step 5: Save results
+        print(f"\nStep 5: Saving Results")
         slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args.output_dir)
         
         print(f"\nSLIDE COMPLETED: {slide_name}")
