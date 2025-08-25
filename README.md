@@ -214,7 +214,8 @@ Traditional single-resolution clustering often loses rare cellular subtypes and 
 
 **🚀 New Implementation (2024)**:
 - **Two-stage clustering**: Crude (low resolution) → High resolution on subsets
-- **LISI score optimization**: Automatic parameter selection for optimal clustering
+- **K neighbors optimization**: Tests multiple K values alongside resolution optimization
+- **LISI score optimization**: Automatic K neighbors and resolution parameter selection
 - **seedCluster validation**: Reproducibility assessment (>90% target)
 - **Multiple method testing**: euclidean, pearson, spearman distance metrics
 - **Scientific robustness**: Follows published best practices for single-cell clustering
@@ -240,16 +241,26 @@ bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
 
 ##### Phase 1: Per-Slide Crude + High Resolution Clustering
 ```bash
-# Basic usage with LISI optimization
-python lambda_KNNLeiden_clustering_per_slide.py \
+# Basic usage with K neighbors and resolution optimization
+python 06_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
+    --k-neighbors 30,40,50 \
     --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
     --high-resolution-factor 2.0 \
     --gpu-mode
 
+# Skip high resolution for better validation scores
+python 06_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --k-neighbors 30,40,50 \
+    --crude-resolutions 0.2,0.3,0.4 \
+    --skip-high-resolution \
+    --gpu-mode
+
 # Legacy NPZ mode (still supported)
-python lambda_KNNLeiden_clustering_per_slide.py \
+python 06_KNNLeiden_clustering_per_slide.py \
     --npz-file combined_features.npz \
+    --k-neighbors 30,40,50 \
     --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
     --high-resolution-factor 2.0 \
     --gpu-mode
@@ -1042,11 +1053,12 @@ For questions and support:
        --umap-neighbors 15 \
        --generate-quality-report
    ```
-3. **🧬 Alternative: Crude + High Resolution Clustering**: Scientifically robust clustering with LISI optimization
+3. **🧬 Alternative: Crude + High Resolution Clustering**: Scientifically robust clustering with K neighbors and LISI optimization
    ```bash
-   # Phase 1: Per-slide crude+high clustering
-   python lambda_KNNLeiden_clustering_per_slide.py \
+   # Phase 1: Per-slide crude+high clustering with K optimization
+   python 06_KNNLeiden_clustering_per_slide.py \
        --features-dir ./output/features/ \
+       --k-neighbors 30,40,50 \
        --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
        --high-resolution-factor 2.0 \
        --gpu-mode
