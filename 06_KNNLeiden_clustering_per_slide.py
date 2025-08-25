@@ -19,7 +19,7 @@ Usage:
         --gpu-mode
 
 Key Features:
-    - Two-stage clustering: crude (low res) then high resolution
+    - Two-stage clustering: crude (low res) then high resolution (optional)
     - LISI score computation for parameter optimization
     - Automated resolution selection based on normalized LISI scores
     - GPU acceleration with CPU fallback
@@ -1612,44 +1612,51 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             adata, args.crude_resolutions, k_neighbors=adjusted_k, use_gpu=args.gpu_mode
         )
         
-        # Step 3: High resolution clustering on each crude cluster
-        print(f"\nStep 3: High Resolution Clustering")
-        unique_crude_clusters = np.unique(crude_labels)
-        all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
-        high_clustering_results = []
-        total_high_clusters = 0
-        
-        for crude_cluster_id in unique_crude_clusters:
-            crude_mask = crude_labels == crude_cluster_id
-            crude_indices = np.where(crude_mask)[0]
+        # Step 3: High resolution clustering on each crude cluster (or skip if requested)
+        if args.skip_high_resolution:
+            print(f"\nStep 3: Skipping High Resolution Clustering (--skip-high-resolution enabled)")
+            print(f"   Using crude clustering results as final clusters")
+            all_high_labels = crude_labels.copy()
+            high_clustering_results = []
+            total_high_clusters = len(np.unique(crude_labels))
+        else:
+            print(f"\nStep 3: High Resolution Clustering")
+            unique_crude_clusters = np.unique(crude_labels)
+            all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
+            high_clustering_results = []
+            total_high_clusters = 0
             
-            if len(crude_indices) < 10:  # Skip very small crude clusters
-                print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} cells)")
-                all_high_labels[crude_mask] = total_high_clusters
-                total_high_clusters += 1
-                continue
-            
-            # Create subset for this crude cluster
-            adata_subset = adata[crude_indices].copy()
-            
-            # Perform high resolution clustering
-            high_labels, high_metrics = perform_high_resolution_clustering(
-                adata_subset, crude_cluster_id, optimal_crude_resolution, 
-                resolution_factor=args.high_resolution_factor,
-                k_neighbors=adjusted_k, use_gpu=args.gpu_mode
-            )
-            
-            if high_labels is not None:
-                # Map high resolution labels to global indices
-                global_high_labels = high_labels + total_high_clusters
-                all_high_labels[crude_mask] = global_high_labels
-                total_high_clusters += len(np.unique(high_labels))
+            for crude_cluster_id in unique_crude_clusters:
+                crude_mask = crude_labels == crude_cluster_id
+                crude_indices = np.where(crude_mask)[0]
                 
-                high_clustering_results.append(high_metrics)
-            else:
-                # Fallback: assign crude cluster ID
-                all_high_labels[crude_mask] = total_high_clusters
-                total_high_clusters += 1
+                if len(crude_indices) < 10:  # Skip very small crude clusters
+                    print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} cells)")
+                    all_high_labels[crude_mask] = total_high_clusters
+                    total_high_clusters += 1
+                    continue
+                
+                # Create subset for this crude cluster
+                adata_subset = adata[crude_indices].copy()
+                
+                # Perform high resolution clustering
+                high_labels, high_metrics = perform_high_resolution_clustering(
+                    adata_subset, crude_cluster_id, optimal_crude_resolution, 
+                    resolution_factor=args.high_resolution_factor,
+                    k_neighbors=adjusted_k, use_gpu=args.gpu_mode
+                )
+                
+                if high_labels is not None:
+                    # Map high resolution labels to global indices
+                    global_high_labels = high_labels + total_high_clusters
+                    all_high_labels[crude_mask] = global_high_labels
+                    total_high_clusters += len(np.unique(high_labels))
+                    
+                    high_clustering_results.append(high_metrics)
+                else:
+                    # Fallback: assign crude cluster ID
+                    all_high_labels[crude_mask] = total_high_clusters
+                    total_high_clusters += 1
         
         # Step 4: Sample representative tiles from final clusters
         print(f"\nStep 4: Tile Sampling from Final Clusters")
@@ -1687,8 +1694,11 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Get best LISI score from crude optimization
         best_lisi_score = max([opt['normalized_lisi'] for opt in crude_optimization if 'normalized_lisi' in opt], default=0.0)
         
-        # Calculate high resolution used
-        high_resolution_used = optimal_crude_resolution * args.high_resolution_factor
+        # Calculate high resolution used (if not skipped)
+        if args.skip_high_resolution:
+            high_resolution_used = None  # No high resolution used
+        else:
+            high_resolution_used = optimal_crude_resolution * args.high_resolution_factor
         
         # Count adjacent clusters
         adjacent_clusters_count = sum(1 for stats in cluster_adjacency_stats.values() if stats['is_adjacent_cluster'])
@@ -1709,7 +1719,8 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
                 'best_lisi_score': best_lisi_score
             },
             'high_clustering': {
-                'resolution_factor': args.high_resolution_factor,
+                'skipped': args.skip_high_resolution,
+                'resolution_factor': args.high_resolution_factor if not args.skip_high_resolution else None,
                 'high_resolution_used': high_resolution_used,
                 'n_final_clusters': len(np.unique(final_labels)),
                 'clustering_results': high_clustering_results,
@@ -1732,8 +1743,10 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         
         print(f"\nSLIDE COMPLETED: {slide_name}")
         print(f"   Total time: {slide_time:.1f}s ({slide_time/60:.1f}min)")
-        print(f"   Crude clusters: {len(unique_crude_clusters)}")
+        print(f"   Crude clusters: {len(unique_crude_clusters) if not args.skip_high_resolution else len(np.unique(crude_labels))}")
         print(f"   Final clusters: {len(np.unique(final_labels))}")
+        if args.skip_high_resolution:
+            print(f"   High resolution: SKIPPED (crude = final clusters)")
         print(f"   Sampled tiles: {len(slide_tiles_df):,}")
         
         return {
@@ -1950,6 +1963,8 @@ def main():
                        help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3,0.4,0.5)')
     parser.add_argument('--high-resolution-factor', type=float, default=2.0, 
                        help='Multiplication factor for high resolution clustering (default: 2.0)')
+    parser.add_argument('--skip-high-resolution', action='store_true', 
+                       help='Skip high resolution clustering and use only crude clustering results')
     parser.add_argument('--samples-per-cluster', type=int, default=200, help='Number of tiles to sample per cluster (default: 200)')
     
     # Legacy parameter for backward compatibility
@@ -1997,6 +2012,7 @@ def main():
     print(f"K neighbors: {args.k_neighbors}")
     print(f"Crude resolutions: {args.crude_resolutions}")
     print(f"High resolution factor: {args.high_resolution_factor}")
+    print(f"Skip high resolution: {args.skip_high_resolution}")
     print(f"Samples per cluster: {args.samples_per_cluster}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
@@ -2115,6 +2131,13 @@ python lambda_KNNLeiden_clustering_per_slide.py \
     --high-resolution-factor 1.5 \
     --max-cells-per-slide 50000
 
+# 6. Skip high resolution for faster processing and better validation scores
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --crude-resolutions 0.2,0.3 \
+    --skip-high-resolution \
+    --gpu-mode
+
 LEGACY NPZ MODE (still supported):
 
 # NPZ mode with crude+high clustering
@@ -2122,6 +2145,13 @@ python lambda_KNNLeiden_clustering_per_slide.py \
     --npz-file combined_features.npz \
     --crude-resolutions 0.1,0.2,0.3,0.4 \
     --high-resolution-factor 2.0 \
+    --gpu-mode
+
+# NPZ mode with only crude clustering (skip high resolution)
+python lambda_KNNLeiden_clustering_per_slide.py \
+    --npz-file combined_features.npz \
+    --crude-resolutions 0.2,0.3 \
+    --skip-high-resolution \
     --gpu-mode
 
 EXPECTED OUTPUT STRUCTURE:
@@ -2140,7 +2170,7 @@ phase1_results/
 
 CLUSTERING WORKFLOW:
 1. Per-slide crude clustering with LISI optimization (tests multiple resolutions)
-2. High resolution clustering on each crude cluster subset
+2. High resolution clustering on each crude cluster subset (OPTIONAL with --skip-high-resolution)
 3. LISI score computation for parameter validation
 4. Representative tile sampling from final clusters
 5. Preparation for Phase 2 global consolidation
@@ -2148,6 +2178,13 @@ CLUSTERING WORKFLOW:
 NEW FEATURES:
 - LISI score optimization for automatic parameter selection
 - Two-stage clustering: crude (low res) → high resolution
+- --skip-high-resolution option for faster processing and better validation scores
 - Enhanced clustering metrics and validation
 - Backward compatibility with existing pipeline
+
+SKIP HIGH RESOLUTION BENEFITS:
+- Faster processing (no re-clustering step)
+- Better validation scores (fewer, more stable clusters)
+- Reduced memory usage
+- Recommended for optimal seedCluster validation results
 """ 
