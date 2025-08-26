@@ -1425,7 +1425,7 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
         'neighbors_build_time': slide_metrics.get('neighbors_build_time', 0),
         'method': slide_metrics.get('method', slide_metrics['clustering_method']),
         'resolution': slide_metrics['crude_clustering']['optimal_resolution'],
-        'k_neighbors': slide_metrics['k_neighbors'],
+        'k_neighbors': slide_metrics['optimal_k_neighbors'],
         'clusters': cluster_summaries,
         'clustering_method': slide_metrics['clustering_method'],
         'crude_clustering': slide_metrics['crude_clustering'],
