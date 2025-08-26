@@ -848,7 +848,7 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         print(f"   Leiden clustering failed: {e}")
         raise
 
-def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_neighbors_list, crude_resolutions, use_gpu=True):
+def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_neighbors_list, crude_resolutions, use_gpu=True, slide_info=""):
     """
     Perform crude clustering optimization with multiple K neighbors and resolutions (TESTING ONLY)
     
@@ -858,12 +858,13 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
         k_neighbors_list: list of K neighbors to test
         crude_resolutions: list of resolutions to test
         use_gpu: whether to use GPU acceleration
+        slide_info: slide progress info for display (e.g., "1/297")
     
     Returns:
         optimal_k, optimal_resolution, optimization_results (no clustering labels)
     """
-    print(f"   🧪 OPTIMIZATION MODE: Testing K neighbors: {k_neighbors_list}")
-    print(f"   🧪 OPTIMIZATION MODE: Testing crude clustering resolutions: {crude_resolutions}")
+    print(f"   🧪 OPTIMIZATION MODE {slide_info}: Testing K neighbors: {k_neighbors_list}")
+    print(f"   🧪 OPTIMIZATION MODE {slide_info}: Testing crude clustering resolutions: {crude_resolutions}")
     print(f"   ⚠️  No results will be saved during optimization phase")
     
     optimization_results = []
@@ -873,13 +874,13 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
     optimal_lisi_metrics = None  # Store LISI metrics for optimal combination
     
     for k_neighbors in k_neighbors_list:
-        print(f"      Testing K={k_neighbors}...")
+        print(f"      {slide_info} Testing K={k_neighbors}...")
         
         # Create scanpy object and compute neighbors for this K
         adata = create_scanpy_object(features_slide, sample_info_slide, k_neighbors, use_gpu=use_gpu)
         
         for resolution in crude_resolutions:
-            print(f"         Testing resolution {resolution:.1f}...")
+            print(f"         {slide_info} Testing resolution {resolution:.1f}...")
             
             # Perform clustering
             leiden_labels, clustering_metrics = perform_leiden_clustering(
@@ -893,7 +894,7 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
             
             if lisi_metrics is not None:
                 score = lisi_metrics['normalized_lisi']
-                print(f"            LISI score: {lisi_metrics['mean_lisi']:.3f}, "
+                print(f"            {slide_info} LISI score: {lisi_metrics['mean_lisi']:.3f}, "
                       f"Normalized: {score:.3f}, Clusters: {lisi_metrics['n_clusters']}")
                 
                 optimization_results.append({
@@ -911,7 +912,7 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                     optimal_resolution = resolution
                     optimal_lisi_metrics = lisi_metrics  # Store the LISI metrics
             else:
-                print(f"            LISI computation failed")
+                print(f"            {slide_info} LISI computation failed")
     
     print(f"   🎯 Optimal combination: K={optimal_k}, resolution={optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
     print(f"   ✅ Optimization complete. Will now run final clustering with optimal parameters.")
@@ -1669,8 +1670,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     try:
         # Step 1: Parameter optimization (testing only, no saving)
         print(f"\nStep 1: Parameter Optimization (K neighbors + resolutions)")
+        slide_progress = f"({slide_idx}/{total_slides})"
         optimal_k, optimal_crude_resolution, crude_optimization, optimal_lisi_metrics = perform_crude_clustering_optimization(
-            features_slide, sample_info_slide, adjusted_k_list, args.crude_resolutions, use_gpu=args.gpu_mode
+            features_slide, sample_info_slide, adjusted_k_list, args.crude_resolutions, use_gpu=args.gpu_mode, slide_info=slide_progress
         )
         
         # Step 2: Final crude clustering with optimal parameters (reuse LISI scores)
