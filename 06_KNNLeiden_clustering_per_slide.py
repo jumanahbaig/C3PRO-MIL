@@ -870,6 +870,7 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
     best_score = -np.inf
     optimal_k = k_neighbors_list[0]
     optimal_resolution = crude_resolutions[0]
+    optimal_lisi_metrics = None  # Store LISI metrics for optimal combination
     
     for k_neighbors in k_neighbors_list:
         print(f"      Testing K={k_neighbors}...")
@@ -908,15 +909,16 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                     best_score = score
                     optimal_k = k_neighbors
                     optimal_resolution = resolution
+                    optimal_lisi_metrics = lisi_metrics  # Store the LISI metrics
             else:
                 print(f"            LISI computation failed")
     
     print(f"   🎯 Optimal combination: K={optimal_k}, resolution={optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
     print(f"   ✅ Optimization complete. Will now run final clustering with optimal parameters.")
     
-    return optimal_k, optimal_resolution, optimization_results
+    return optimal_k, optimal_resolution, optimization_results, optimal_lisi_metrics
 
-def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k, optimal_resolution, use_gpu=True):
+def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k, optimal_resolution, optimal_lisi_metrics=None, use_gpu=True):
     """
     Perform final crude clustering with optimal parameters found during optimization
     
@@ -925,6 +927,7 @@ def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k,
         sample_info_slide: sample info DataFrame for the slide
         optimal_k: optimal K neighbors from optimization
         optimal_resolution: optimal resolution from optimization
+        optimal_lisi_metrics: pre-computed LISI metrics from optimization (optional)
         use_gpu: whether to use GPU acceleration
     
     Returns:
@@ -940,10 +943,17 @@ def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k,
         adata, resolution=optimal_resolution, use_gpu=use_gpu
     )
     
-    # Compute final LISI scores
-    lisi_metrics = evaluate_clustering_with_lisi(
-        adata.X, crude_labels, k_neighbors=optimal_k, use_gpu=use_gpu
-    )
+    # Use pre-computed LISI scores if available, otherwise compute them
+    if optimal_lisi_metrics is not None:
+        print(f"   ⚡ Using pre-computed LISI scores from optimization (saves time!)")
+        lisi_metrics = optimal_lisi_metrics
+        best_lisi_score = optimal_lisi_metrics['normalized_lisi']
+    else:
+        print(f"   📊 Computing LISI scores...")
+        lisi_metrics = evaluate_clustering_with_lisi(
+            adata.X, crude_labels, k_neighbors=optimal_k, use_gpu=use_gpu
+        )
+        best_lisi_score = lisi_metrics['normalized_lisi'] if lisi_metrics else 0.0
     
     final_metrics = {
         'optimal_k': optimal_k,
@@ -951,7 +961,7 @@ def perform_final_crude_clustering(features_slide, sample_info_slide, optimal_k,
         'n_crude_clusters': len(np.unique(crude_labels)),
         'clustering_metrics': clustering_metrics,
         'lisi_metrics': lisi_metrics,
-        'best_lisi_score': lisi_metrics['normalized_lisi'] if lisi_metrics else 0.0
+        'best_lisi_score': best_lisi_score
     }
     
     print(f"   ✅ Final clustering complete: {len(np.unique(crude_labels))} clusters")
@@ -1659,14 +1669,14 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     try:
         # Step 1: Parameter optimization (testing only, no saving)
         print(f"\nStep 1: Parameter Optimization (K neighbors + resolutions)")
-        optimal_k, optimal_crude_resolution, crude_optimization = perform_crude_clustering_optimization(
+        optimal_k, optimal_crude_resolution, crude_optimization, optimal_lisi_metrics = perform_crude_clustering_optimization(
             features_slide, sample_info_slide, adjusted_k_list, args.crude_resolutions, use_gpu=args.gpu_mode
         )
         
-        # Step 2: Final crude clustering with optimal parameters
+        # Step 2: Final crude clustering with optimal parameters (reuse LISI scores)
         print(f"\nStep 2: Final Crude Clustering with Optimal Parameters")
         crude_labels, crude_final_metrics = perform_final_crude_clustering(
-            features_slide, sample_info_slide, optimal_k, optimal_crude_resolution, use_gpu=args.gpu_mode
+            features_slide, sample_info_slide, optimal_k, optimal_crude_resolution, optimal_lisi_metrics, use_gpu=args.gpu_mode
         )
         
         # Step 3: High resolution clustering on each crude cluster (or skip if requested)
