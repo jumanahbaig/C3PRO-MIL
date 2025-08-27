@@ -1,0 +1,25 @@
+# Requirements for ultra-fast LISI computation with scib-metrics + JAX
+# This replaces the manual LISI implementation with a highly optimized version
+
+# Core scib-metrics for LISI computation
+scib-metrics>=1.1.4
+
+# JAX for GPU acceleration (CUDA 12.x)
+# For NVIDIA GPUs with CUDA 12.x support
+--find-links https://storage.googleapis.com/jax-releases/jax_cuda_releases.html
+jax[cuda12_pip]>=0.4.20
+
+# Alternative for CPU-only (if no GPU)
+# jax>=0.4.20
+
+# Core dependencies (usually already installed)
+numpy>=1.21.0
+pandas>=1.3.0
+scipy>=1.7.0
+scikit-learn>=1.0.0
+
+# Note: scib-metrics will also install additional dependencies like:
+# - jaxlib (GPU/CPU backend for JAX)
+# - optax (optimization library)
+# - flax (neural network library)
+# - dm-haiku (neural network primitives)
