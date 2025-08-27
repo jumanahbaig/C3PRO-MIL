@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 1: Clustering Analysis - GPU REQUIRED (k=40 Fixed)
-Optimized for 240 slides dataset with MANDATORY GPU acceleration
-
-⚠️  GPU ACCELERATION REQUIRED - SCRIPT WILL EXIT IF NO GPU AVAILABLE ⚠️
+Phase 1: Clustering Analysis - GPU REQUIRED
 
 This script:
 1. VALIDATES GPU setup (cuML + CUDA)
@@ -57,8 +54,8 @@ import re
 warnings.filterwarnings("ignore")
 
 # Fixed configuration for optimized pipeline
-FIXED_K = 40  # Optimal k determined from previous analysis
-UMAP_SAMPLE_SIZE = 2000000  # 2M cells for UMAP (good balance speed/quality)
+FIXED_K = 100  # Optimal k determined from previous analysis
+UMAP_SAMPLE_SIZE = 4000000  # 2M cells for UMAP (good balance speed/quality)
 
 # =============================================================================
 # GPU VALIDATION - MANDATORY FOR EXECUTION (can be skipped for combine-only)
@@ -170,7 +167,6 @@ def validate_gpu_setup(skip_for_combine_only=False):
         print("2. Install RAPIDS cuML: conda install -c rapidsai cuml")
         print("3. Verify GPU: ./run_pipeline_05_clustering_analysis.sh --test-gpu")
         print("\n⚠️  SCRIPT EXECUTION STOPPED - GPU REQUIRED FOR 240 SLIDES")
-        print("   CPU clustering would take 6+ hours vs 30 minutes with GPU")
         sys.exit(1)
     else:
         print("✅ ALL GPU REQUIREMENTS SATISFIED")
