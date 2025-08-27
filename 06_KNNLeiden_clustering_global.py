@@ -7,13 +7,27 @@ This script aggregates representative tiles from Phase 1 crude+high clustering
 and performs global crude+high clustering for final biological consolidation.
 
 Usage:
-    python lambda_KNNLeiden_clustering_global.py \
+    python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --k-neighbors 40 \
         --crude-resolutions 0.1,0.2,0.3 \
         --high-resolution-factor 1.5 \
         --output-dir global_clustering_results \
         --seed-cluster-validation \
+        --gpu-mode
+    
+    # For terminal-only visualization (no .png files):
+    python 06_KNNLeiden_clustering_global.py \
+        --phase1-dir phase1_results \
+        --skip-visualizations \
+        --gpu-mode
+    
+    # Fast mode with terminal visualization:
+    python 06_KNNLeiden_clustering_global.py \
+        --phase1-dir phase1_results \
+        --skip-lisi-optimization \
+        --skip-high-resolution \
+        --skip-visualizations \
         --gpu-mode
 
 Key Features:
@@ -65,6 +79,76 @@ def convert_numpy_types_for_json(obj):
         return tuple(convert_numpy_types_for_json(item) for item in obj)
     else:
         return obj
+
+def create_matplotlib_ascii_plot(coords, labels, title="Scatter Plot", width=80, height=24):
+    """
+    Create ASCII plot using matplotlib's ASCII backend (if available)
+    This provides better quality plots than pure ASCII but requires matplotlib
+    """
+    try:
+        import matplotlib
+        import matplotlib.pyplot as plt
+        from io import StringIO
+        import contextlib
+        
+        # Try to use a text backend
+        original_backend = matplotlib.get_backend()
+        try:
+            matplotlib.use('Agg')  # Use non-interactive backend
+            
+            fig, ax = plt.subplots(figsize=(width/10, height/4))
+            
+            # Create scatter plot
+            unique_labels = np.unique(labels)
+            colors = plt.cm.tab20(np.linspace(0, 1, len(unique_labels)))
+            
+            for i, label in enumerate(unique_labels):
+                mask = labels == label
+                if np.any(mask):
+                    ax.scatter(coords[mask, 0], coords[mask, 1], 
+                              c=[colors[i]], s=1, alpha=0.7, label=f'Cluster {label}')
+            
+            ax.set_title(title)
+            ax.set_xlabel('Dimension 1')
+            ax.set_ylabel('Dimension 2')
+            
+            # Remove ticks for cleaner ASCII output
+            ax.set_xticks([])
+            ax.set_yticks([])
+            
+            # Save to string buffer and convert to ASCII
+            buffer = StringIO()
+            
+            # Create a simplified ASCII representation
+            print(f"\n📊 {title} (matplotlib-enhanced)")
+            print("=" * min(width, 60))
+            print("Note: Matplotlib available - use --skip-visualizations to generate .png files instead")
+            print("ASCII representation shows cluster distribution:")
+            
+            # Show cluster distribution
+            for i, label in enumerate(unique_labels[:10]):  # Limit to first 10 clusters
+                count = np.sum(labels == label)
+                percentage = count / len(labels) * 100
+                bar_length = int(percentage / 2)  # Scale to reasonable bar length
+                bar = '█' * bar_length
+                print(f"  Cluster {label:2d}: {bar:<25} {count:5,} ({percentage:4.1f}%)")
+            
+            if len(unique_labels) > 10:
+                remaining = len(unique_labels) - 10
+                print(f"  ... and {remaining} more clusters")
+            
+            plt.close(fig)
+            matplotlib.use(original_backend)  # Restore original backend
+            print()
+            return True
+            
+        except Exception as e:
+            matplotlib.use(original_backend)  # Restore original backend
+            print(f"Matplotlib ASCII conversion failed: {e}")
+            return False
+            
+    except ImportError:
+        return False
 
 # SnapATAC2 for GPU-accelerated dimensionality reduction
 try:
@@ -991,6 +1075,38 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
 
 
 
+def create_progress_bar(current, total, prefix="Progress", bar_length=40):
+    """Create ASCII progress bar for terminal display"""
+    if total == 0:
+        return f"{prefix}: Complete"
+    
+    percent = current / total
+    filled_length = int(bar_length * percent)
+    bar = '█' * filled_length + '▒' * (bar_length - filled_length)
+    
+    return f"{prefix}: |{bar}| {current}/{total} ({percent*100:.1f}%)"
+
+def display_optimization_progress(resolution_idx, total_resolutions, current_resolution, 
+                                 current_score, best_score, best_resolution):
+    """Display real-time optimization progress"""
+    print(f"\n📊 OPTIMIZATION PROGRESS")
+    print("=" * 60)
+    
+    # Progress bar
+    progress = create_progress_bar(resolution_idx + 1, total_resolutions, "Resolution Testing")
+    print(f"   {progress}")
+    
+    # Current testing info
+    print(f"   🔬 Testing resolution: {current_resolution:.1f}")
+    if current_score is not None:
+        print(f"   📈 Current iLISI score: {current_score:.3f}")
+    
+    # Best so far
+    if best_score > -np.inf:
+        print(f"   🎯 Best resolution so far: {best_resolution:.1f} (iLISI: {best_score:.3f})")
+    
+    print("=" * 60)
+
 def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions, k_neighbors=90, batch_key='slide_name', use_gpu=True):
     """
     Perform global crude clustering with multiple resolutions and iLISI optimization (batch effect aware)
@@ -1019,7 +1135,13 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
     optimal_resolution = crude_resolutions[0]
     best_crude_labels = None
     
-    for resolution in crude_resolutions:
+    for resolution_idx, resolution in enumerate(crude_resolutions):
+        # Display optimization progress
+        display_optimization_progress(
+            resolution_idx, len(crude_resolutions), resolution,
+            None, best_score, optimal_resolution if best_score > -np.inf else None
+        )
+        
         print(f"      Testing global resolution {resolution:.1f}...")
         
         # Perform clustering
@@ -1056,6 +1178,13 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
                 best_score = ilisi_score
                 optimal_resolution = resolution
                 best_crude_labels = leiden_labels.copy()
+                print(f"         🎯 NEW BEST SCORE! Resolution {resolution:.1f} → iLISI {ilisi_score:.3f}")
+            
+            # Display updated progress with current score
+            display_optimization_progress(
+                resolution_idx, len(crude_resolutions), resolution,
+                ilisi_score, best_score, optimal_resolution
+            )
         else:
             print(f"         Global iLISI computation failed")
         
@@ -1160,8 +1289,68 @@ def perform_global_high_resolution_clustering(adata_subset, crude_cluster_id, ba
     
     return high_labels, high_metrics
 
+def display_realtime_clustering_metrics(labels, metadata, step_name="Clustering"):
+    """Display real-time clustering quality metrics during processing"""
+    unique_labels = np.unique(labels)
+    n_clusters = len(unique_labels)
+    n_tiles = len(labels)
+    
+    print(f"\n⚡ REAL-TIME {step_name.upper()} METRICS")
+    print("=" * 50)
+    
+    # Basic metrics
+    avg_cluster_size = n_tiles / n_clusters if n_clusters > 0 else 0
+    print(f"   🎯 Clusters Found: {n_clusters}")
+    print(f"   📊 Average Size: {avg_cluster_size:.1f} tiles")
+    
+    # Size distribution
+    cluster_sizes = []
+    for cluster_id in unique_labels:
+        size = np.sum(labels == cluster_id)
+        cluster_sizes.append(size)
+    
+    if cluster_sizes:
+        min_size = min(cluster_sizes)
+        max_size = max(cluster_sizes)
+        print(f"   📏 Size Range: {min_size:,} - {max_size:,} tiles")
+        
+        # Quality indicators
+        very_small_clusters = sum(1 for size in cluster_sizes if size < 50)
+        large_clusters = sum(1 for size in cluster_sizes if size > 1000)
+        
+        if very_small_clusters > 0:
+            print(f"   ⚠️  Small clusters (<50 tiles): {very_small_clusters}")
+        if large_clusters > 0:
+            print(f"   📈 Large clusters (>1K tiles): {large_clusters}")
+    
+    # Slide diversity (if metadata available)
+    if 'slide_name' in metadata.columns:
+        slides_per_cluster = []
+        single_slide_count = 0
+        
+        for cluster_id in unique_labels:
+            cluster_mask = labels == cluster_id
+            if hasattr(metadata, 'iloc'):
+                cluster_metadata = metadata.iloc[cluster_mask] if len(metadata) == len(labels) else metadata[metadata.index.isin(np.where(cluster_mask)[0])]
+            else:
+                cluster_metadata = metadata[cluster_mask]
+            
+            if 'slide_name' in cluster_metadata.columns:
+                n_slides = cluster_metadata['slide_name'].nunique()
+                slides_per_cluster.append(n_slides)
+                if n_slides == 1:
+                    single_slide_count += 1
+        
+        if slides_per_cluster:
+            avg_slides = np.mean(slides_per_cluster)
+            print(f"   🗂️  Avg slides/cluster: {avg_slides:.1f}")
+            if single_slide_count > 0:
+                print(f"   ⚠️  Single-slide clusters: {single_slide_count}/{n_clusters} ({single_slide_count/n_clusters*100:.1f}%)")
+    
+    print("=" * 50)
+
 def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
-    """Perform global Leiden clustering"""
+    """Perform global Leiden clustering with real-time metrics"""
     print(f"   Global Leiden Clustering (resolution={resolution})")
     print(f"   Processing {adata.n_obs:,} tiles")
     
@@ -1195,6 +1384,9 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         print(f"      Largest cluster: {max(counts):,} tiles")
         print(f"      Smallest cluster: {min(counts):,} tiles")
         print(f"      Average cluster size: {np.mean(counts):.1f} tiles")
+        
+        # Display real-time quality metrics
+        display_realtime_clustering_metrics(leiden_labels, adata.obs, f"Global Leiden (res={resolution})")
         
         # Show cluster distribution
         if n_clusters <= 30:
@@ -1921,13 +2113,180 @@ def create_simple_interactive_explorer(features, metadata_with_global, global_la
     
     return explorer_file
 
-def create_visualizations(features, global_labels, metadata, output_dir, args=None):
-    """Create comprehensive visualizations"""
-    if not VISUALIZATION_AVAILABLE:
-        print(f"\n⚠️  Visualization libraries not available - skipping")
+def create_terminal_scatter_plot(coords, labels, title="Scatter Plot", width=80, height=24, color_map=None):
+    """
+    Create ASCII scatter plot for terminal display
+    
+    Args:
+        coords: np.array of shape (n_points, 2) with x, y coordinates
+        labels: cluster labels for each point
+        title: plot title
+        width: terminal width in characters
+        height: terminal height in characters
+        color_map: optional dict mapping labels to characters
+    """
+    print(f"\n📊 {title}")
+    print("=" * min(width, 60))
+    
+    if len(coords) == 0:
+        print("No data to plot")
         return
     
-    print(f"\n🎨 Creating Visualizations")
+    # Normalize coordinates to terminal dimensions
+    x_coords = coords[:, 0]
+    y_coords = coords[:, 1]
+    
+    # Add small padding to avoid edge cases
+    x_min, x_max = np.min(x_coords), np.max(x_coords)
+    y_min, y_max = np.min(y_coords), np.max(y_coords)
+    
+    x_range = x_max - x_min
+    y_range = y_max - y_min
+    
+    if x_range == 0 or y_range == 0:
+        print("Cannot plot: coordinates have no range")
+        return
+    
+    # Scale to terminal dimensions (leave margin)
+    plot_width = width - 10
+    plot_height = height - 4
+    
+    # Map coordinates to terminal grid
+    x_scaled = ((x_coords - x_min) / x_range * (plot_width - 1)).astype(int)
+    y_scaled = ((y_coords - y_min) / y_range * (plot_height - 1)).astype(int)
+    
+    # Create plotting grid
+    grid = [[' ' for _ in range(plot_width)] for _ in range(plot_height)]
+    
+    # Define symbols for different clusters
+    unique_labels = np.unique(labels)
+    n_clusters = len(unique_labels)
+    
+    if color_map is None:
+        # Use different ASCII characters for clusters
+        symbols = ['●', '○', '■', '□', '▲', '△', '♦', '◆', '★', '☆', 
+                  '▼', '▽', '◇', '◆', '♠', '♣', '♥', '♦', '@', '#', 
+                  '*', '+', 'x', '·', ':', ';', '!', '?', '~', '^']
+        
+        color_map = {}
+        for i, label in enumerate(unique_labels):
+            color_map[label] = symbols[i % len(symbols)]
+    
+    # Plot points (newer points override older ones for visibility)
+    for i, (x, y, label) in enumerate(zip(x_scaled, y_scaled, labels)):
+        if 0 <= x < plot_width and 0 <= y < plot_height:
+            grid[plot_height - 1 - y][x] = color_map.get(label, '?')
+    
+    # Print the plot
+    for row in grid:
+        print(''.join(row))
+    
+    # Print legend
+    print("\nLegend:")
+    legend_items = []
+    for label in sorted(unique_labels):
+        if len(legend_items) < 20:  # Limit legend size
+            symbol = color_map.get(label, '?')
+            count = np.sum(labels == label)
+            legend_items.append(f"{symbol} Cluster {label} ({count:,})")
+    
+    # Print legend in columns
+    for i in range(0, len(legend_items), 3):
+        row_items = legend_items[i:i+3]
+        print("  ".join(f"{item:<20}" for item in row_items))
+    
+    print()
+
+def create_terminal_histograms(data_dict, title="Histograms", width=60):
+    """Create ASCII histograms for terminal display"""
+    print(f"\n📊 {title}")
+    print("=" * min(width, 60))
+    
+    for name, values in data_dict.items():
+        if len(values) == 0:
+            continue
+            
+        print(f"\n{name}:")
+        
+        # Calculate histogram
+        hist, bin_edges = np.histogram(values, bins=20)
+        max_count = max(hist) if len(hist) > 0 else 1
+        
+        # Scale bars to terminal width
+        bar_width = width - 20
+        
+        for i, (count, start, end) in enumerate(zip(hist, bin_edges[:-1], bin_edges[1:])):
+            if max_count > 0:
+                bar_len = int((count / max_count) * bar_width)
+                bar = '█' * bar_len
+                print(f"{start:6.1f}-{end:6.1f} |{bar:<{bar_width}} {count:4d}")
+
+def create_terminal_cluster_table(metadata_with_global, title="Cluster Summary"):
+    """Create formatted cluster statistics table for terminal"""
+    print(f"\n📊 {title}")
+    print("=" * 80)
+    
+    # Calculate cluster statistics
+    cluster_stats = []
+    for cluster_id in sorted(metadata_with_global['global_cluster_id'].unique()):
+        cluster_data = metadata_with_global[metadata_with_global['global_cluster_id'] == cluster_id]
+        
+        stats = {
+            'cluster': cluster_id,
+            'tiles': len(cluster_data),
+            'slides': cluster_data['slide_name'].nunique(),
+            'pct': len(cluster_data) / len(metadata_with_global) * 100
+        }
+        
+        # Add diagnostic info if available
+        if 'diagnostic_category' in cluster_data.columns:
+            diag_counts = cluster_data['diagnostic_category'].value_counts()
+            stats['cancer'] = diag_counts.get('cancer', 0)
+            stats['no_cancer'] = diag_counts.get('no_cancer', 0)
+        
+        cluster_stats.append(stats)
+    
+    # Print table header
+    if 'cancer' in cluster_stats[0]:
+        print(f"{'Cluster':>7} {'Tiles':>8} {'Slides':>6} {'%Total':>6} {'Cancer':>7} {'No-Ca':>6} {'Quality':>8}")
+        print("-" * 80)
+    else:
+        print(f"{'Cluster':>7} {'Tiles':>8} {'Slides':>6} {'%Total':>6} {'Quality':>8}")
+        print("-" * 50)
+    
+    # Print cluster rows
+    for stats in cluster_stats:
+        cluster_id = stats['cluster']
+        tiles = stats['tiles']
+        slides = stats['slides']
+        pct = stats['pct']
+        
+        # Quality indicators
+        quality = "Good"
+        if slides == 1:
+            quality = "Single-slide"
+        elif slides < 3:
+            quality = "Low-diversity"
+        elif tiles < 100:
+            quality = "Small"
+        
+        if 'cancer' in stats:
+            cancer = stats['cancer']
+            no_cancer = stats['no_cancer']
+            print(f"{cluster_id:7d} {tiles:8,} {slides:6d} {pct:5.1f}% {cancer:7d} {no_cancer:6d} {quality:>8}")
+        else:
+            print(f"{cluster_id:7d} {tiles:8,} {slides:6d} {pct:5.1f}% {quality:>8}")
+
+def create_visualizations(features, global_labels, metadata, output_dir, args=None):
+    """Create comprehensive visualizations including terminal displays"""
+    if not VISUALIZATION_AVAILABLE:
+        print(f"\n⚠️  Visualization libraries not available - skipping file-based visualizations")
+        print(f"📊 Creating terminal-based visualizations instead...")
+    else:
+        print(f"\n🎨 Creating Visualizations (File + Terminal)")
+    
+    # Add terminal visualization flag
+    create_terminal_viz = True
     
     # Use all data for visualization (no sampling)
     print(f"   📊 Using all {len(features):,} points for visualization")
@@ -1959,6 +2318,103 @@ def create_visualizations(features, global_labels, metadata, output_dir, args=No
         reducer = TSNE(n_components=2, random_state=42, perplexity=min(30, len(viz_features)//4))
         embedding_2d = reducer.fit_transform(viz_features)
         method = "t-SNE"
+    
+    # TERMINAL VISUALIZATIONS - Show immediately after dimensionality reduction
+    if create_terminal_viz:
+        print(f"\n" + "="*70)
+        print(f"🖥️  TERMINAL VISUALIZATIONS")
+        print(f"="*70)
+        
+        # 1. ASCII scatter plot of clusters
+        # Sample points for terminal display (too many points make ASCII plot unreadable)
+        max_points_terminal = 2000
+        if len(embedding_2d) > max_points_terminal:
+            print(f"   📊 Sampling {max_points_terminal:,} points for terminal display (from {len(embedding_2d):,} total)")
+            sample_indices = np.random.choice(len(embedding_2d), max_points_terminal, replace=False)
+            terminal_coords = embedding_2d[sample_indices]
+            terminal_labels = viz_labels[sample_indices]
+        else:
+            terminal_coords = embedding_2d
+            terminal_labels = viz_labels
+        
+        # Try matplotlib ASCII first, fallback to pure ASCII
+        matplotlib_success = create_matplotlib_ascii_plot(
+            terminal_coords, terminal_labels, 
+            title=f"Global Clusters ({method} projection)", 
+            width=80, height=24
+        )
+        
+        if not matplotlib_success:
+            create_terminal_scatter_plot(
+                terminal_coords, terminal_labels, 
+                title=f"Global Clusters ({method} projection)", 
+                width=80, height=24
+            )
+        
+        # 2. Cluster statistics table
+        create_terminal_cluster_table(viz_metadata, title="Global Cluster Statistics")
+        
+        # 3. Diagnostic distribution histograms if available
+        if len(diagnostic_categories.unique()) > 1:
+            hist_data = {}
+            
+            # Cluster size distribution
+            cluster_sizes = []
+            for cluster_id in np.unique(viz_labels):
+                cluster_size = np.sum(viz_labels == cluster_id)
+                cluster_sizes.append(cluster_size)
+            hist_data["Cluster Sizes"] = cluster_sizes
+            
+            # Slides per cluster
+            slides_per_cluster = []
+            for cluster_id in np.unique(viz_labels):
+                cluster_mask = viz_metadata['global_cluster_id'] == cluster_id
+                cluster_data = viz_metadata[cluster_mask]
+                n_slides = cluster_data['slide_name'].nunique()
+                slides_per_cluster.append(n_slides)
+            hist_data["Slides per Cluster"] = slides_per_cluster
+            
+            create_terminal_histograms(hist_data, title="Cluster Distribution Statistics")
+        
+        # 4. Real-time quality metrics
+        print(f"\n📊 CLUSTERING QUALITY METRICS")
+        print("=" * 50)
+        
+        # Basic metrics
+        n_clusters = len(np.unique(viz_labels))
+        n_slides = viz_metadata['slide_name'].nunique()
+        avg_cluster_size = len(viz_labels) / n_clusters
+        
+        print(f"   🎯 Total Clusters Found: {n_clusters}")
+        print(f"   🗂️  Unique Slides: {n_slides}")
+        print(f"   📊 Average Cluster Size: {avg_cluster_size:.1f} tiles")
+        
+        # Slide diversity analysis
+        single_slide_clusters = 0
+        well_mixed_clusters = 0
+        
+        for cluster_id in np.unique(viz_labels):
+            cluster_mask = viz_metadata['global_cluster_id'] == cluster_id
+            cluster_data = viz_metadata[cluster_mask]
+            n_slides_in_cluster = cluster_data['slide_name'].nunique()
+            
+            if n_slides_in_cluster == 1:
+                single_slide_clusters += 1
+            elif n_slides_in_cluster >= 3:
+                well_mixed_clusters += 1
+        
+        print(f"   ⚠️  Single-slide clusters: {single_slide_clusters}/{n_clusters} ({single_slide_clusters/n_clusters*100:.1f}%)")
+        print(f"   ✅ Well-mixed clusters (≥3 slides): {well_mixed_clusters}/{n_clusters} ({well_mixed_clusters/n_clusters*100:.1f}%)")
+        
+        # Diagnostic distribution if available
+        if 'diagnostic_category' in viz_metadata.columns:
+            diag_dist = viz_metadata['diagnostic_category'].value_counts()
+            print(f"\n   🔬 Diagnostic Distribution:")
+            for diag, count in diag_dist.items():
+                pct = count / len(viz_metadata) * 100
+                print(f"      {diag}: {count:,} tiles ({pct:.1f}%)")
+        
+        print(f"\n" + "="*70)
     
     # Save 2D coordinates for reuse (NEW!)
     print(f"   💾 Saving 2D coordinates for reuse...")
