@@ -57,6 +57,8 @@ warnings.filterwarnings("ignore")
 logging.getLogger('snapatac2').setLevel(logging.ERROR)
 logging.getLogger('scanpy').setLevel(logging.ERROR)
 logging.getLogger('jax').setLevel(logging.ERROR)
+logging.getLogger('').setLevel(logging.ERROR)  # Root logger for "Selected features"
+logging.basicConfig(level=logging.ERROR)  # Set global level
 
 # LISI score computation using scib-metrics (JAX-accelerated)
 try:
@@ -728,7 +730,12 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         
         # Step 1: Feature selection (REQUIRED before spectral!)
         n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
+        
+        # Temporarily suppress SnapATAC2 logs during feature selection
+        old_level = logging.getLogger().level
+        logging.getLogger().setLevel(logging.ERROR)
         snap.pp.select_features(adata, n_features=n_features_to_select)
+        logging.getLogger().setLevel(old_level)
         
         # Step 2: Spectral embedding (dimensionality reduction)
         snap.tl.spectral(
