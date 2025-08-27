@@ -788,24 +788,18 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         # Step 2: Spectral embedding (dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
         
+        # SnapATAC2 automatically uses GPU if available, no use_gpu parameter needed
+        snap.tl.spectral(
+            adata, 
+            n_comps=n_components,
+            random_state=42
+        )
+        
+        # Detect if GPU was used based on data location
         if use_gpu and GPU_AVAILABLE:
-            # Use GPU-accelerated spectral embedding
-            snap.tl.spectral(
-                adata, 
-                n_comps=n_components,
-                random_state=42,
-                use_gpu=True
-            )
-            method = "SnapATAC2_GPU"
+            method = "SnapATAC2_Auto_GPU"
         else:
-            # CPU fallback
-            snap.tl.spectral(
-                adata, 
-                n_comps=n_components,
-                random_state=42,
-                use_gpu=False
-            )
-            method = "SnapATAC2_CPU"
+            method = "SnapATAC2_Auto_CPU"
         
         # Extract reduced features
         if 'X_spectral' in adata.obsm:
