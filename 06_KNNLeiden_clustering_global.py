@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
 """
-Phase 2: Global Crude + High Resolution Clustering - Hierarchical Pipeline
-Consolidation of Phase 1 results with global crude+high clustering approach
+Phase 2: Global Crude Clustering with iLISI Optimization
+Consolidation of Phase 1 results with global crude clustering approach
 
-This script aggregates representative tiles from Phase 1 crude+high clustering
-and performs global crude+high clustering for final biological consolidation.
+This script aggregates representative tiles from Phase 1 clustering
+and performs global crude clustering with iLISI optimization for final biological consolidation.
 
 Usage:
     python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --k-neighbors 40 \
         --crude-resolutions 0.1,0.2,0.3 \
-        --high-resolution-factor 1.5 \
         --output-dir global_clustering_results \
         --seed-cluster-validation \
         --gpu-mode
@@ -22,22 +21,22 @@ Usage:
         --skip-visualizations \
         --gpu-mode
     
-    # Fast mode with terminal visualization:
+    # Fast mode with fixed resolution (no optimization):
     python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --skip-lisi-optimization \
-        --skip-high-resolution \
+        --crude-resolutions 0.2 \
         --skip-visualizations \
         --gpu-mode
 
 Key Features:
     - Aggregates all Phase 1 sampled tiles (~100K-200K tiles expected)
-    - Global crude clustering with LISI optimization
-    - High resolution clustering on crude cluster subsets
+    - Global crude clustering with iLISI optimization (batch effect aware)
+    - SnapATAC2 dimensionality reduction with batch correction
     - seedCluster validation for reproducibility assessment
     - Traceability: slide → local_cluster → global_cluster mapping
     - GPU acceleration with CPU fallback
-    - Enhanced biological discovery through two-stage approach
+    - Terminal visualizations for SSH-friendly workflow
 
 Copyright (c) 2024 Maxence PELLOUX
 """
@@ -1244,50 +1243,7 @@ def perform_global_crude_clustering_optimization_legacy(adata, crude_resolutions
     
     return optimal_resolution, best_crude_labels, optimization_results
 
-def perform_global_high_resolution_clustering(adata_subset, crude_cluster_id, base_resolution, 
-                                            resolution_factor=1.5, k_neighbors=40, use_gpu=True):
-    """
-    Perform high resolution clustering on a global crude cluster subset
-    """
-    high_resolution = base_resolution * resolution_factor
-    
-    print(f"      Global high resolution clustering on crude cluster {crude_cluster_id}")
-    print(f"      Resolution: {high_resolution:.1f}, Tiles: {adata_subset.n_obs}")
-    
-    # Recompute neighbors for the subset
-    try:
-        if use_gpu and GPU_LEIDEN_AVAILABLE:
-            import rapids_singlecell as rsc
-            rsc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
-        else:
-            sc.pp.neighbors(adata_subset, n_neighbors=min(k_neighbors, adata_subset.n_obs-1))
-    except Exception as e:
-        print(f"         Warning: neighbors computation failed: {e}")
-        return None, None
-    
-    # Perform high resolution clustering
-    high_labels, clustering_metrics = perform_global_leiden_clustering(
-        adata_subset, resolution=high_resolution, use_gpu=use_gpu
-    )
-    
-    # Compute legacy LISI scores for high resolution clustering (fallback)
-    lisi_metrics = evaluate_clustering_with_lisi_legacy(
-        adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1), use_gpu=use_gpu
-    )
-    
-    high_metrics = {
-        'crude_cluster_id': crude_cluster_id,
-        'high_resolution': high_resolution,
-        'clustering_metrics': clustering_metrics,
-        'lisi_metrics': lisi_metrics
-    }
-    
-    if lisi_metrics is not None:
-        print(f"         High res LISI: {lisi_metrics['mean_lisi']:.3f}, "
-              f"Normalized: {lisi_metrics['normalized_lisi']:.3f}, "
-              f"Clusters: {lisi_metrics['n_clusters']}")
-    
-    return high_labels, high_metrics
+
 
 def display_realtime_clustering_metrics(labels, metadata, step_name="Clustering"):
     """Display real-time clustering quality metrics during processing"""
@@ -2827,10 +2783,6 @@ def main():
     # Clustering parameters
     parser.add_argument('--crude-resolutions', type=str, default='0.1,0.2,0.3', 
                        help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3)')
-    parser.add_argument('--high-resolution-factor', type=float, default=1.5, 
-                       help='Multiplication factor for high resolution clustering (default: 1.5)')
-    parser.add_argument('--skip-high-resolution', action='store_true', 
-                       help='Skip global high resolution clustering - use only crude clustering (recommended for better validation)')
     parser.add_argument('--skip-lisi-optimization', action='store_true',
                        help='Skip iLISI optimization - use first crude resolution directly (much faster)')
     
@@ -2847,7 +2799,7 @@ def main():
     parser.add_argument('--skip-visualizations', action='store_true', help='Skip visualization generation')
     
     # Legacy parameters for backward compatibility
-    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
+    parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude mode')
     parser.add_argument('--create-map-structure', action='store_true', help='Legacy parameter - always enabled now')
     
     args = parser.parse_args()
@@ -2867,7 +2819,7 @@ def main():
         sys.exit(1)
     
     print("="*70)
-    print("PHASE 2: GLOBAL CLUSTERING WITH SNAPATAC2 + iLISI")
+    print("PHASE 2: GLOBAL CRUDE CLUSTERING WITH SNAPATAC2 + iLISI")
     print("="*70)
     print(f"Phase 1 directory: {args.phase1_dir}")
     print(f"K neighbors (clustering): {args.k_neighbors}")
@@ -2875,8 +2827,6 @@ def main():
     print(f"iLISI K neighbors: {args.ilisi_k_neighbors}")
     print(f"Batch key: {args.batch_key}")
     print(f"Crude resolutions: {args.crude_resolutions}")
-    print(f"High resolution factor: {args.high_resolution_factor}")
-    print(f"Skip high resolution: {args.skip_high_resolution}")
     print(f"Skip iLISI optimization: {args.skip_lisi_optimization}")
     print(f"Output directory: {args.output_dir}")
     print(f"seedCluster validation: {args.seed_cluster_validation}")
@@ -2906,7 +2856,7 @@ def main():
         print(f"   Using fixed resolution: {fixed_resolution}")
         
         # Perform single clustering without optimization
-        crude_labels, clustering_metrics = perform_global_leiden_clustering(
+        final_labels, clustering_metrics = perform_global_leiden_clustering(
             adata, resolution=fixed_resolution, use_gpu=args.gpu_mode
         )
         
@@ -2922,73 +2872,27 @@ def main():
         print(f"   ✅ Fixed resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
     else:
         print(f"\nStep 3: Global Crude Clustering with iLISI Optimization (Batch Effect Aware)")
-        optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
+        optimal_crude_resolution, final_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
             adata, args.crude_resolutions, k_neighbors=args.ilisi_k_neighbors, 
             batch_key=args.batch_key, use_gpu=args.gpu_mode
         )
     
-    # Step 4: Global high resolution clustering on each crude cluster (optional)
-    if args.skip_high_resolution:
-        print(f"\nStep 4: Skipping Global High Resolution Clustering (crude-only mode)")
-        print(f"   Using crude clustering results directly for better validation scores")
-        final_labels = crude_labels
-        high_clustering_results = []
-        
-        # Calculate metrics for crude-only mode
-        unique_crude_clusters = np.unique(crude_labels)
-        print(f"   Final clusters (crude only): {len(unique_crude_clusters)}")
-        
-        # Show cluster distribution
-        unique_clusters, counts = np.unique(crude_labels, return_counts=True)
-        print(f"   📈 Crude cluster distribution:")
-        for cluster_id, count in zip(unique_clusters, counts):
-            percentage = (count / len(crude_labels)) * 100
-            print(f"      Crude Cluster {cluster_id:3d}: {count:5,} tiles ({percentage:5.1f}%)")
-    else:
-        print(f"\nStep 4: Global High Resolution Clustering")
-        unique_crude_clusters = np.unique(crude_labels)
-        all_high_labels = np.zeros_like(crude_labels) - 1  # Initialize with -1
-        high_clustering_results = []
-        total_high_clusters = 0
-        
-        for crude_cluster_id in unique_crude_clusters:
-            crude_mask = crude_labels == crude_cluster_id
-            crude_indices = np.where(crude_mask)[0]
-            
-            if len(crude_indices) < 20:  # Skip very small crude clusters
-                print(f"      Skipping crude cluster {crude_cluster_id} (only {len(crude_indices)} tiles)")
-                all_high_labels[crude_mask] = total_high_clusters
-                total_high_clusters += 1
-                continue
-            
-            # Create subset for this crude cluster
-            adata_subset = adata[crude_indices].copy()
-            
-            # Perform high resolution clustering
-            high_labels, high_metrics = perform_global_high_resolution_clustering(
-                adata_subset, crude_cluster_id, optimal_crude_resolution, 
-                resolution_factor=args.high_resolution_factor,
-                k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
-            )
-            
-            if high_labels is not None:
-                # Map high resolution labels to global indices
-                global_high_labels = high_labels + total_high_clusters
-                all_high_labels[crude_mask] = global_high_labels
-                total_high_clusters += len(np.unique(high_labels))
-                
-                high_clustering_results.append(high_metrics)
-            else:
-                # Fallback: assign crude cluster ID
-                all_high_labels[crude_mask] = total_high_clusters
-                total_high_clusters += 1
-        
-        final_labels = all_high_labels
+    # Final clustering results are now just the crude clustering results
+    print(f"\n✅ CRUDE CLUSTERING COMPLETED!")
+    unique_final_clusters = np.unique(final_labels)
+    print(f"   Final clusters: {len(unique_final_clusters)}")
     
-    # Step 5: seedCluster validation (if requested)
+    # Show cluster distribution
+    unique_clusters, counts = np.unique(final_labels, return_counts=True)
+    print(f"   📈 Final cluster distribution:")
+    for cluster_id, count in zip(unique_clusters, counts):
+        percentage = (count / len(final_labels)) * 100
+        print(f"      Cluster {cluster_id:3d}: {count:5,} tiles ({percentage:5.1f}%)")
+    
+    # Step 4: seedCluster validation (if requested)
     validation_results = None
     if args.seed_cluster_validation:
-        print(f"\nStep 5: seedCluster Validation")
+        print(f"\nStep 4: seedCluster Validation")
         validation_results = {}
         
         for method in args.seed_cluster_methods:
@@ -3021,21 +2925,15 @@ def main():
                 print(f"   Warning: Low clustering reproducibility (<80%)")
     
     # Combine clustering metrics
-    unique_crude_clusters = np.unique(crude_labels)
+    unique_final_clusters = np.unique(final_labels)
     clustering_metrics = {
         'crude_clustering': {
             'optimal_resolution': optimal_crude_resolution,
-            'n_crude_clusters': len(unique_crude_clusters),
+            'n_final_clusters': len(unique_final_clusters),
             'optimization_results': crude_optimization
         },
-        'high_clustering': {
-            'enabled': not args.skip_high_resolution,
-            'resolution_factor': args.high_resolution_factor if not args.skip_high_resolution else None,
-            'n_final_clusters': len(np.unique(final_labels)),
-            'clustering_results': high_clustering_results
-        },
         'validation_results': validation_results,
-        'clustering_method': 'global_crude_only' if args.skip_high_resolution else 'global_crude_high'
+        'clustering_method': 'global_crude_only'
     }
     
     # Create knn_info for compatibility
@@ -3046,17 +2944,17 @@ def main():
         'n_tiles': len(features)
     }
     
-    # Step 6: Create cluster mapping
+    # Step 5: Create cluster mapping
     mapping_df, metadata_with_global = create_cluster_mapping(metadata, final_labels, slide_cluster_mapping)
     
-    # Step 7: Create map structure (always enabled for crude+high)
+    # Step 6: Create map structure (always enabled)
     map_structure = create_map_structure(features, knn_info, final_labels, metadata_with_global, output_dir)
     
-    # Step 8: Create visualizations
+    # Step 7: Create visualizations
     if not args.skip_visualizations:
         create_visualizations(features, final_labels, metadata_with_global, output_dir, args)
     
-    # Step 9: Save results
+    # Step 8: Save results
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, final_labels, knn_info, clustering_metrics,
@@ -3067,13 +2965,8 @@ def main():
     print("PHASE 2 COMPLETED SUCCESSFULLY!")
     print("="*70)
     print(f"Total tiles processed: {len(features):,}")
-    print(f"Global clusters found: {len(np.unique(final_labels)):,}")
-    print(f"Crude clusters: {len(unique_crude_clusters)}")
-    if args.skip_high_resolution:
-        print(f"Final clusters (crude-only): {len(np.unique(final_labels))}")
-        print(f"High resolution clustering: SKIPPED (for better validation)")
-    else:
-        print(f"Final high-res clusters: {len(np.unique(final_labels))}")
+    print(f"Final clusters found: {len(np.unique(final_labels)):,}")
+    print(f"Optimal resolution: {optimal_crude_resolution}")
     if validation_results:
         best_method = max(validation_results.keys(), key=lambda k: validation_results[k]['accuracy'])
         best_accuracy = validation_results[best_method]['accuracy']
@@ -3083,7 +2976,7 @@ def main():
         elif best_accuracy > 0.6:
             print(f"⚠️  Moderate validation score - consider adjusting parameters")
         else:
-            print(f"❌ Low validation score - try --skip-high-resolution for fewer clusters")
+            print(f"❌ Low validation score - try different resolutions")
     print(f"Total processing time: {total_time/60:.1f} minutes")
     print(f"Results saved to: {args.output_dir}")
     
@@ -3107,7 +3000,7 @@ def main():
             print(f"   {diagnostic}: {diag_clusters} unique global clusters")
     
     print("="*70)
-    print("\nHIERARCHICAL CRUDE+HIGH PIPELINE COMPLETED!")
+    print("\nGLOBAL CRUDE CLUSTERING PIPELINE COMPLETED!")
     print("Ready for biological analysis and downstream applications.")
 
 if __name__ == "__main__":
