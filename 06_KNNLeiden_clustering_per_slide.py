@@ -51,6 +51,7 @@ warnings.filterwarnings("ignore")
 try:
     from sklearn.metrics.pairwise import pairwise_distances
     from scipy.spatial.distance import pdist, squareform
+    from scipy.sparse import csr_matrix  # For SnapATAC2 compatibility
     import re  # For filename pattern analysis
     LISI_AVAILABLE = True
     print("LISI score computation available")
@@ -817,9 +818,10 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         # Create AnnData with dense numpy array
         adata = sc.AnnData(X=features_dense, dtype=np.float64)
         
-        # Ensure the AnnData X matrix is dense
-        if hasattr(adata.X, 'toarray'):
-            adata.X = adata.X.toarray()
+        # Convert to sparse matrix as required by SnapATAC2
+        print(f"      📊 Converting to sparse matrix for SnapATAC2 compatibility...")
+        adata.X = csr_matrix(adata.X)
+        print(f"      ✅ Matrix converted to sparse: {type(adata.X)}")
         
         # Add metadata as observations
         for col in sample_info_slide.columns:
