@@ -190,9 +190,9 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         distances = distances[:, 1:]
         indices = indices[:, 1:]
         
-        # Step 2: Create NeighborsResult object (new API requirement)
-        from scib_metrics.utils import NeighborsResult
-        neighbors_result = NeighborsResult(indices=indices, distances=distances)
+        # Step 2: Create NeighborsResults object (new API requirement)
+        from scib_metrics.nearest_neighbors import NeighborsResults
+        neighbors_result = NeighborsResults(indices=indices, distances=distances)
         
         # Step 3: Compute LISI using the new lisi_knn function
         lisi_scores = scib_metrics.lisi_knn(neighbors_result, cluster_labels.astype(str))
