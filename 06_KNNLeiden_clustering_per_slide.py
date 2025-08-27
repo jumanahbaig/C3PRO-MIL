@@ -64,7 +64,8 @@ logging.basicConfig(level=logging.ERROR)  # Set global level
 
 # Suppress JAX GPU initialization warnings at startup
 import os
-os.environ.setdefault('JAX_PLATFORM_NAME', 'gpu')  # Prefer GPU but fallback to CPU
+# Let JAX auto-detect available platforms (don't force GPU)
+# os.environ.setdefault('JAX_PLATFORM_NAME', 'gpu')  # Removed - was causing failures
 os.environ.setdefault('JAX_TRACEBACK_FILTERING', 'off')  # Reduce verbose tracebacks
 
 # LISI score computation using scib-metrics (JAX-accelerated)
@@ -243,10 +244,7 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
             }
         
     except Exception as e:
-        # DEBUG: Show the actual error temporarily to understand the issue
-        print(f"      🔧 DEBUG - LISI computation failed: {str(e)[:100]}...")
-        
-        # Try fallback to basic LISI implementation
+        # scib-metrics failed, use simple LISI fallback
         try:
             # Simple fallback LISI using sklearn only
             from sklearn.neighbors import NearestNeighbors
@@ -275,7 +273,7 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
             mean_lisi = float(np.mean(lisi_scores))
             normalized_lisi = mean_lisi / n_clusters
             
-            print(f"      ✅ Fallback LISI: mean={mean_lisi:.3f}, normalized={normalized_lisi:.3f}")
+            # Fallback LISI computed successfully
             
             return {
                 'mean_lisi': mean_lisi,
@@ -285,8 +283,7 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
             }
             
         except Exception as fallback_e:
-            print(f"      ❌ Fallback also failed: {str(fallback_e)[:50]}...")
-            # Final dummy fallback
+            # Final dummy fallback if everything fails
             return {
                 'mean_lisi': 0.0,
                 'normalized_lisi': 0.0,
