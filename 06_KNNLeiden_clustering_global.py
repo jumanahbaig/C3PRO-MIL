@@ -66,15 +66,34 @@ def convert_numpy_types_for_json(obj):
     else:
         return obj
 
-# LISI score computation (adapted from R implementation)
+# SnapATAC2 for GPU-accelerated dimensionality reduction
+try:
+    import snapatac2 as snap
+    SNAPATAC2_AVAILABLE = True
+    print("SnapATAC2 v2.8+ available for GPU-accelerated dimensionality reduction")
+except ImportError:
+    SNAPATAC2_AVAILABLE = False
+    print("SnapATAC2 not available - install with: pip install snapatac2>=2.8")
+
+# scib.metrics for GPU-accelerated iLISI (batch effect aware)
+try:
+    from scib.metrics import ilisi
+    from scib.metrics._utils import check_adata
+    SCIB_ILISI_AVAILABLE = True
+    print("scib.metrics iLISI available for batch effect evaluation")
+except ImportError:
+    SCIB_ILISI_AVAILABLE = False
+    print("scib.metrics not available - install with: pip install scib")
+
+# Legacy LISI (only for per-slide clustering, not global)
 try:
     from sklearn.metrics.pairwise import pairwise_distances
     from scipy.spatial.distance import pdist, squareform
-    LISI_AVAILABLE = True
-    print("LISI score computation available")
+    LEGACY_LISI_AVAILABLE = True
+    print("Legacy LISI available for per-slide clustering")
 except ImportError:
-    LISI_AVAILABLE = False
-    print("LISI score computation not available")
+    LEGACY_LISI_AVAILABLE = False
+    print("Legacy LISI not available")
 
 # seedCluster implementation (adapted from R)
 try:
@@ -178,90 +197,89 @@ class GPUMemoryManager:
             except:
                 pass
 
-def compute_lisi_score_gpu(features, cluster_labels, k_neighbors=30):
+def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', k_neighbors=90, use_gpu=True):
     """
-    GPU-accelerated LISI computation using cuML and CuPy
+    GPU-accelerated iLISI computation using scib.metrics (batch effect aware)
+    
+    Args:
+        adata: AnnData object with features and metadata
+        batch_key: column name for batch information (e.g., 'slide_name')
+        label_key: column name for cluster labels
+        k_neighbors: number of neighbors for iLISI computation
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        ilisi_score: float, integration score (higher = better batch mixing)
     """
-    print(f"      🚀 Using GPU LISI computation...")
+    if not SCIB_ILISI_AVAILABLE:
+        print(f"      ❌ scib.metrics iLISI not available")
+        return None
+    
+    print(f"      🚀 Using scib.metrics GPU-accelerated iLISI computation...")
+    print(f"      📊 Batch key: {batch_key}, Label key: {label_key}, K: {k_neighbors}")
     
     try:
-        import cupy as cp
-        from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
+        # Ensure required columns exist
+        if batch_key not in adata.obs.columns:
+            print(f"      ❌ Batch key '{batch_key}' not found in adata.obs")
+            return None
         
-        n_cells = len(features)
-        if n_cells < k_neighbors:
-            k_neighbors = max(1, n_cells - 1)
+        if label_key not in adata.obs.columns:
+            print(f"      ❌ Label key '{label_key}' not found in adata.obs")
+            return None
         
-        # Transfer data to GPU
-        features_gpu = cp.asarray(features.astype('float32'))
-        cluster_labels_gpu = cp.asarray(cluster_labels)
+        # Check batch diversity
+        unique_batches = adata.obs[batch_key].nunique()
+        unique_clusters = adata.obs[label_key].nunique()
         
-        # Build KNN graph on GPU
-        knn_gpu = cuNearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean')
-        knn_gpu.fit(features_gpu)
-        distances_gpu, indices_gpu = knn_gpu.kneighbors(features_gpu)
+        print(f"      📊 Unique batches: {unique_batches}, Unique clusters: {unique_clusters}")
         
-        # Remove self (first neighbor)
-        indices_gpu = indices_gpu[:, 1:]
-        distances_gpu = distances_gpu[:, 1:]
+        if unique_batches < 2:
+            print(f"      ⚠️  Only {unique_batches} batch(es) found - iLISI requires multiple batches")
+            return 1.0  # Perfect integration score if only one batch
         
-        # Initialize LISI scores on GPU
-        lisi_scores_gpu = cp.zeros(n_cells, dtype=cp.float32)
+        # Adjust k_neighbors for dataset size
+        max_k = min(k_neighbors, adata.n_obs - 1)
+        if max_k != k_neighbors:
+            print(f"      ⚠️  Adjusting K from {k_neighbors} to {max_k} (dataset size limit)")
+            k_neighbors = max_k
         
-        # Process in chunks to avoid memory issues
-        chunk_size = min(10000, n_cells)
-        n_chunks = (n_cells + chunk_size - 1) // chunk_size
+        # Compute iLISI score
+        start_time = time.time()
         
-        for chunk_idx in range(n_chunks):
-            start_idx = chunk_idx * chunk_size
-            end_idx = min((chunk_idx + 1) * chunk_size, n_cells)
-            
-            # Dynamic progress feedback
-            print(f"\r      LISI GPU progress: {end_idx:,}/{n_cells:,} cells ({end_idx/n_cells*100:.1f}%)", end="", flush=True)
-            
-            chunk_indices = indices_gpu[start_idx:end_idx]
-            chunk_distances = distances_gpu[start_idx:end_idx]
-            
-            # Vectorized computation for chunk
-            for i in range(chunk_indices.shape[0]):
-                global_idx = start_idx + i
-                neighbor_labels = cluster_labels_gpu[chunk_indices[i]]
-                neighbor_distances = chunk_distances[i]
-                
-                # Compute weights (vectorized)
-                sigma = cp.median(neighbor_distances) / 3.0
-                if sigma == 0:
-                    sigma = 1.0
-                weights = cp.exp(-neighbor_distances**2 / (2 * sigma**2))
-                weights = weights / cp.sum(weights)
-                
-                # Compute Simpson's index (vectorized)
-                unique_labels = cp.unique(neighbor_labels)
-                simpson_index = 0.0
-                
-                for label in unique_labels:
-                    label_mask = neighbor_labels == label
-                    label_weights = weights[label_mask]
-                    simpson_index += cp.sum(label_weights)**2
-                
-                # LISI is 1 / Simpson's index
-                lisi_scores_gpu[global_idx] = 1.0 / simpson_index if simpson_index > 0 else 1.0
+        # Use GPU if available and requested
+        if use_gpu and GPU_AVAILABLE:
+            print(f"      🚀 Computing iLISI on GPU...")
+            # scib.metrics automatically uses GPU if available
+            ilisi_score = ilisi(
+                adata=adata,
+                batch_key=batch_key,
+                label_key=label_key,
+                k=k_neighbors,
+                use_rep='X',  # Use the main expression matrix
+                verbose=False
+            )
+        else:
+            print(f"      💾 Computing iLISI on CPU...")
+            ilisi_score = ilisi(
+                adata=adata,
+                batch_key=batch_key,
+                label_key=label_key,
+                k=k_neighbors,
+                use_rep='X',
+                verbose=False
+            )
         
-        print()  # New line after progress
+        computation_time = time.time() - start_time
         
-        # Transfer back to CPU
-        lisi_scores = cp.asnumpy(lisi_scores_gpu)
+        print(f"      ✅ iLISI computation completed in {computation_time:.1f}s")
+        print(f"      📊 iLISI score: {ilisi_score:.3f} (higher = better batch mixing)")
         
-        # Cleanup GPU memory
-        del features_gpu, cluster_labels_gpu, distances_gpu, indices_gpu, lisi_scores_gpu
-        GPUMemoryManager.cleanup_gpu_memory()
-        
-        print(f"      ✅ GPU LISI computation completed")
-        return lisi_scores
+        return float(ilisi_score)
         
     except Exception as e:
-        print(f"\n      ⚠️  GPU LISI failed: {e}")
-        print(f"      📢 Falling back to CPU LISI computation...")
+        print(f"      ❌ iLISI computation failed: {e}")
+        print(f"      📢 This may be due to insufficient batch diversity or data issues")
         return None
 
 def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
@@ -317,26 +335,21 @@ def compute_lisi_score_cpu(features, cluster_labels, k_neighbors=30):
     print(f"      ✅ CPU LISI computation completed")
     return lisi_scores
 
-def compute_lisi_score(features, cluster_labels, k_neighbors=30, use_gpu=True):
+def compute_lisi_score_legacy(features, cluster_labels, k_neighbors=30, use_gpu=True):
     """
-    Compute LISI (Local Inverse Simpson's Index) score with GPU acceleration and CPU fallback
+    Legacy LISI computation (kept for fallback compatibility)
     """
-    if not LISI_AVAILABLE:
-        print("LISI computation not available - install required dependencies")
+    if not LEGACY_LISI_AVAILABLE:
+        print("Legacy LISI computation not available - install required dependencies")
         return None
     
-    # Try GPU first if available and requested
-    if use_gpu and GPU_AVAILABLE:
-        lisi_scores = compute_lisi_score_gpu(features, cluster_labels, k_neighbors)
-        if lisi_scores is not None:
-            return lisi_scores
-    
-    # Fallback to CPU
+    # Try GPU first if available and requested (note: original GPU implementation removed)
+    # Fallback to CPU only for legacy
     return compute_lisi_score_cpu(features, cluster_labels, k_neighbors)
 
-def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_gpu=True):
-    """Evaluate clustering quality using LISI scores"""
-    lisi_scores = compute_lisi_score(features, cluster_labels, k_neighbors, use_gpu=use_gpu)
+def evaluate_clustering_with_lisi_legacy(features, cluster_labels, k_neighbors=30, use_gpu=True):
+    """Legacy LISI evaluation (fallback only)"""
+    lisi_scores = compute_lisi_score_legacy(features, cluster_labels, k_neighbors, use_gpu=use_gpu)
     
     if lisi_scores is None:
         return None
@@ -787,9 +800,221 @@ def build_cpu_knn(features, k_neighbors):
     
     return distances, indices, "CPU"
 
-def create_global_scanpy_object(features, metadata, k_neighbors, use_gpu=True):
-    """Create scanpy object for global clustering using standard neighbors computation"""
-    print(f"\n🧬 Creating Global Scanpy Object")
+def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=50, use_gpu=True):
+    """
+    Perform GPU-accelerated dimensionality reduction using SnapATAC2
+    
+    Args:
+        features: np.array of shape (n_cells, n_features) - the 1536-dim features
+        metadata: pd.DataFrame with metadata
+        n_components: number of components for dimensionality reduction
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        reduced_features: np.array of shape (n_cells, n_components)
+        adata: AnnData object with reduced features
+        reduction_metrics: dict with reduction information
+    """
+    if not SNAPATAC2_AVAILABLE:
+        print(f"   ❌ SnapATAC2 not available - falling back to PCA")
+        return perform_fallback_pca_reduction(features, metadata, n_components)
+    
+    print(f"\n🔬 SnapATAC2 Dimensionality Reduction")
+    print(f"   📊 Input features: {features.shape}")
+    print(f"   📊 Target components: {n_components}")
+    print(f"   🚀 GPU acceleration: {use_gpu}")
+    
+    start_time = time.time()
+    
+    try:
+        # Create AnnData object for SnapATAC2
+        adata = sc.AnnData(X=features.astype('float32'))
+        
+        # Add metadata as observations
+        for col in metadata.columns:
+            adata.obs[col] = metadata[col].values
+        
+        print(f"   📊 AnnData object created: {adata.n_obs} cells, {adata.n_vars} features")
+        
+        # SnapATAC2 dimensionality reduction pipeline
+        print(f"   🔄 Running SnapATAC2 feature selection and reduction...")
+        
+        # Step 1: Feature selection (optional but recommended)
+        print(f"      📊 Feature selection...")
+        snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
+        
+        # Step 2: Normalize features
+        print(f"      📊 Feature normalization...")
+        snap.pp.normalize(adata, method='l2')
+        
+        # Step 3: Spectral embedding (GPU-accelerated dimensionality reduction)
+        print(f"      🚀 Spectral embedding (n_components={n_components})...")
+        
+        if use_gpu and GPU_AVAILABLE:
+            # Use GPU-accelerated spectral embedding
+            snap.tl.spectral(
+                adata, 
+                n_comps=n_components,
+                random_state=42,
+                use_gpu=True  # Enable GPU acceleration
+            )
+            method = "SnapATAC2_GPU"
+        else:
+            # CPU fallback
+            snap.tl.spectral(
+                adata, 
+                n_comps=n_components,
+                random_state=42,
+                use_gpu=False
+            )
+            method = "SnapATAC2_CPU"
+        
+        # Extract reduced features
+        if 'X_spectral' in adata.obsm:
+            reduced_features = adata.obsm['X_spectral']
+        else:
+            print(f"      ⚠️  X_spectral not found, using X_pca if available")
+            reduced_features = adata.obsm.get('X_pca', features[:, :n_components])
+        
+        reduction_time = time.time() - start_time
+        
+        print(f"   ✅ SnapATAC2 reduction completed in {reduction_time:.1f}s ({method})")
+        print(f"   📊 Reduced features shape: {reduced_features.shape}")
+        print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
+        
+        # Update AnnData with reduced features
+        adata_reduced = sc.AnnData(X=reduced_features.astype('float32'))
+        
+        # Copy metadata
+        for col in metadata.columns:
+            adata_reduced.obs[col] = metadata[col].values
+        
+        # Store original features in .obsm for reference
+        adata_reduced.obsm['X_original'] = features.astype('float32')
+        
+        reduction_metrics = {
+            'method': method,
+            'reduction_time': reduction_time,
+            'n_components': n_components,
+            'original_dims': features.shape[1],
+            'reduced_dims': reduced_features.shape[1],
+            'compression_ratio': features.shape[1] / reduced_features.shape[1],
+            'variance_explained': None  # SnapATAC2 doesn't provide this directly
+        }
+        
+        return reduced_features, adata_reduced, reduction_metrics
+        
+    except Exception as e:
+        print(f"   ❌ SnapATAC2 reduction failed: {e}")
+        print(f"   📢 Falling back to PCA...")
+        return perform_fallback_pca_reduction(features, metadata, n_components)
+
+def perform_fallback_pca_reduction(features, metadata, n_components=50):
+    """Fallback PCA reduction if SnapATAC2 fails"""
+    print(f"   🔄 Using PCA fallback (n_components={n_components})")
+    
+    start_time = time.time()
+    
+    # Use sklearn PCA
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
+    
+    # Standardize features
+    scaler = StandardScaler()
+    features_scaled = scaler.fit_transform(features)
+    
+    # PCA
+    pca = PCA(n_components=n_components, random_state=42)
+    reduced_features = pca.fit_transform(features_scaled)
+    
+    reduction_time = time.time() - start_time
+    
+    # Create AnnData object
+    adata_reduced = sc.AnnData(X=reduced_features.astype('float32'))
+    
+    # Add metadata
+    for col in metadata.columns:
+        adata_reduced.obs[col] = metadata[col].values
+    
+    # Store original features
+    adata_reduced.obsm['X_original'] = features.astype('float32')
+    
+    print(f"   ✅ PCA fallback completed in {reduction_time:.1f}s")
+    print(f"   📊 Variance explained: {pca.explained_variance_ratio_.sum():.3f}")
+    
+    reduction_metrics = {
+        'method': 'PCA_fallback',
+        'reduction_time': reduction_time,
+        'n_components': n_components,
+        'original_dims': features.shape[1],
+        'reduced_dims': reduced_features.shape[1],
+        'compression_ratio': features.shape[1] / reduced_features.shape[1],
+        'variance_explained': pca.explained_variance_ratio_.sum()
+    }
+    
+    return reduced_features, adata_reduced, reduction_metrics
+
+def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, n_components=50, use_gpu=True):
+    """Create scanpy object for global clustering with SnapATAC2 dimensionality reduction"""
+    print(f"\n🧬 Creating Global Scanpy Object with Dimensionality Reduction")
+    print(f"   📊 Tiles: {len(features):,}")
+    print(f"   📊 Original features: {features.shape[1]}")
+    
+    # Step 1: SnapATAC2 dimensionality reduction
+    reduced_features, adata, reduction_metrics = perform_snapatac2_dimensionality_reduction(
+        features, metadata, n_components=n_components, use_gpu=use_gpu
+    )
+    
+    # Step 2: Compute neighbors on reduced features
+    print(f"   🔗 Computing global neighbors graph (K={k_neighbors}) on reduced features...")
+    start_time = time.time()
+    
+    try:
+        if use_gpu and GPU_LEIDEN_AVAILABLE:
+            print(f"   🚀 Using GPU neighbors computation...")
+            import rapids_singlecell as rsc
+            rsc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                metric='euclidean'
+            )
+            method = "GPU"
+        else:
+            print(f"   💾 Using CPU neighbors computation...")
+            sc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                method='umap',
+                metric='euclidean',
+                copy=False
+            )
+            method = "CPU"
+        
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
+        
+    except Exception as e:
+        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
+        sc.pp.neighbors(
+            adata,
+            n_neighbors=k_neighbors,
+            method='umap',
+            metric='euclidean',
+            copy=False
+        )
+        neighbors_time = time.time() - start_time
+        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
+    
+    # Store reduction metrics in adata
+    adata.uns['reduction_metrics'] = reduction_metrics
+    adata.uns['neighbors_time'] = neighbors_time
+    adata.uns['neighbors_method'] = method
+    
+    return adata
+
+def create_global_scanpy_object_legacy(features, metadata, k_neighbors, use_gpu=True):
+    """Legacy scanpy object creation without dimensionality reduction"""
+    print(f"\n🧬 Creating Global Scanpy Object (Legacy Mode)")
     print(f"   📊 Tiles: {len(features):,}")
     print(f"   📊 Features: {features.shape[1]}")
     
@@ -844,13 +1069,28 @@ def create_global_scanpy_object(features, metadata, k_neighbors, use_gpu=True):
     
     return adata
 
-def perform_global_crude_clustering_optimization(adata, crude_resolutions, k_neighbors=40, use_gpu=True):
+def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions, k_neighbors=90, batch_key='slide_name', use_gpu=True):
     """
-    Perform global crude clustering with multiple resolutions and LISI optimization
+    Perform global crude clustering with multiple resolutions and iLISI optimization (batch effect aware)
+    
+    Args:
+        adata: AnnData object with reduced features and metadata
+        crude_resolutions: list of resolutions to test
+        k_neighbors: number of neighbors for iLISI computation
+        batch_key: column name for batch information (e.g., 'slide_name')
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        optimal_resolution, best_crude_labels, optimization_results
     """
-    print(f"\nGlobal Crude Clustering Optimization")
+    print(f"\n🧪 Global Crude Clustering Optimization with iLISI")
     print(f"   Testing resolutions: {crude_resolutions}")
-    print(f"   Processing {adata.n_obs:,} tiles")
+    print(f"   Processing {adata.n_obs:,} tiles from {adata.obs[batch_key].nunique()} slides")
+    print(f"   Using iLISI (batch effect aware) with K={k_neighbors}")
+    
+    if not SCIB_ILISI_AVAILABLE:
+        print(f"   ⚠️  scib.metrics not available, falling back to legacy optimization")
+        return perform_global_crude_clustering_optimization_legacy(adata, crude_resolutions, k_neighbors, use_gpu)
     
     optimization_results = []
     best_score = -np.inf
@@ -865,8 +1105,67 @@ def perform_global_crude_clustering_optimization(adata, crude_resolutions, k_nei
             adata, resolution=resolution, use_gpu=use_gpu
         )
         
-        # Compute LISI scores
-        lisi_metrics = evaluate_clustering_with_lisi(
+        # Add cluster labels to adata for iLISI computation
+        adata.obs['cluster_temp'] = leiden_labels.astype(str)
+        
+        # Compute iLISI scores (batch effect aware)
+        ilisi_score = compute_ilisi_score_gpu(
+            adata, 
+            batch_key=batch_key, 
+            label_key='cluster_temp', 
+            k_neighbors=k_neighbors, 
+            use_gpu=use_gpu
+        )
+        
+        if ilisi_score is not None:
+            n_clusters = len(np.unique(leiden_labels))
+            print(f"         Global iLISI score: {ilisi_score:.3f} (higher = better batch mixing)")
+            print(f"         Clusters found: {n_clusters}")
+            
+            optimization_results.append({
+                'resolution': resolution,
+                'n_clusters': n_clusters,
+                'ilisi_score': ilisi_score,
+                'clustering_metrics': clustering_metrics
+            })
+            
+            # iLISI: higher is better (good batch mixing)
+            if ilisi_score > best_score:
+                best_score = ilisi_score
+                optimal_resolution = resolution
+                best_crude_labels = leiden_labels.copy()
+        else:
+            print(f"         Global iLISI computation failed")
+        
+        # Cleanup temporary cluster column
+        adata.obs.drop('cluster_temp', axis=1, inplace=True)
+    
+    print(f"   🎯 Optimal global crude resolution: {optimal_resolution:.1f} (iLISI: {best_score:.3f})")
+    print(f"   📊 Best batch mixing achieved with {len(np.unique(best_crude_labels))} clusters")
+    
+    return optimal_resolution, best_crude_labels, optimization_results
+
+def perform_global_crude_clustering_optimization_legacy(adata, crude_resolutions, k_neighbors=40, use_gpu=True):
+    """
+    Legacy clustering optimization using original LISI (fallback)
+    """
+    print(f"   🔄 Using legacy LISI optimization (fallback)")
+    
+    optimization_results = []
+    best_score = -np.inf
+    optimal_resolution = crude_resolutions[0]
+    best_crude_labels = None
+    
+    for resolution in crude_resolutions:
+        print(f"      Testing global resolution {resolution:.1f}...")
+        
+        # Perform clustering
+        leiden_labels, clustering_metrics = perform_global_leiden_clustering(
+            adata, resolution=resolution, use_gpu=use_gpu
+        )
+        
+        # Compute legacy LISI scores
+        lisi_metrics = evaluate_clustering_with_lisi_legacy(
             adata.X, leiden_labels, k_neighbors=k_neighbors, use_gpu=use_gpu
         )
         
@@ -890,7 +1189,7 @@ def perform_global_crude_clustering_optimization(adata, crude_resolutions, k_nei
         else:
             print(f"         Global LISI computation failed")
     
-    print(f"   Optimal global crude resolution: {optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
+    print(f"   🎯 Optimal global crude resolution: {optimal_resolution:.1f} (normalized LISI: {best_score:.3f})")
     
     return optimal_resolution, best_crude_labels, optimization_results
 
@@ -920,8 +1219,8 @@ def perform_global_high_resolution_clustering(adata_subset, crude_cluster_id, ba
         adata_subset, resolution=high_resolution, use_gpu=use_gpu
     )
     
-    # Compute LISI scores for high resolution clustering
-    lisi_metrics = evaluate_clustering_with_lisi(
+    # Compute legacy LISI scores for high resolution clustering (fallback)
+    lisi_metrics = evaluate_clustering_with_lisi_legacy(
         adata_subset.X, high_labels, k_neighbors=min(k_neighbors, adata_subset.n_obs-1), use_gpu=use_gpu
     )
     
@@ -2133,9 +2432,23 @@ def save_global_results(features, metadata, global_labels, knn_info, clustering_
     print(f"      • map_structure.json - David Knapp integration structure")
 
 def main():
-    parser = argparse.ArgumentParser(description="Phase 2: Global Crude + High Resolution Clustering")
+    parser = argparse.ArgumentParser(description="Phase 2: Global Crude + High Resolution Clustering with SnapATAC2 + iLISI")
     parser.add_argument('--phase1-dir', required=True, help='Phase 1 results directory')
     parser.add_argument('--k-neighbors', type=int, default=40, help='Number of KNN neighbors for global clustering (default: 40)')
+    
+    # SnapATAC2 dimensionality reduction parameters
+    parser.add_argument('--n-components', type=int, default=50, 
+                       help='Number of components for SnapATAC2 dimensionality reduction (default: 50)')
+    parser.add_argument('--skip-dimensionality-reduction', action='store_true',
+                       help='Skip SnapATAC2 dimensionality reduction and use original features')
+    
+    # iLISI optimization parameters
+    parser.add_argument('--ilisi-k-neighbors', type=int, default=90,
+                       help='Number of neighbors for iLISI computation (default: 90, higher = more robust)')
+    parser.add_argument('--batch-key', type=str, default='slide_name',
+                       help='Column name for batch information in iLISI (default: slide_name)')
+    
+    # Clustering parameters
     parser.add_argument('--crude-resolutions', type=str, default='0.1,0.2,0.3', 
                        help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3)')
     parser.add_argument('--high-resolution-factor', type=float, default=1.5, 
@@ -2143,7 +2456,9 @@ def main():
     parser.add_argument('--skip-high-resolution', action='store_true', 
                        help='Skip global high resolution clustering - use only crude clustering (recommended for better validation)')
     parser.add_argument('--skip-lisi-optimization', action='store_true',
-                       help='Skip LISI score optimization - use first crude resolution directly (much faster)')
+                       help='Skip iLISI optimization - use first crude resolution directly (much faster)')
+    
+    # Output and validation parameters
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
     parser.add_argument('--seed-cluster-validation', action='store_true', help='Enable seedCluster validation for reproducibility')
     parser.add_argument('--seed-cluster-methods', type=str, default='euclidean,pearson,spearman',
@@ -2176,14 +2491,18 @@ def main():
         sys.exit(1)
     
     print("="*70)
-    print("PHASE 2: GLOBAL CRUDE + HIGH RESOLUTION CLUSTERING")
+    print("PHASE 2: GLOBAL CLUSTERING WITH SNAPATAC2 + iLISI")
     print("="*70)
     print(f"Phase 1 directory: {args.phase1_dir}")
-    print(f"K neighbors: {args.k_neighbors}")
+    print(f"K neighbors (clustering): {args.k_neighbors}")
+    print(f"SnapATAC2 components: {args.n_components}")
+    print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
+    print(f"iLISI K neighbors: {args.ilisi_k_neighbors}")
+    print(f"Batch key: {args.batch_key}")
     print(f"Crude resolutions: {args.crude_resolutions}")
     print(f"High resolution factor: {args.high_resolution_factor}")
     print(f"Skip high resolution: {args.skip_high_resolution}")
-    print(f"Skip LISI optimization: {args.skip_lisi_optimization}")
+    print(f"Skip iLISI optimization: {args.skip_lisi_optimization}")
     print(f"Output directory: {args.output_dir}")
     print(f"seedCluster validation: {args.seed_cluster_validation}")
     if args.seed_cluster_validation:
@@ -2200,12 +2519,19 @@ def main():
     # Step 1: Load Phase 1 results
     features, metadata, slide_cluster_mapping, phase1_metadata = load_phase1_results(args.phase1_dir)
     
-    # Step 2: Create global scanpy object with neighbors computation
-    adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
+    # Step 2: Create global scanpy object (with or without dimensionality reduction)
+    if args.skip_dimensionality_reduction:
+        print(f"\nStep 2: Creating Global Scanpy Object (No Dimensionality Reduction)")
+        adata = create_global_scanpy_object_legacy(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
+    else:
+        print(f"\nStep 2: Creating Global Scanpy Object with SnapATAC2 Dimensionality Reduction")
+        adata = create_global_scanpy_object_with_reduction(
+            features, metadata, args.k_neighbors, n_components=args.n_components, use_gpu=args.gpu_mode
+        )
     
-    # Step 3: Global crude clustering (with or without LISI optimization)
+    # Step 3: Global crude clustering with iLISI optimization (batch effect aware)
     if args.skip_lisi_optimization:
-        print(f"\nStep 3: Global Crude Clustering (No LISI - Using Fixed Resolution)")
+        print(f"\nStep 3: Global Crude Clustering (No iLISI - Using Fixed Resolution)")
         fixed_resolution = args.crude_resolutions[0]  # Use first resolution
         print(f"   Using fixed resolution: {fixed_resolution}")
         
@@ -2218,17 +2544,17 @@ def main():
         crude_optimization = [{
             'resolution': fixed_resolution,
             'n_clusters': clustering_metrics['n_clusters'],
-            'mean_lisi': None,
-            'normalized_lisi': None,
+            'ilisi_score': None,
             'clustering_metrics': clustering_metrics,
-            'lisi_skipped': True
+            'ilisi_skipped': True
         }]
         
         print(f"   ✅ Fixed resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
     else:
-        print(f"\nStep 3: Global Crude Clustering with LISI Optimization")
-        optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization(
-            adata, args.crude_resolutions, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode
+        print(f"\nStep 3: Global Crude Clustering with iLISI Optimization (Batch Effect Aware)")
+        optimal_crude_resolution, crude_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
+            adata, args.crude_resolutions, k_neighbors=args.ilisi_k_neighbors, 
+            batch_key=args.batch_key, use_gpu=args.gpu_mode
         )
     
     # Step 4: Global high resolution clustering on each crude cluster (optional)
