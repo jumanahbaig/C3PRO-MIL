@@ -50,7 +50,13 @@ import gc
 from tqdm import tqdm
 import shutil
 from collections import defaultdict
+import logging
 warnings.filterwarnings("ignore")
+
+# Silence external library logs that interfere with table output
+logging.getLogger('snapatac2').setLevel(logging.ERROR)
+logging.getLogger('scanpy').setLevel(logging.ERROR)
+logging.getLogger('jax').setLevel(logging.ERROR)
 
 # LISI score computation using scib-metrics (JAX-accelerated)
 try:
@@ -696,7 +702,7 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
             print(f"   📄 Using raw features")
             return features, None
     
-    print(f"   🔬 SnapATAC2 reduction: {features.shape[1]}D → {n_components}D")
+    # SnapATAC2 reduction: {features.shape[1]}D → {n_components}D
     
     start_time = time.time()
     
@@ -746,13 +752,12 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         
         reduction_time = time.time() - start_time
         
-        print(f"      ✅ SnapATAC2 completed in {reduction_time:.1f}s")
+        # SnapATAC2 completed in {reduction_time:.1f}s
         
         return reduced_features, adata
         
     except Exception as e:
-        print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        print(f"   📄 Trying PCA fallback before using raw features...")
+        # SnapATAC2 reduction failed, trying PCA fallback
         
         # Try simple PCA fallback
         try:
@@ -766,12 +771,12 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
             pca = PCA(n_components=n_components, random_state=42)
             reduced_features_pca = pca.fit_transform(features_pca_input)
             
-            print(f"      ✅ PCA fallback completed")
+            # PCA fallback completed
             
             return reduced_features_pca, None
             
         except Exception as pca_e:
-            print(f"   ❌ Using raw features")
+            # Using raw features as final fallback
             return features, None
 
 def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50, force_pca=False):
