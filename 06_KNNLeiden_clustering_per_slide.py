@@ -1031,154 +1031,8 @@ def create_ascii_cluster_visualization(cluster_labels, slide_name=""):
     print("=" * 60)
     print(f"Total: {len(unique_clusters)} clusters, {total_cells:,} cells")
 
-def create_terminal_scatter_plot(coords, labels, title="Scatter Plot", width=80, height=24):
-    """Create ASCII scatter plot for terminal display"""
-    print(f"\n📊 {title}")
-    print("=" * min(width, 60))
-    
-    if len(coords) == 0:
-        print("No data to plot")
-        return
-    
-    # Normalize coordinates to terminal dimensions
-    x_coords = coords[:, 0]
-    y_coords = coords[:, 1]
-    
-    # Add small padding to avoid edge cases
-    x_min, x_max = np.min(x_coords), np.max(x_coords)
-    y_min, y_max = np.min(y_coords), np.max(y_coords)
-    
-    x_range = x_max - x_min
-    y_range = y_max - y_min
-    
-    if x_range == 0 or y_range == 0:
-        print("Cannot plot: coordinates have no range")
-        return
-    
-    # Scale to terminal dimensions (leave margin)
-    plot_width = width - 10
-    plot_height = height - 4
-    
-    # Map coordinates to terminal grid
-    x_scaled = ((x_coords - x_min) / x_range * (plot_width - 1)).astype(int)
-    y_scaled = ((y_coords - y_min) / y_range * (plot_height - 1)).astype(int)
-    
-    # Create plotting grid
-    grid = [[' ' for _ in range(plot_width)] for _ in range(plot_height)]
-    
-    # Define symbols for different clusters
-    unique_labels = np.unique(labels)
-    symbols = ['●', '○', '■', '□', '▲', '△', '♦', '◆', '★', '☆', 
-              '▼', '▽', '◇', '◆', '♠', '♣', '♥', '♦', '@', '#', 
-              '*', '+', 'x', '·', ':', ';', '!', '?', '~', '^']
-    
-    color_map = {}
-    for i, label in enumerate(unique_labels):
-        color_map[label] = symbols[i % len(symbols)]
-    
-    # Plot points (newer points override older ones for visibility)
-    for i, (x, y, label) in enumerate(zip(x_scaled, y_scaled, labels)):
-        if 0 <= x < plot_width and 0 <= y < plot_height:
-            grid[plot_height - 1 - y][x] = color_map.get(label, '?')
-    
-    # Print the plot
-    for row in grid:
-        print(''.join(row))
-    
-    # Print legend
-    print("\nLegend:")
-    legend_items = []
-    for label in sorted(unique_labels):
-        if len(legend_items) < 20:  # Limit legend size
-            symbol = color_map.get(label, '?')
-            count = np.sum(labels == label)
-            legend_items.append(f"{symbol} Cluster {label} ({count:,})")
-    
-    # Print legend in columns
-    for i in range(0, len(legend_items), 3):
-        row_items = legend_items[i:i+3]
-        print("  ".join(f"{item:<20}" for item in row_items))
-    
-    print()
-
-def create_slide_umap_visualization(features, labels, slide_name, output_dir):
-    """Create UMAP visualization for a single slide"""
-    if not VISUALIZATION_AVAILABLE:
-        print(f"   ⚠️  Visualization libraries not available - skipping UMAP")
-        return None
-    
-    print(f"   🎨 Creating UMAP visualization for {slide_name}")
-    
-    # Skip UMAP for very small datasets
-    if len(features) < 10:
-        print(f"   ⚠️  Too few cells ({len(features)}) for UMAP visualization")
-        return None
-    
-    try:
-        # Compute UMAP if available, otherwise t-SNE
-        if UMAP_AVAILABLE and len(features) > 30:
-            print(f"      Computing UMAP projection...")
-            reducer = UMAP(n_components=2, random_state=42, n_neighbors=min(15, len(features)-1), min_dist=0.1)
-            embedding_2d = reducer.fit_transform(features)
-            method = "UMAP"
-        else:
-            print(f"      Computing t-SNE projection...")
-            reducer = TSNE(n_components=2, random_state=42, perplexity=min(30, len(features)//4))
-            embedding_2d = reducer.fit_transform(features)
-            method = "t-SNE"
-        
-        # Terminal ASCII visualization
-        max_points_terminal = 1000
-        if len(embedding_2d) > max_points_terminal:
-            sample_indices = np.random.choice(len(embedding_2d), max_points_terminal, replace=False)
-            terminal_coords = embedding_2d[sample_indices]
-            terminal_labels = labels[sample_indices]
-        else:
-            terminal_coords = embedding_2d
-            terminal_labels = labels
-        
-        create_terminal_scatter_plot(
-            terminal_coords, terminal_labels, 
-            title=f"{method} Projection - {slide_name}", 
-            width=70, height=20
-        )
-        
-        # Save PNG visualization
-        slide_dir = Path(output_dir) / slide_name
-        slide_dir.mkdir(parents=True, exist_ok=True)
-        
-        print(f"      Saving {method} visualization PNG...")
-        
-        # Create matplotlib plot
-        plt.figure(figsize=(10, 8))
-        scatter = plt.scatter(embedding_2d[:, 0], embedding_2d[:, 1], c=labels, cmap='tab20', s=3, alpha=0.7)
-        plt.title(f'{slide_name} - {method} Projection\n{len(np.unique(labels))} clusters, {len(features):,} cells')
-        plt.xlabel(f'{method} 1')
-        plt.ylabel(f'{method} 2')
-        plt.colorbar(scatter, shrink=0.8, label='Cluster ID')
-        plt.grid(True, alpha=0.3)
-        
-        # Save plot
-        viz_file = slide_dir / f'{slide_name}_{method.lower()}_clusters.png'
-        plt.savefig(viz_file, dpi=200, bbox_inches='tight')
-        plt.close()
-        
-        print(f"      ✅ Visualization saved: {viz_file.name}")
-        
-        # Save coordinates for reuse
-        coords_file = slide_dir / f'{slide_name}_{method.lower()}_coordinates.csv'
-        coords_df = pd.DataFrame({
-            f'{method.lower()}_x': embedding_2d[:, 0],
-            f'{method.lower()}_y': embedding_2d[:, 1],
-            'cluster_id': labels
-        })
-        coords_df.to_csv(coords_file, index=False)
-        
-        return embedding_2d
-        
-    except Exception as e:
-        print(f"   ❌ Visualization failed: {e}")
-        return None
+# UMAP visualization functions removed for maximum processing speed
+# These functions were creating unnecessary overhead
 
 
 
@@ -1235,6 +1089,95 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     except Exception as e:
         print(f"   Leiden clustering failed: {e}")
         raise
+
+def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_neighbors_list, resolutions_list, use_gpu=True, slide_info=""):
+    """
+    Perform crude clustering optimization with LISI scoring
+    
+    Args:
+        features_slide: feature matrix for the slide
+        sample_info_slide: sample info DataFrame for the slide
+        k_neighbors_list: list of K neighbors to test
+        resolutions_list: list of resolutions to test
+        use_gpu: whether to use GPU acceleration
+        slide_info: slide progress info for display
+    
+    Returns:
+        optimal_k, optimal_resolution, optimization_results, best_lisi_metrics
+    """
+    print(f"   🔍 LISI OPTIMIZATION MODE {slide_info}")
+    print(f"   📊 Testing K={k_neighbors_list}, resolutions={resolutions_list}")
+    
+    best_score = -1
+    best_k = k_neighbors_list[0]
+    best_resolution = resolutions_list[0]
+    best_lisi_metrics = None
+    optimization_results = []
+    
+    total_combinations = len(k_neighbors_list) * len(resolutions_list)
+    current_combination = 0
+    
+    for k_neighbors in k_neighbors_list:
+        for resolution in resolutions_list:
+            current_combination += 1
+            print(f"      Testing combination {current_combination}/{total_combinations}: K={k_neighbors}, R={resolution}")
+            
+            try:
+                # Create scanpy object with current K
+                force_pca = getattr(args, 'force_pca', False) if 'args' in locals() or 'args' in globals() else False
+                adata = create_scanpy_object(
+                    features_slide, sample_info_slide, k_neighbors, 
+                    use_gpu=use_gpu, force_pca=force_pca
+                )
+                
+                # Perform clustering
+                labels, clustering_metrics = perform_leiden_clustering(
+                    adata, resolution=resolution, use_gpu=use_gpu
+                )
+                
+                # Compute LISI score
+                lisi_metrics = evaluate_clustering_with_lisi(
+                    adata.X, labels, k_neighbors=k_neighbors, use_gpu=use_gpu
+                )
+                
+                if lisi_metrics is not None:
+                    score = lisi_metrics['normalized_lisi']
+                    print(f"         LISI: {lisi_metrics['mean_lisi']:.3f}, Normalized: {score:.3f}, Clusters: {lisi_metrics['n_clusters']}")
+                    
+                    # Track best score
+                    if score > best_score:
+                        best_score = score
+                        best_k = k_neighbors
+                        best_resolution = resolution
+                        best_lisi_metrics = lisi_metrics
+                        print(f"         🎯 NEW BEST: K={best_k}, R={best_resolution}, Score={best_score:.3f}")
+                else:
+                    score = 0.0
+                    print(f"         ❌ LISI computation failed")
+                
+                # Store results
+                optimization_results.append({
+                    'k_neighbors': k_neighbors,
+                    'resolution': resolution,
+                    'n_clusters': len(np.unique(labels)),
+                    'mean_lisi': lisi_metrics['mean_lisi'] if lisi_metrics else 0.0,
+                    'normalized_lisi': score,
+                    'clustering_metrics': clustering_metrics
+                })
+                
+            except Exception as e:
+                print(f"         ❌ Failed: {e}")
+                optimization_results.append({
+                    'k_neighbors': k_neighbors,
+                    'resolution': resolution,
+                    'n_clusters': 0,
+                    'mean_lisi': 0.0,
+                    'normalized_lisi': 0.0,
+                    'clustering_metrics': {}
+                })
+    
+    print(f"   ✅ Optimization complete: Best K={best_k}, R={best_resolution}, Score={best_score:.3f}")
+    return best_k, best_resolution, optimization_results, best_lisi_metrics
 
 def perform_crude_clustering_fixed(features_slide, sample_info_slide, k_neighbors=50, resolution=0.5, use_gpu=True, slide_info=""):
     """
@@ -1307,14 +1250,8 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
     # Show ASCII visualization of clustering results
     create_ascii_cluster_visualization(crude_labels, f"K={optimal_k} R={optimal_resolution}")
     
-    # Create UMAP visualization (terminal + PNG) if not skipped
-    if not getattr(args, 'skip_visualizations', False):
-        slide_name = sample_info_slide['slide_name'].iloc[0] if 'slide_name' in sample_info_slide.columns else "slide"
-        output_dir = args.output_dir if args else './output'
-        umap_coords = create_slide_umap_visualization(adata.X, crude_labels, slide_name, output_dir)
-    else:
-        print(f"   ⚡ Skipping UMAP visualization (--skip-visualizations enabled)")
-        umap_coords = None
+    # Skip UMAP visualizations completely for maximum speed
+    print(f"   ⚡ UMAP visualizations disabled for maximum processing speed")
     
     # NO LISI computation - dummy metrics for compatibility
     dummy_lisi_metrics = {
@@ -2030,12 +1967,22 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         print(f"   Warning: Adjusting K values from {args.k_neighbors_list} to {adjusted_k_list} (slide too small)")
     
     try:
-        # Step 1: Use FIXED parameters (K=50, resolution=0.5) - NO OPTIMIZATION
-        print(f"\nStep 1: FIXED Parameters Mode - NO OPTIMIZATION")
-        slide_progress = f"({slide_idx}/{total_slides})"
-        optimal_k, optimal_crude_resolution, crude_optimization, optimal_lisi_metrics = perform_crude_clustering_fixed(
-            features_slide, sample_info_slide, k_neighbors=50, resolution=0.5, use_gpu=args.gpu_mode, slide_info=slide_progress
-        )
+        # Step 1: Choose optimization mode based on flag
+        if getattr(args, 'enable_lisi_optimization', False):
+            print(f"\nStep 1: LISI Optimization Mode - Finding Optimal Parameters")
+            slide_progress = f"({slide_idx}/{total_slides})"
+            optimal_k, optimal_crude_resolution, crude_optimization, optimal_lisi_metrics = perform_crude_clustering_optimization(
+                features_slide, sample_info_slide, adjusted_k_list, args.crude_resolutions, use_gpu=args.gpu_mode, slide_info=slide_progress
+            )
+        else:
+            print(f"\nStep 1: FIXED Parameters Mode - NO OPTIMIZATION (Ultra Fast)")
+            slide_progress = f"({slide_idx}/{total_slides})"
+            # Use first K and first resolution from lists as defaults
+            default_k = adjusted_k_list[0] if adjusted_k_list else 50
+            default_resolution = args.crude_resolutions[0] if args.crude_resolutions else 0.5
+            optimal_k, optimal_crude_resolution, crude_optimization, optimal_lisi_metrics = perform_crude_clustering_fixed(
+                features_slide, sample_info_slide, k_neighbors=default_k, resolution=default_resolution, use_gpu=args.gpu_mode, slide_info=slide_progress
+            )
         
         # Step 2: Final crude clustering with fixed parameters - NO LISI
         print(f"\nStep 2: Final Crude Clustering with Fixed Parameters - NO LISI")
@@ -2434,6 +2381,8 @@ def main():
                        help='Skip SnapATAC2 dimensionality reduction and use raw features (may be slower)')
     parser.add_argument('--force-pca', action='store_true',
                        help='Force PCA instead of SnapATAC2 for dimensionality reduction (more compatible)')
+    parser.add_argument('--enable-lisi-optimization', action='store_true',
+                       help='Enable LISI optimization (slower but finds optimal parameters)')
     
     # Legacy parameter for backward compatibility
     parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
@@ -2444,7 +2393,7 @@ def main():
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
     parser.add_argument('--max-cells-per-slide', type=int, default=1000000, help='Max cells per slide for clustering (subsample if larger, default: 1000000 - effectively disabled)')
     parser.add_argument('--force-cpu-optimization', action='store_true', help='Force CPU optimization even with small datasets')
-    parser.add_argument('--skip-visualizations', action='store_true', help='Skip UMAP/t-SNE visualization generation (faster processing)')
+# --skip-visualizations removed: UMAP visualizations permanently disabled for speed
     
     # Caching arguments
     parser.add_argument('--use-cache', action='store_true', default=True, help='Use cached data if available (default: True)')
@@ -2493,7 +2442,8 @@ def main():
     print(f"SnapATAC2 components: {args.n_components}")
     print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
     print(f"Force PCA instead of SnapATAC2: {args.force_pca}")
-    print(f"Skip visualizations: {args.skip_visualizations}")
+    print(f"Enable LISI optimization: {args.enable_lisi_optimization}")
+# Skip visualizations parameter removed - always disabled for speed
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Use cache: {not args.no_cache}")
