@@ -825,8 +825,16 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         for col in sample_info_slide.columns:
             adata.obs[col] = sample_info_slide[col].values
         
-        # Skip feature selection for now as it may cause sparse matrix issues
-        print(f"      📊 Skipping feature selection to avoid sparse matrix issues...")
+        # Step 1: Feature selection (REQUIRED before spectral!)
+        print(f"      📊 Feature selection (required before spectral)...")
+        try:
+            # Select features first - this is mandatory for SnapATAC2
+            n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
+            snap.pp.select_features(adata, n_features=n_features_to_select)
+            print(f"      ✅ Selected {n_features_to_select} features for spectral embedding")
+        except Exception as e:
+            print(f"      ❌ Feature selection failed: {e}")
+            raise
         
         # Step 2: Spectral embedding (dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
