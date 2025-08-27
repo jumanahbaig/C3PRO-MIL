@@ -749,7 +749,7 @@ def build_knn_graph_cpu(features, k_neighbors, metric='euclidean'):
     
     return distances, indices, build_time
 
-def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_slide, n_components=50, use_gpu=True):
+def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_slide, n_components=50, use_gpu=True, force_disable=False):
     """
     Perform dimensionality reduction using SnapATAC2 for per-slide clustering
     
@@ -758,14 +758,39 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         sample_info_slide: pd.DataFrame with slide metadata
         n_components: number of components for dimensionality reduction
         use_gpu: whether to use GPU acceleration
+        force_disable: force disable SnapATAC2 and use PCA instead
     
     Returns:
         reduced_features: np.array of shape (n_cells, n_components)
         adata: AnnData object with reduced features
     """
-    if not SNAPATAC2_AVAILABLE:
-        print(f"   ⚠️  SnapATAC2 not available - using raw features")
-        return features, None
+    if not SNAPATAC2_AVAILABLE or force_disable:
+        if force_disable:
+            print(f"   ⚠️  SnapATAC2 disabled by user - using PCA fallback")
+        else:
+            print(f"   ⚠️  SnapATAC2 not available - using PCA fallback")
+        
+        # Direct PCA fallback
+        try:
+            from sklearn.decomposition import PCA
+            print(f"      🔄 Using PCA for dimensionality reduction ({n_components} components)")
+            
+            features_pca_input = features.astype('float32')
+            if hasattr(features_pca_input, 'toarray'):
+                features_pca_input = features_pca_input.toarray()
+            
+            pca = PCA(n_components=n_components, random_state=42)
+            reduced_features_pca = pca.fit_transform(features_pca_input)
+            
+            print(f"      ✅ PCA reduction completed: {reduced_features_pca.shape}")
+            print(f"      📊 Explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
+            
+            return reduced_features_pca, None
+            
+        except Exception as pca_e:
+            print(f"   ❌ PCA fallback failed: {pca_e}")
+            print(f"   📄 Using raw features")
+            return features, None
     
     print(f"   🔬 SnapATAC2 dimensionality reduction")
     print(f"      Input: {features.shape[0]} cells, {features.shape[1]} features")
@@ -775,29 +800,37 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
     
     try:
         # Create AnnData object for SnapATAC2 with proper data types
-        print(f"      📊 Preparing AnnData for SnapATAC2...")
+        print(f"      📊 Preparing data for SnapATAC2...")
         
-        # Ensure features are dense and float64 for SnapATAC2 compatibility
+        # Ensure features are dense numpy array and proper dtype
         if hasattr(features, 'toarray'):
-            features_dense = features.toarray().astype('float64')
+            features_dense = features.toarray()
         else:
-            features_dense = features.astype('float64')
+            features_dense = np.array(features)
         
-        adata = sc.AnnData(X=features_dense)
+        # Convert to float64 and ensure it's a plain numpy array
+        features_dense = np.ascontiguousarray(features_dense, dtype=np.float64)
+        
+        print(f"      📊 Data prepared: {features_dense.shape}, dtype: {features_dense.dtype}")
+        print(f"      📊 Memory layout: C-contiguous: {features_dense.flags.c_contiguous}")
+        
+        # Create AnnData with dense numpy array
+        adata = sc.AnnData(X=features_dense, dtype=np.float64)
+        
+        # Ensure the AnnData X matrix is dense
+        if hasattr(adata.X, 'toarray'):
+            adata.X = adata.X.toarray()
         
         # Add metadata as observations
         for col in sample_info_slide.columns:
             adata.obs[col] = sample_info_slide[col].values
         
-        # Step 1: Feature selection (optional but recommended)
-        print(f"      📊 Feature selection...")
-        try:
-            snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
-        except Exception as e:
-            print(f"      ⚠️  Feature selection failed, using all features: {e}")
+        # Skip feature selection for now as it may cause sparse matrix issues
+        print(f"      📊 Skipping feature selection to avoid sparse matrix issues...")
         
         # Step 2: Spectral embedding (dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
+        print(f"      📊 Input matrix info: shape={adata.X.shape}, sparse={hasattr(adata.X, 'toarray')}")
         
         # SnapATAC2 automatically uses GPU if available, no use_gpu parameter needed
         snap.tl.spectral(
@@ -854,14 +887,14 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
             print(f"   📄 Using raw features (may be slower)")
             return features, None
 
-def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50):
+def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50, force_pca=False):
     """Create scanpy AnnData object with optional SnapATAC2 dimensionality reduction"""
     print(f"   🔄 Creating scanpy object...")
     
-    # Step 1: Optional dimensionality reduction with SnapATAC2
-    if SNAPATAC2_AVAILABLE and features.shape[1] > 100 and n_components > 0:  # Only if high dimensional and requested
+    # Step 1: Optional dimensionality reduction with SnapATAC2 or PCA
+    if features.shape[1] > 100 and n_components > 0:  # Only if high dimensional and requested
         reduced_features, adata_temp = perform_snapatac2_dimensionality_reduction_per_slide(
-            features, sample_info_slide, n_components=n_components, use_gpu=use_gpu
+            features, sample_info_slide, n_components=n_components, use_gpu=use_gpu, force_disable=force_pca
         )
         
         if reduced_features is not None and adata_temp is not None:
@@ -1253,7 +1286,8 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
     
     # Create scanpy object and compute neighbors with optimal K
     n_components = 0 if getattr(args, 'skip_dimensionality_reduction', False) else getattr(args, 'n_components', 50)
-    adata = create_scanpy_object(features_slide, sample_info_slide, optimal_k, use_gpu=use_gpu, n_components=n_components)
+    force_pca = getattr(args, 'force_pca', False)
+    adata = create_scanpy_object(features_slide, sample_info_slide, optimal_k, use_gpu=use_gpu, n_components=n_components, force_pca=force_pca)
     
     # Perform clustering with optimal resolution
     crude_labels, clustering_metrics = perform_leiden_clustering(
@@ -2024,11 +2058,13 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
                     continue
                 
                 # Create subset for this crude cluster using optimal features
+                force_pca = getattr(args, 'force_pca', False)
                 adata_subset = create_scanpy_object(
                     features_slide[crude_indices], 
                     sample_info_slide.iloc[crude_indices], 
                     optimal_k, 
-                    use_gpu=args.gpu_mode
+                    use_gpu=args.gpu_mode,
+                    force_pca=force_pca
                 )
                 
                 # Perform high resolution clustering
@@ -2386,6 +2422,8 @@ def main():
                        help='Number of components for SnapATAC2 dimensionality reduction (default: 50)')
     parser.add_argument('--skip-dimensionality-reduction', action='store_true',
                        help='Skip SnapATAC2 dimensionality reduction and use raw features (may be slower)')
+    parser.add_argument('--force-pca', action='store_true',
+                       help='Force PCA instead of SnapATAC2 for dimensionality reduction (more compatible)')
     
     # Legacy parameter for backward compatibility
     parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
@@ -2444,6 +2482,7 @@ def main():
     print(f"Samples per cluster: {args.samples_per_cluster}")
     print(f"SnapATAC2 components: {args.n_components}")
     print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
+    print(f"Force PCA instead of SnapATAC2: {args.force_pca}")
     print(f"Skip visualizations: {args.skip_visualizations}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
