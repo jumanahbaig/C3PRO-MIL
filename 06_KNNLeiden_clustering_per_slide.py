@@ -779,19 +779,19 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True)
     
     return adata
 
-def create_ascii_cluster_visualization(cluster_labels, slide_name="", sample_info=None):
-    """Create ASCII visualization of cluster distribution"""
+def create_ascii_cluster_visualization(cluster_labels, slide_name=""):
+    """Create simple ASCII visualization of cluster distribution for per-slide clustering"""
     unique_clusters, counts = np.unique(cluster_labels, return_counts=True)
     total_cells = len(cluster_labels)
     
-    print(f"\n📊 Cluster Distribution Visualization - {slide_name}")
-    print("=" * 70)
+    print(f"\n📊 Cluster Distribution - {slide_name}")
+    print("=" * 60)
     
     # Sort clusters by size (largest first)
     sorted_indices = np.argsort(counts)[::-1]
     
     # ASCII bar chart
-    max_bar_length = 50
+    max_bar_length = 40
     max_count = max(counts) if counts.size > 0 else 1
     
     for i, idx in enumerate(sorted_indices):
@@ -799,11 +799,9 @@ def create_ascii_cluster_visualization(cluster_labels, slide_name="", sample_inf
         count = counts[idx]
         percentage = (count / total_cells) * 100
         
-        # Create ASCII bar
+        # Create ASCII bar with different symbols for visual variety
         bar_length = int((count / max_count) * max_bar_length)
-        bar = "█" * bar_length
         
-        # Different symbols for different cluster ranges
         if i < 3:  # Top 3 clusters
             symbol = "█"
         elif i < 6:  # Next 3 clusters
@@ -815,91 +813,20 @@ def create_ascii_cluster_visualization(cluster_labels, slide_name="", sample_inf
         
         bar = symbol * bar_length
         
-        # Add diagnostic info if available
-        diagnostic_info = ""
-        if sample_info is not None and 'diagnostic' in sample_info.columns:
-            cluster_mask = cluster_labels == cluster_id
-            if np.any(cluster_mask):
-                # Get diagnostic for this cluster (take most common)
-                cluster_diagnostics = sample_info.iloc[cluster_mask]['diagnostic'].values
-                unique_diag, diag_counts = np.unique(cluster_diagnostics, return_counts=True)
-                main_diagnostic = unique_diag[np.argmax(diag_counts)]
-                diagnostic_info = f" [{main_diagnostic}]"
+        print(f"  Cluster {cluster_id:2d}: {bar:<40} {count:5,} ({percentage:4.1f}%)")
         
-        print(f"  Cluster {cluster_id:2d}: {bar:<50} {count:5,} ({percentage:4.1f}%){diagnostic_info}")
-        
-        # Only show top 15 clusters to avoid cluttering
-        if i >= 14 and len(sorted_indices) > 15:
-            remaining = len(sorted_indices) - 15
-            remaining_count = sum(counts[sorted_indices[15:]])
+        # Only show top 12 clusters to avoid cluttering
+        if i >= 11 and len(sorted_indices) > 12:
+            remaining = len(sorted_indices) - 12
+            remaining_count = sum(counts[sorted_indices[12:]])
             remaining_pct = (remaining_count / total_cells) * 100
-            print(f"  ... and {remaining} more clusters: {remaining_count:,} cells ({remaining_pct:.1f}%)")
+            print(f"  ... +{remaining} more: {remaining_count:,} cells ({remaining_pct:.1f}%)")
             break
     
-    print("=" * 70)
+    print("=" * 60)
     print(f"Total: {len(unique_clusters)} clusters, {total_cells:,} cells")
 
-def create_cluster_summary_table(cluster_labels, sample_info, slide_name=""):
-    """Create detailed cluster summary table"""
-    unique_clusters, counts = np.unique(cluster_labels, return_counts=True)
-    total_cells = len(cluster_labels)
-    
-    print(f"\n📊 Detailed Cluster Statistics - {slide_name}")
-    print("=" * 85)
-    print(f"{'Cluster':>7} {'Tiles':>6} {'%Total':>6} {'Quality':>12} {'Diagnostic':>15}")
-    print("-" * 85)
-    
-    # Sort clusters by size (largest first)
-    sorted_indices = np.argsort(counts)[::-1]
-    
-    for i, idx in enumerate(sorted_indices):
-        cluster_id = unique_clusters[idx]
-        count = counts[idx]
-        percentage = (count / total_cells) * 100
-        
-        # Determine quality based on cluster size
-        if count > total_cells * 0.1:  # Large cluster (>10%)
-            quality = "Large"
-        elif count > total_cells * 0.05:  # Medium cluster (5-10%)
-            quality = "Good"
-        elif count > total_cells * 0.01:  # Small cluster (1-5%)
-            quality = "Small"
-        else:  # Very small cluster (<1%)
-            quality = "Tiny"
-        
-        # Get diagnostic info if available
-        diagnostic_info = "Mixed"
-        if sample_info is not None and 'diagnostic' in sample_info.columns:
-            cluster_mask = cluster_labels == cluster_id
-            if np.any(cluster_mask):
-                cluster_diagnostics = sample_info.iloc[cluster_mask]['diagnostic'].values
-                unique_diag, diag_counts = np.unique(cluster_diagnostics, return_counts=True)
-                
-                if len(unique_diag) == 1:
-                    diagnostic_info = unique_diag[0]
-                else:
-                    # Show dominant diagnostic
-                    main_diagnostic = unique_diag[np.argmax(diag_counts)]
-                    main_count = max(diag_counts)
-                    main_pct = (main_count / count) * 100
-                    if main_pct > 80:
-                        diagnostic_info = f"{main_diagnostic}"
-                    else:
-                        diagnostic_info = f"{main_diagnostic}({main_pct:.0f}%)"
-        
-        print(f"{cluster_id:7d} {count:6,} {percentage:5.1f}% {quality:>12} {diagnostic_info:>15}")
-        
-        # Only show top 20 clusters to avoid cluttering
-        if i >= 19 and len(sorted_indices) > 20:
-            remaining = len(sorted_indices) - 20
-            remaining_count = sum(counts[sorted_indices[20:]])
-            remaining_pct = (remaining_count / total_cells) * 100
-            print(f"{'...':>7} {remaining_count:6,} {remaining_pct:5.1f}% {'(+' + str(remaining) + ' more)':>12}")
-            break
-    
-    print("-" * 85)
-    print(f"{'TOTAL':>7} {total_cells:6,} {'100.0%':>6} {f'{len(unique_clusters)} clusters':>12}")
-    print("=" * 85)
+
 
 def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     """Perform Leiden clustering with GPU acceleration if available"""
@@ -1021,10 +948,7 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
     )
     
     # Show ASCII visualization of clustering results
-    create_ascii_cluster_visualization(crude_labels, f"Slide K={optimal_k} R={optimal_resolution}", sample_info_slide)
-    
-    # Show detailed cluster summary table
-    create_cluster_summary_table(crude_labels, sample_info_slide, f"Slide K={optimal_k} R={optimal_resolution}")
+    create_ascii_cluster_visualization(crude_labels, f"K={optimal_k} R={optimal_resolution}")
     
     # NO LISI computation - dummy metrics for compatibility
     dummy_lisi_metrics = {
