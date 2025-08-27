@@ -80,6 +80,22 @@ except ImportError as e:
     print("Install with: pip install scanpy igraph-python leidenalg")
     sys.exit(1)
 
+# Visualization imports
+try:
+    from sklearn.manifold import TSNE
+    from sklearn.decomposition import PCA
+    try:
+        from umap import UMAP
+        UMAP_AVAILABLE = True
+    except ImportError:
+        UMAP_AVAILABLE = False
+        print("⚠️  UMAP not available - using t-SNE for visualization")
+    VISUALIZATION_AVAILABLE = True
+except ImportError:
+    VISUALIZATION_AVAILABLE = False
+    UMAP_AVAILABLE = False
+    print("⚠️  Visualization libraries not available")
+
 # GPU acceleration imports (optional)
 try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
@@ -945,6 +961,155 @@ def create_ascii_cluster_visualization(cluster_labels, slide_name=""):
     print("=" * 60)
     print(f"Total: {len(unique_clusters)} clusters, {total_cells:,} cells")
 
+def create_terminal_scatter_plot(coords, labels, title="Scatter Plot", width=80, height=24):
+    """Create ASCII scatter plot for terminal display"""
+    print(f"\n📊 {title}")
+    print("=" * min(width, 60))
+    
+    if len(coords) == 0:
+        print("No data to plot")
+        return
+    
+    # Normalize coordinates to terminal dimensions
+    x_coords = coords[:, 0]
+    y_coords = coords[:, 1]
+    
+    # Add small padding to avoid edge cases
+    x_min, x_max = np.min(x_coords), np.max(x_coords)
+    y_min, y_max = np.min(y_coords), np.max(y_coords)
+    
+    x_range = x_max - x_min
+    y_range = y_max - y_min
+    
+    if x_range == 0 or y_range == 0:
+        print("Cannot plot: coordinates have no range")
+        return
+    
+    # Scale to terminal dimensions (leave margin)
+    plot_width = width - 10
+    plot_height = height - 4
+    
+    # Map coordinates to terminal grid
+    x_scaled = ((x_coords - x_min) / x_range * (plot_width - 1)).astype(int)
+    y_scaled = ((y_coords - y_min) / y_range * (plot_height - 1)).astype(int)
+    
+    # Create plotting grid
+    grid = [[' ' for _ in range(plot_width)] for _ in range(plot_height)]
+    
+    # Define symbols for different clusters
+    unique_labels = np.unique(labels)
+    symbols = ['●', '○', '■', '□', '▲', '△', '♦', '◆', '★', '☆', 
+              '▼', '▽', '◇', '◆', '♠', '♣', '♥', '♦', '@', '#', 
+              '*', '+', 'x', '·', ':', ';', '!', '?', '~', '^']
+    
+    color_map = {}
+    for i, label in enumerate(unique_labels):
+        color_map[label] = symbols[i % len(symbols)]
+    
+    # Plot points (newer points override older ones for visibility)
+    for i, (x, y, label) in enumerate(zip(x_scaled, y_scaled, labels)):
+        if 0 <= x < plot_width and 0 <= y < plot_height:
+            grid[plot_height - 1 - y][x] = color_map.get(label, '?')
+    
+    # Print the plot
+    for row in grid:
+        print(''.join(row))
+    
+    # Print legend
+    print("\nLegend:")
+    legend_items = []
+    for label in sorted(unique_labels):
+        if len(legend_items) < 20:  # Limit legend size
+            symbol = color_map.get(label, '?')
+            count = np.sum(labels == label)
+            legend_items.append(f"{symbol} Cluster {label} ({count:,})")
+    
+    # Print legend in columns
+    for i in range(0, len(legend_items), 3):
+        row_items = legend_items[i:i+3]
+        print("  ".join(f"{item:<20}" for item in row_items))
+    
+    print()
+
+def create_slide_umap_visualization(features, labels, slide_name, output_dir):
+    """Create UMAP visualization for a single slide"""
+    if not VISUALIZATION_AVAILABLE:
+        print(f"   ⚠️  Visualization libraries not available - skipping UMAP")
+        return None
+    
+    print(f"   🎨 Creating UMAP visualization for {slide_name}")
+    
+    # Skip UMAP for very small datasets
+    if len(features) < 10:
+        print(f"   ⚠️  Too few cells ({len(features)}) for UMAP visualization")
+        return None
+    
+    try:
+        # Compute UMAP if available, otherwise t-SNE
+        if UMAP_AVAILABLE and len(features) > 30:
+            print(f"      Computing UMAP projection...")
+            reducer = UMAP(n_components=2, random_state=42, n_neighbors=min(15, len(features)-1), min_dist=0.1)
+            embedding_2d = reducer.fit_transform(features)
+            method = "UMAP"
+        else:
+            print(f"      Computing t-SNE projection...")
+            reducer = TSNE(n_components=2, random_state=42, perplexity=min(30, len(features)//4))
+            embedding_2d = reducer.fit_transform(features)
+            method = "t-SNE"
+        
+        # Terminal ASCII visualization
+        max_points_terminal = 1000
+        if len(embedding_2d) > max_points_terminal:
+            sample_indices = np.random.choice(len(embedding_2d), max_points_terminal, replace=False)
+            terminal_coords = embedding_2d[sample_indices]
+            terminal_labels = labels[sample_indices]
+        else:
+            terminal_coords = embedding_2d
+            terminal_labels = labels
+        
+        create_terminal_scatter_plot(
+            terminal_coords, terminal_labels, 
+            title=f"{method} Projection - {slide_name}", 
+            width=70, height=20
+        )
+        
+        # Save PNG visualization
+        slide_dir = Path(output_dir) / slide_name
+        slide_dir.mkdir(parents=True, exist_ok=True)
+        
+        print(f"      Saving {method} visualization PNG...")
+        
+        # Create matplotlib plot
+        plt.figure(figsize=(10, 8))
+        scatter = plt.scatter(embedding_2d[:, 0], embedding_2d[:, 1], c=labels, cmap='tab20', s=3, alpha=0.7)
+        plt.title(f'{slide_name} - {method} Projection\n{len(np.unique(labels))} clusters, {len(features):,} cells')
+        plt.xlabel(f'{method} 1')
+        plt.ylabel(f'{method} 2')
+        plt.colorbar(scatter, shrink=0.8, label='Cluster ID')
+        plt.grid(True, alpha=0.3)
+        
+        # Save plot
+        viz_file = slide_dir / f'{slide_name}_{method.lower()}_clusters.png'
+        plt.savefig(viz_file, dpi=200, bbox_inches='tight')
+        plt.close()
+        
+        print(f"      ✅ Visualization saved: {viz_file.name}")
+        
+        # Save coordinates for reuse
+        coords_file = slide_dir / f'{slide_name}_{method.lower()}_coordinates.csv'
+        coords_df = pd.DataFrame({
+            f'{method.lower()}_x': embedding_2d[:, 0],
+            f'{method.lower()}_y': embedding_2d[:, 1],
+            'cluster_id': labels
+        })
+        coords_df.to_csv(coords_file, index=False)
+        
+        return embedding_2d
+        
+    except Exception as e:
+        print(f"   ❌ Visualization failed: {e}")
+        return None
+
 
 
 def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
@@ -1070,6 +1235,15 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
     
     # Show ASCII visualization of clustering results
     create_ascii_cluster_visualization(crude_labels, f"K={optimal_k} R={optimal_resolution}")
+    
+    # Create UMAP visualization (terminal + PNG) if not skipped
+    if not getattr(args, 'skip_visualizations', False):
+        slide_name = sample_info_slide['slide_name'].iloc[0] if 'slide_name' in sample_info_slide.columns else "slide"
+        output_dir = args.output_dir if args else './output'
+        umap_coords = create_slide_umap_visualization(adata.X, crude_labels, slide_name, output_dir)
+    else:
+        print(f"   ⚡ Skipping UMAP visualization (--skip-visualizations enabled)")
+        umap_coords = None
     
     # NO LISI computation - dummy metrics for compatibility
     dummy_lisi_metrics = {
@@ -1413,8 +1587,6 @@ def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
     
     # Try to use spatial coordinates if available
     if 'centroid_x' in cluster_info.columns and 'centroid_y' in cluster_info.columns:
-        print(f"      Using spatial coordinate-based sampling...")
-        
         # Create coordinate matrix
         coords = cluster_info[['centroid_x', 'centroid_y']].values
         
@@ -1462,9 +1634,7 @@ def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
         return np.array(selected_indices)
     
     else:
-        # Fallback: try to use tile filenames to avoid sequential naming
-        print(f"      Using filename-based diverse sampling...")
-        
+        # Fallback: try to use tile filenames to avoid sequential naming        
         if 'tile_filename' in cluster_info.columns:
             # Sort by filename and sample with regular intervals to avoid adjacent tiles
             sorted_df = cluster_info.reset_index().sort_values('tile_filename')
@@ -1492,7 +1662,6 @@ def spatial_diverse_sampling(cluster_info, cluster_indices, n_samples):
         
         else:
             # Pure random fallback
-            print(f"      Using random sampling (no spatial info available)...")
             return np.random.choice(cluster_indices, n_samples, replace=False)
 
 def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
@@ -2200,6 +2369,7 @@ def main():
     parser.add_argument('--chunk-size-gb', type=float, default=8, help='Chunk size in GB for memory management')
     parser.add_argument('--max-cells-per-slide', type=int, default=1000000, help='Max cells per slide for clustering (subsample if larger, default: 1000000 - effectively disabled)')
     parser.add_argument('--force-cpu-optimization', action='store_true', help='Force CPU optimization even with small datasets')
+    parser.add_argument('--skip-visualizations', action='store_true', help='Skip UMAP/t-SNE visualization generation (faster processing)')
     
     # Caching arguments
     parser.add_argument('--use-cache', action='store_true', default=True, help='Use cached data if available (default: True)')
@@ -2247,6 +2417,7 @@ def main():
     print(f"Samples per cluster: {args.samples_per_cluster}")
     print(f"SnapATAC2 components: {args.n_components}")
     print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
+    print(f"Skip visualizations: {args.skip_visualizations}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Use cache: {not args.no_cache}")
