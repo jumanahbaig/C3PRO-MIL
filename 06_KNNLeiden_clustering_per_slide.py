@@ -172,19 +172,30 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         return None
     
     try:
-        # Create DataFrame for scib-metrics (required format)
-        labels_df = pd.DataFrame({'clusters': cluster_labels.astype(str)})
-        
         print(f"      🚀 Computing LISI with scib-metrics (JAX auto-GPU/CPU, K={k_neighbors})")
         
-        # Single call to scib-metrics - JAX handles GPU/CPU automatically
-        # Much faster than manual implementation thanks to JIT compilation
-        lisi_scores = scib_metrics.lisi(
-            X=features.astype('float32'), 
-            labels=labels_df, 
-            label_key='clusters', 
-            n_neighbors=k_neighbors
-        )
+        # Step 1: Compute KNN neighbors using sklearn (required by new scib-metrics API)
+        from sklearn.neighbors import NearestNeighbors
+        
+        n_cells = len(features)
+        if n_cells <= k_neighbors:
+            k_neighbors = max(1, n_cells - 1)
+        
+        # Build KNN graph
+        nn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean', n_jobs=-1)
+        nn.fit(features.astype('float32'))
+        distances, indices = nn.kneighbors(features.astype('float32'))
+        
+        # Remove self (first neighbor)
+        distances = distances[:, 1:]
+        indices = indices[:, 1:]
+        
+        # Step 2: Create NeighborsResult object (new API requirement)
+        from scib_metrics.utils import NeighborsResult
+        neighbors_result = NeighborsResult(indices=indices, distances=distances)
+        
+        # Step 3: Compute LISI using the new lisi_knn function
+        lisi_scores = scib_metrics.lisi_knn(neighbors_result, cluster_labels.astype(str))
         
         # Convert to numpy if needed
         if hasattr(lisi_scores, 'numpy'):
