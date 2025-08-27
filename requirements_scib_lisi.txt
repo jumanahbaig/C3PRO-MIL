@@ -2,7 +2,7 @@
 # This replaces the manual LISI implementation with a highly optimized version
 
 # Core scib-metrics for LISI computation
-scib-metrics>=1.1.4
+scib-metrics>=0.5.6
 
 # JAX for GPU acceleration (CUDA 12.x)
 # For NVIDIA GPUs with CUDA 12.x support
