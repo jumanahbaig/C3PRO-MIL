@@ -774,8 +774,16 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
     start_time = time.time()
     
     try:
-        # Create AnnData object for SnapATAC2
-        adata = sc.AnnData(X=features.astype('float32'))
+        # Create AnnData object for SnapATAC2 with proper data types
+        print(f"      📊 Preparing AnnData for SnapATAC2...")
+        
+        # Ensure features are dense and float64 for SnapATAC2 compatibility
+        if hasattr(features, 'toarray'):
+            features_dense = features.toarray().astype('float64')
+        else:
+            features_dense = features.astype('float64')
+        
+        adata = sc.AnnData(X=features_dense)
         
         # Add metadata as observations
         for col in sample_info_slide.columns:
@@ -783,7 +791,10 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         
         # Step 1: Feature selection (optional but recommended)
         print(f"      📊 Feature selection...")
-        snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
+        try:
+            snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
+        except Exception as e:
+            print(f"      ⚠️  Feature selection failed, using all features: {e}")
         
         # Step 2: Spectral embedding (dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
@@ -818,8 +829,30 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         
     except Exception as e:
         print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        print(f"   📄 Falling back to raw features")
-        return features, None
+        print(f"   📄 Trying PCA fallback before using raw features...")
+        
+        # Try simple PCA fallback
+        try:
+            from sklearn.decomposition import PCA
+            print(f"      🔄 Using PCA for dimensionality reduction ({n_components} components)")
+            
+            # Use float32 for PCA (more memory efficient)
+            features_pca_input = features.astype('float32')
+            if hasattr(features_pca_input, 'toarray'):
+                features_pca_input = features_pca_input.toarray()
+            
+            pca = PCA(n_components=n_components, random_state=42)
+            reduced_features_pca = pca.fit_transform(features_pca_input)
+            
+            print(f"      ✅ PCA reduction completed: {reduced_features_pca.shape}")
+            print(f"      📊 Explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
+            
+            return reduced_features_pca, None
+            
+        except Exception as pca_e:
+            print(f"   ❌ PCA fallback also failed: {pca_e}")
+            print(f"   📄 Using raw features (may be slower)")
+            return features, None
 
 def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50):
     """Create scanpy AnnData object with optional SnapATAC2 dimensionality reduction"""
