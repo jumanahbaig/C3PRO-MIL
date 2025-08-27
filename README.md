@@ -266,28 +266,32 @@ python 06_KNNLeiden_clustering_per_slide.py \
     --gpu-mode
 ```
 
-##### Phase 2: Global Crude + High Resolution Clustering
+##### Phase 2: Global Clustering with SnapATAC2 + iLISI (NEW 2024)
 ```bash
-# With seedCluster validation (recommended)
-python lambda_KNNLeiden_clustering_global.py \
+# GPU-accelerated global clustering with dimensionality reduction
+python 06_KNNLeiden_clustering_global.py \
     --phase1-dir phase1_results \
+    --n-components 50 \
+    --ilisi-k-neighbors 90 \
     --crude-resolutions 0.1,0.2,0.3 \
-    --high-resolution-factor 1.5 \
-    --seed-cluster-validation \
-    --seed-cluster-methods euclidean,pearson,spearman \
+    --batch-key slide_name \
     --gpu-mode
 
-# Skip high-resolution for better validation scores (recommended)
-python lambda_KNNLeiden_clustering_global.py \
+# Basic clustering without dimensionality reduction (legacy mode)
+python 06_KNNLeiden_clustering_global.py \
     --phase1-dir phase1_results \
+    --skip-dimensionality-reduction \
     --crude-resolutions 0.2 \
     --skip-lisi-optimization \
-    --skip-high-resolution \
-    --seed-cluster-validation \
     --gpu-mode
 
-# Automatic parameter optimization (NEW!)
-python optimize_validation_parameters.py
+# With seedCluster validation for reproducibility assessment
+python 06_KNNLeiden_clustering_global.py \
+    --phase1-dir phase1_results \
+    --n-components 50 \
+    --ilisi-k-neighbors 90 \
+    --seed-cluster-validation \
+    --gpu-mode
 ```
 
 ##### Output: Enhanced Biological Discovery
@@ -307,11 +311,16 @@ global_clustering_results/
 - **Spatial patterns**: Tumor edge vs core differences
 - **Treatment resistance**: Sensitive vs resistant populations
 
-**Prerequisites**: Same as traditional clustering, plus:
+**Prerequisites**: Standard dependencies plus:
 ```bash
-# Additional dependencies for hierarchical clustering
-pip install -r requirements_hierarchical_clustering.txt
-# For GPU: conda install -c rapidsai cuml rapids-singlecell
+# SnapATAC2 for dimensionality reduction
+pip install snapatac2>=2.8
+
+# scib.metrics for batch effect evaluation
+pip install scib
+
+# GPU acceleration (recommended)
+conda install -c rapidsai cuml rapids-singlecell
 ```
 
 ##### Automatic Parameter Optimization (NEW! 🎯)
@@ -1053,22 +1062,22 @@ For questions and support:
        --umap-neighbors 15 \
        --generate-quality-report
    ```
-3. **🧬 Alternative: Crude + High Resolution Clustering**: Scientifically robust clustering with K neighbors and LISI optimization
+3. **🧬 Alternative: Hierarchical Clustering with SnapATAC2**: GPU-accelerated clustering with batch effect correction
    ```bash
-   # Phase 1: Per-slide crude+high clustering with K optimization
+   # Phase 1: Per-slide clustering
    python 06_KNNLeiden_clustering_per_slide.py \
        --features-dir ./output/features/ \
        --k-neighbors 30,40,50 \
        --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
-       --high-resolution-factor 2.0 \
        --gpu-mode
    
-   # Phase 2: Global crude+high with validation
-   python lambda_KNNLeiden_clustering_global.py \
+   # Phase 2: Global clustering with SnapATAC2 + iLISI
+   python 06_KNNLeiden_clustering_global.py \
        --phase1-dir phase1_results \
+       --n-components 50 \
+       --ilisi-k-neighbors 90 \
        --crude-resolutions 0.1,0.2,0.3 \
-       --high-resolution-factor 1.5 \
-       --seed-cluster-validation \
+       --batch-key slide_name \
        --gpu-mode
    ```
 4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
