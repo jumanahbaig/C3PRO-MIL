@@ -869,6 +869,27 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             )
             method = "SnapATAC2_CPU"
         
+        # Step 4: Batch correction by slide_name (NEW!)
+        print(f"      🔄 Applying batch correction by slide_name...")
+        unique_slides = adata.obs['slide_name'].nunique()
+        print(f"         Slides detected: {unique_slides}")
+        
+        if unique_slides >= 2:
+            try:
+                snap.pp.mnc_correct(
+                    adata,
+                    batch='slide_name',        # Correct by slide
+                    key_added='X_spectral',    # Replace original embedding
+                    use_gpu=use_gpu
+                )
+                print(f"         ✅ Batch correction applied for {unique_slides} slides")
+                method = f"{method}_BatchCorrected"
+            except Exception as e:
+                print(f"         ⚠️  Batch correction failed: {e}")
+                print(f"         📢 Using uncorrected spectral embedding")
+        else:
+            print(f"         ⚠️  Only {unique_slides} slide(s), skipping batch correction")
+        
         # Extract reduced features
         if 'X_spectral' in adata.obsm:
             reduced_features = adata.obsm['X_spectral']
@@ -899,7 +920,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             'original_dims': features.shape[1],
             'reduced_dims': reduced_features.shape[1],
             'compression_ratio': features.shape[1] / reduced_features.shape[1],
-            'variance_explained': None  # SnapATAC2 doesn't provide this directly
+            'variance_explained': None,  # SnapATAC2 doesn't provide this directly
+            'batch_correction_applied': 'BatchCorrected' in method,
+            'n_slides_corrected': unique_slides if unique_slides >= 2 else 0
         }
         
         return reduced_features, adata_reduced, reduction_metrics
@@ -949,7 +972,9 @@ def perform_fallback_pca_reduction(features, metadata, n_components=50):
         'original_dims': features.shape[1],
         'reduced_dims': reduced_features.shape[1],
         'compression_ratio': features.shape[1] / reduced_features.shape[1],
-        'variance_explained': pca.explained_variance_ratio_.sum()
+        'variance_explained': pca.explained_variance_ratio_.sum(),
+        'batch_correction_applied': False,
+        'n_slides_corrected': 0
     }
     
     return reduced_features, adata_reduced, reduction_metrics
