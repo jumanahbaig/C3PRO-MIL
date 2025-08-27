@@ -58,6 +58,15 @@ except ImportError:
     LISI_AVAILABLE = False
     print("LISI score computation not available")
 
+# SnapATAC2 for dimensionality reduction (NEW!)
+try:
+    import snapatac2 as snap
+    SNAPATAC2_AVAILABLE = True
+    print("SnapATAC2 available for dimensionality reduction")
+except ImportError:
+    SNAPATAC2_AVAILABLE = False
+    print("SnapATAC2 not available - using raw features (may be slower)")
+
 # Core ML and graph libraries
 try:
     import scanpy as sc
@@ -724,20 +733,130 @@ def build_knn_graph_cpu(features, k_neighbors, metric='euclidean'):
     
     return distances, indices, build_time
 
-def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True):
-    """Create scanpy AnnData object and compute neighbors properly"""
+def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_slide, n_components=50, use_gpu=True):
+    """
+    Perform dimensionality reduction using SnapATAC2 for per-slide clustering
+    
+    Args:
+        features: np.array of shape (n_cells, n_features) - the 1536-dim features
+        sample_info_slide: pd.DataFrame with slide metadata
+        n_components: number of components for dimensionality reduction
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        reduced_features: np.array of shape (n_cells, n_components)
+        adata: AnnData object with reduced features
+    """
+    if not SNAPATAC2_AVAILABLE:
+        print(f"   ⚠️  SnapATAC2 not available - using raw features")
+        return features, None
+    
+    print(f"   🔬 SnapATAC2 dimensionality reduction")
+    print(f"      Input: {features.shape[0]} cells, {features.shape[1]} features")
+    print(f"      Target: {n_components} components")
+    
+    start_time = time.time()
+    
+    try:
+        # Create AnnData object for SnapATAC2
+        adata = sc.AnnData(X=features.astype('float32'))
+        
+        # Add metadata as observations
+        for col in sample_info_slide.columns:
+            adata.obs[col] = sample_info_slide[col].values
+        
+        # Step 1: Feature selection (optional but recommended)
+        print(f"      📊 Feature selection...")
+        snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
+        
+        # Step 2: Spectral embedding (dimensionality reduction)
+        print(f"      🚀 Spectral embedding (n_components={n_components})...")
+        
+        if use_gpu and GPU_AVAILABLE:
+            # Use GPU-accelerated spectral embedding
+            snap.tl.spectral(
+                adata, 
+                n_comps=n_components,
+                random_state=42,
+                use_gpu=True
+            )
+            method = "SnapATAC2_GPU"
+        else:
+            # CPU fallback
+            snap.tl.spectral(
+                adata, 
+                n_comps=n_components,
+                random_state=42,
+                use_gpu=False
+            )
+            method = "SnapATAC2_CPU"
+        
+        # Extract reduced features
+        if 'X_spectral' in adata.obsm:
+            reduced_features = adata.obsm['X_spectral']
+        else:
+            print(f"      ⚠️  X_spectral not found, using original features")
+            return features, None
+        
+        reduction_time = time.time() - start_time
+        
+        print(f"      ✅ Reduction completed in {reduction_time:.1f}s ({method})")
+        print(f"      📊 Reduced shape: {reduced_features.shape}")
+        print(f"      📊 Compression: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
+        
+        return reduced_features, adata
+        
+    except Exception as e:
+        print(f"   ❌ SnapATAC2 reduction failed: {e}")
+        print(f"   📄 Falling back to raw features")
+        return features, None
+
+def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50):
+    """Create scanpy AnnData object with optional SnapATAC2 dimensionality reduction"""
     print(f"   🔄 Creating scanpy object...")
     
-    # Create AnnData object
-    adata = sc.AnnData(X=features.astype('float32'))
-    
-    # Add sample info as observations
-    for col in sample_info_slide.columns:
-        adata.obs[col] = sample_info_slide[col].values
+    # Step 1: Optional dimensionality reduction with SnapATAC2
+    if SNAPATAC2_AVAILABLE and features.shape[1] > 100 and n_components > 0:  # Only if high dimensional and requested
+        reduced_features, adata_temp = perform_snapatac2_dimensionality_reduction_per_slide(
+            features, sample_info_slide, n_components=n_components, use_gpu=use_gpu
+        )
+        
+        if reduced_features is not None and adata_temp is not None:
+            # Use reduced features for clustering
+            print(f"   ✅ Using SnapATAC2 reduced features for clustering")
+            features_for_clustering = reduced_features
+            
+            # Create new AnnData with reduced features
+            adata = sc.AnnData(X=reduced_features.astype('float32'))
+            
+            # Add sample info as observations
+            for col in sample_info_slide.columns:
+                adata.obs[col] = sample_info_slide[col].values
+            
+            # Store original features for reference
+            adata.obsm['X_original'] = features.astype('float32')
+        else:
+            # Fallback to original features
+            print(f"   📄 Using original features")
+            features_for_clustering = features
+            adata = sc.AnnData(X=features.astype('float32'))
+            
+            # Add sample info as observations
+            for col in sample_info_slide.columns:
+                adata.obs[col] = sample_info_slide[col].values
+    else:
+        # Use original features directly
+        print(f"   📄 Using original features (SnapATAC2 not available or low-dimensional)")
+        features_for_clustering = features
+        adata = sc.AnnData(X=features.astype('float32'))
+        
+        # Add sample info as observations
+        for col in sample_info_slide.columns:
+            adata.obs[col] = sample_info_slide[col].values
     
     print(f"   ✅ Scanpy object created: {adata.n_obs} cells, {adata.n_vars} features")
     
-    # Compute neighbors using GPU if available
+    # Step 2: Compute neighbors using GPU if available
     print(f"   🔗 Computing neighbors graph (K={k_neighbors})...")
     start_time = time.time()
     
@@ -922,7 +1041,7 @@ def perform_crude_clustering_fixed(features_slide, sample_info_slide, k_neighbor
     
     return k_neighbors, resolution, optimization_results, dummy_lisi_metrics
 
-def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, optimal_k, optimal_resolution, use_gpu=True):
+def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, optimal_k, optimal_resolution, use_gpu=True, args=None):
     """
     Perform final crude clustering with fixed parameters - NO LISI COMPUTATION
     
@@ -932,6 +1051,7 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
         optimal_k: fixed K neighbors
         optimal_resolution: fixed resolution
         use_gpu: whether to use GPU acceleration
+        args: argument namespace for dimensionality reduction settings
     
     Returns:
         crude_labels, final_metrics
@@ -940,7 +1060,8 @@ def perform_final_crude_clustering_no_lisi(features_slide, sample_info_slide, op
     print(f"   ⚡ NO LISI COMPUTATION - MAXIMUM SPEED")
     
     # Create scanpy object and compute neighbors with optimal K
-    adata = create_scanpy_object(features_slide, sample_info_slide, optimal_k, use_gpu=use_gpu)
+    n_components = 0 if getattr(args, 'skip_dimensionality_reduction', False) else getattr(args, 'n_components', 50)
+    adata = create_scanpy_object(features_slide, sample_info_slide, optimal_k, use_gpu=use_gpu, n_components=n_components)
     
     # Perform clustering with optimal resolution
     crude_labels, clustering_metrics = perform_leiden_clustering(
@@ -1679,7 +1800,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
         # Step 2: Final crude clustering with fixed parameters - NO LISI
         print(f"\nStep 2: Final Crude Clustering with Fixed Parameters - NO LISI")
         crude_labels, crude_final_metrics = perform_final_crude_clustering_no_lisi(
-            features_slide, sample_info_slide, optimal_k, optimal_crude_resolution, use_gpu=args.gpu_mode
+            features_slide, sample_info_slide, optimal_k, optimal_crude_resolution, use_gpu=args.gpu_mode, args=args
         )
         
         # Step 3: High resolution clustering on each crude cluster (or skip if requested)
@@ -2064,6 +2185,12 @@ def main():
                        help='Skip high resolution clustering and use only crude clustering results')
     parser.add_argument('--samples-per-cluster', type=int, default=200, help='Number of tiles to sample per cluster (default: 200)')
     
+    # SnapATAC2 dimensionality reduction parameters
+    parser.add_argument('--n-components', type=int, default=50, 
+                       help='Number of components for SnapATAC2 dimensionality reduction (default: 50)')
+    parser.add_argument('--skip-dimensionality-reduction', action='store_true',
+                       help='Skip SnapATAC2 dimensionality reduction and use raw features (may be slower)')
+    
     # Legacy parameter for backward compatibility
     parser.add_argument('--leiden-resolution', type=float, default=1.0, help='Legacy parameter - ignored in crude+high mode')
     
@@ -2118,6 +2245,8 @@ def main():
     print(f"High resolution factor: {args.high_resolution_factor}")
     print(f"Skip high resolution: {args.skip_high_resolution}")
     print(f"Samples per cluster: {args.samples_per_cluster}")
+    print(f"SnapATAC2 components: {args.n_components}")
+    print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Use cache: {not args.no_cache}")
