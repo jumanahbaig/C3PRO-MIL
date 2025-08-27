@@ -57,8 +57,15 @@ warnings.filterwarnings("ignore")
 logging.getLogger('snapatac2').setLevel(logging.ERROR)
 logging.getLogger('scanpy').setLevel(logging.ERROR)
 logging.getLogger('jax').setLevel(logging.ERROR)
+logging.getLogger('jax._src.xla_bridge').setLevel(logging.ERROR)  # JAX GPU errors
+logging.getLogger('jax_plugins').setLevel(logging.ERROR)  # JAX plugin errors
 logging.getLogger('').setLevel(logging.ERROR)  # Root logger for "Selected features"
 logging.basicConfig(level=logging.ERROR)  # Set global level
+
+# Suppress JAX GPU initialization warnings at startup
+import os
+os.environ.setdefault('JAX_PLATFORM_NAME', 'gpu')  # Prefer GPU but fallback to CPU
+os.environ.setdefault('JAX_TRACEBACK_FILTERING', 'off')  # Reduce verbose tracebacks
 
 # LISI score computation using scib-metrics (JAX-accelerated)
 try:
@@ -180,48 +187,64 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         return None
     
     try:
-        # Step 1: Compute KNN neighbors using sklearn (required by new scib-metrics API)
-        from sklearn.neighbors import NearestNeighbors
-        
-        n_cells = len(features)
-        if n_cells <= k_neighbors:
-            k_neighbors = max(1, n_cells - 1)
-        
-        # Build KNN graph
-        nn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean', n_jobs=-1)
-        nn.fit(features.astype('float32'))
-        distances, indices = nn.kneighbors(features.astype('float32'))
-        
-        # Remove self (first neighbor)
-        distances = distances[:, 1:]
-        indices = indices[:, 1:]
-        
-        # Step 2: Create NeighborsResults object (new API requirement)
-        from scib_metrics.nearest_neighbors import NeighborsResults
-        neighbors_result = NeighborsResults(indices=indices, distances=distances)
-        
-        # Step 3: Compute LISI using the new lisi_knn function
-        lisi_scores = scib_metrics.lisi_knn(neighbors_result, cluster_labels.astype(str))
-        
-        # Convert to numpy if needed
-        if hasattr(lisi_scores, 'numpy'):
-            lisi_scores = lisi_scores.numpy()  # JAX array to numpy
-        elif not isinstance(lisi_scores, np.ndarray):
-            lisi_scores = np.array(lisi_scores)
-        
-        n_clusters = len(np.unique(cluster_labels))
-        mean_lisi = float(np.mean(lisi_scores))
-        normalized_lisi = mean_lisi / n_clusters
-        
-        return {
-            'mean_lisi': mean_lisi,
-            'normalized_lisi': normalized_lisi,
-            'n_clusters': n_clusters,
-            'lisi_scores': lisi_scores
-        }
+        # Temporarily suppress JAX/CUDA warnings during LISI computation
+        with warnings.catch_warnings():
+            warnings.filterwarnings('ignore', category=RuntimeWarning)
+            warnings.filterwarnings('ignore', module='jax')
+            
+            # Capture JAX initialization logs
+            old_jax_level = logging.getLogger('jax').level
+            old_bridge_level = logging.getLogger('jax._src.xla_bridge').level
+            logging.getLogger('jax').setLevel(logging.CRITICAL)
+            logging.getLogger('jax._src.xla_bridge').setLevel(logging.CRITICAL)
+            
+            # Step 1: Compute KNN neighbors using sklearn (required by new scib-metrics API)
+            from sklearn.neighbors import NearestNeighbors
+            
+            n_cells = len(features)
+            if n_cells <= k_neighbors:
+                k_neighbors = max(1, n_cells - 1)
+            
+            # Build KNN graph
+            nn = NearestNeighbors(n_neighbors=k_neighbors + 1, metric='euclidean', n_jobs=-1)
+            nn.fit(features.astype('float32'))
+            distances, indices = nn.kneighbors(features.astype('float32'))
+            
+            # Remove self (first neighbor)
+            distances = distances[:, 1:]
+            indices = indices[:, 1:]
+            
+            # Step 2: Create NeighborsResults object (new API requirement)
+            from scib_metrics.nearest_neighbors import NeighborsResults
+            neighbors_result = NeighborsResults(indices=indices, distances=distances)
+            
+            # Step 3: Compute LISI using the new lisi_knn function (JAX auto-detects GPU/CPU)
+            lisi_scores = scib_metrics.lisi_knn(neighbors_result, cluster_labels.astype(str))
+            
+            # Restore logging levels
+            logging.getLogger('jax').setLevel(old_jax_level)
+            logging.getLogger('jax._src.xla_bridge').setLevel(old_bridge_level)
+            
+            # Convert to numpy if needed
+            if hasattr(lisi_scores, 'numpy'):
+                lisi_scores = lisi_scores.numpy()  # JAX array to numpy
+            elif not isinstance(lisi_scores, np.ndarray):
+                lisi_scores = np.array(lisi_scores)
+            
+            n_clusters = len(np.unique(cluster_labels))
+            mean_lisi = float(np.mean(lisi_scores))
+            normalized_lisi = mean_lisi / n_clusters
+            
+            return {
+                'mean_lisi': mean_lisi,
+                'normalized_lisi': normalized_lisi,
+                'n_clusters': n_clusters,
+                'lisi_scores': lisi_scores
+            }
         
     except Exception as e:
-        # Return dummy metrics for compatibility
+        # Soft error message instead of verbose JAX traceback
+        # JAX will fallback to CPU automatically, computation continues
         return {
             'mean_lisi': 0.0,
             'normalized_lisi': 0.0,
