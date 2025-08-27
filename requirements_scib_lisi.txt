@@ -7,16 +7,24 @@ scib-metrics>=1.1.4
 # JAX for GPU acceleration (CUDA 12.x)
 # For NVIDIA GPUs with CUDA 12.x support
 --find-links https://storage.googleapis.com/jax-releases/jax_cuda_releases.html
-jax[cuda12_pip]>=0.4.20
+jax[cuda12_local]>=0.4.20
 
-# Alternative for CPU-only (if no GPU)
-# jax>=0.4.20
+# Alternative installations:
+# For CUDA 11.x: jax[cuda11_local]>=0.4.20
+# For CPU-only: jax>=0.4.20
 
 # Core dependencies (usually already installed)
 numpy>=1.21.0
 pandas>=1.3.0
 scipy>=1.7.0
 scikit-learn>=1.0.0
+
+# Installation commands:
+# pip install -r requirements_scib_lisi.txt
+# 
+# Or manually:
+# pip install scib-metrics
+# pip install -U jax[cuda12_local] -f https://storage.googleapis.com/jax-releases/jax_cuda_releases.html
 
 # Note: scib-metrics will also install additional dependencies like:
 # - jaxlib (GPU/CPU backend for JAX)

@@ -172,8 +172,6 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         return None
     
     try:
-        print(f"      🚀 Computing LISI with scib-metrics (JAX auto-GPU/CPU, K={k_neighbors})")
-        
         # Step 1: Compute KNN neighbors using sklearn (required by new scib-metrics API)
         from sklearn.neighbors import NearestNeighbors
         
@@ -207,8 +205,6 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         mean_lisi = float(np.mean(lisi_scores))
         normalized_lisi = mean_lisi / n_clusters
         
-        print(f"      ✅ LISI computed: mean={mean_lisi:.3f}, normalized={normalized_lisi:.3f}")
-        
         return {
             'mean_lisi': mean_lisi,
             'normalized_lisi': normalized_lisi,
@@ -217,8 +213,6 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
         }
         
     except Exception as e:
-        print(f"      ❌ scib-metrics LISI computation failed: {e}")
-        print(f"      📄 Falling back to dummy metrics")
         # Return dummy metrics for compatibility
         return {
             'mean_lisi': 0.0,
@@ -702,17 +696,12 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
             print(f"   📄 Using raw features")
             return features, None
     
-    print(f"   🔬 SnapATAC2 dimensionality reduction")
-    print(f"      Input: {features.shape[0]} cells, {features.shape[1]} features")
-    print(f"      Target: {n_components} components")
+    print(f"   🔬 SnapATAC2 reduction: {features.shape[1]}D → {n_components}D")
     
     start_time = time.time()
     
     try:
         # Create AnnData object for SnapATAC2 with proper data types
-        print(f"      📊 Preparing data for SnapATAC2...")
-        
-        # Ensure features are dense numpy array and proper dtype
         if hasattr(features, 'toarray'):
             features_dense = features.toarray()
         else:
@@ -721,37 +710,21 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         # Convert to float64 and ensure it's a plain numpy array
         features_dense = np.ascontiguousarray(features_dense, dtype=np.float64)
         
-        print(f"      📊 Data prepared: {features_dense.shape}, dtype: {features_dense.dtype}")
-        print(f"      📊 Memory layout: C-contiguous: {features_dense.flags.c_contiguous}")
-        
         # Create AnnData with dense numpy array
         adata = sc.AnnData(X=features_dense, dtype=np.float64)
         
         # Convert to sparse matrix as required by SnapATAC2
-        print(f"      📊 Converting to sparse matrix for SnapATAC2 compatibility...")
         adata.X = csr_matrix(adata.X)
-        print(f"      ✅ Matrix converted to sparse: {type(adata.X)}")
         
         # Add metadata as observations
         for col in sample_info_slide.columns:
             adata.obs[col] = sample_info_slide[col].values
         
         # Step 1: Feature selection (REQUIRED before spectral!)
-        print(f"      📊 Feature selection (required before spectral)...")
-        try:
-            # Select features first - this is mandatory for SnapATAC2
-            n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
-            snap.pp.select_features(adata, n_features=n_features_to_select)
-            print(f"      ✅ Selected {n_features_to_select} features for spectral embedding")
-        except Exception as e:
-            print(f"      ❌ Feature selection failed: {e}")
-            raise
+        n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
+        snap.pp.select_features(adata, n_features=n_features_to_select)
         
         # Step 2: Spectral embedding (dimensionality reduction)
-        print(f"      🚀 Spectral embedding (n_components={n_components})...")
-        print(f"      📊 Input matrix info: shape={adata.X.shape}, sparse={hasattr(adata.X, 'toarray')}")
-        
-        # SnapATAC2 automatically uses GPU if available, no use_gpu parameter needed
         snap.tl.spectral(
             adata, 
             n_comps=n_components,
@@ -773,9 +746,7 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         
         reduction_time = time.time() - start_time
         
-        print(f"      ✅ Reduction completed in {reduction_time:.1f}s ({method})")
-        print(f"      📊 Reduced shape: {reduced_features.shape}")
-        print(f"      📊 Compression: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
+        print(f"      ✅ SnapATAC2 completed in {reduction_time:.1f}s")
         
         return reduced_features, adata
         
@@ -786,7 +757,6 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
         # Try simple PCA fallback
         try:
             from sklearn.decomposition import PCA
-            print(f"      🔄 Using PCA for dimensionality reduction ({n_components} components)")
             
             # Use float32 for PCA (more memory efficient)
             features_pca_input = features.astype('float32')
@@ -796,19 +766,16 @@ def perform_snapatac2_dimensionality_reduction_per_slide(features, sample_info_s
             pca = PCA(n_components=n_components, random_state=42)
             reduced_features_pca = pca.fit_transform(features_pca_input)
             
-            print(f"      ✅ PCA reduction completed: {reduced_features_pca.shape}")
-            print(f"      📊 Explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
+            print(f"      ✅ PCA fallback completed")
             
             return reduced_features_pca, None
             
         except Exception as pca_e:
-            print(f"   ❌ PCA fallback also failed: {pca_e}")
-            print(f"   📄 Using raw features (may be slower)")
+            print(f"   ❌ Using raw features")
             return features, None
 
 def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True, n_components=50, force_pca=False):
     """Create scanpy AnnData object with optional SnapATAC2 dimensionality reduction"""
-    print(f"   🔄 Creating scanpy object...")
     
     # Step 1: Optional dimensionality reduction with SnapATAC2 or PCA
     if features.shape[1] > 100 and n_components > 0:  # Only if high dimensional and requested
@@ -818,7 +785,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
         
         if reduced_features is not None and adata_temp is not None:
             # Use reduced features for clustering
-            print(f"   ✅ Using SnapATAC2 reduced features for clustering")
             features_for_clustering = reduced_features
             
             # Create new AnnData with reduced features
@@ -832,7 +798,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
             adata.obsm['X_original'] = features.astype('float32')
         else:
             # Fallback to original features
-            print(f"   📄 Using original features")
             features_for_clustering = features
             adata = sc.AnnData(X=features.astype('float32'))
             
@@ -841,7 +806,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
                 adata.obs[col] = sample_info_slide[col].values
     else:
         # Use original features directly
-        print(f"   📄 Using original features (SnapATAC2 not available or low-dimensional)")
         features_for_clustering = features
         adata = sc.AnnData(X=features.astype('float32'))
         
@@ -849,15 +813,11 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
         for col in sample_info_slide.columns:
             adata.obs[col] = sample_info_slide[col].values
     
-    print(f"   ✅ Scanpy object created: {adata.n_obs} cells, {adata.n_vars} features")
-    
     # Step 2: Compute neighbors using GPU if available
-    print(f"   🔗 Computing neighbors graph (K={k_neighbors})...")
     start_time = time.time()
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
-            print(f"   🚀 Using GPU neighbors computation...")
             import rapids_singlecell as rsc
             rsc.pp.neighbors(
                 adata,
@@ -866,7 +826,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
             )
             method = "GPU"
         else:
-            print(f"   💾 Using CPU neighbors computation...")
             sc.pp.neighbors(
                 adata,
                 n_neighbors=k_neighbors,
@@ -877,10 +836,8 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
             method = "CPU"
         
         neighbors_time = time.time() - start_time
-        print(f"   ✅ Neighbors computed in {neighbors_time:.1f}s ({method})")
         
     except Exception as e:
-        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
         sc.pp.neighbors(
             adata,
             n_neighbors=k_neighbors,
@@ -889,7 +846,6 @@ def create_scanpy_object(features, sample_info_slide, k_neighbors, use_gpu=True,
             copy=False
         )
         neighbors_time = time.time() - start_time
-        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
     
     return adata
 
@@ -949,22 +905,15 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     """Perform Leiden clustering with GPU acceleration if available"""
     n_cells = adata.n_obs
     
-    print(f"   🚀 Running Leiden clustering (resolution={resolution:.1f})")
     start_time = time.time()
     
     try:
         if use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"   🚀 Using GPU Leiden clustering...")
             # GPU Leiden using rapids-singlecell
             rsc.tl.leiden(adata, resolution=resolution, key_added='leiden')
             leiden_labels = adata.obs['leiden'].astype(int).values
             method = "GPU"
-        else:
-            if n_cells > 50000:
-                print(f"   💾 Using CPU Leiden clustering (large dataset)...")
-            else:
-                print(f"   💾 Using CPU Leiden clustering...")
-            
+        else:            
             # CPU Leiden using scanpy
             sc.tl.leiden(
                 adata, 
@@ -981,11 +930,6 @@ def perform_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         # Calculate metrics
         unique_clusters, counts = np.unique(leiden_labels, return_counts=True)
         n_clusters = len(unique_clusters)
-        
-        print(f"   ✅ Leiden clustering completed in {clustering_time:.1f}s ({method})")
-        print(f"   📊 Clusters found: {n_clusters}")
-        print(f"   📊 Largest cluster: {max(counts):,} cells")
-        print(f"   📊 Smallest cluster: {min(counts):,} cells")
         
         return leiden_labels, {
             'n_clusters': n_clusters,
@@ -1014,8 +958,12 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
     Returns:
         optimal_k, optimal_resolution, optimization_results, best_lisi_metrics
     """
-    print(f"   🔍 LISI OPTIMIZATION MODE {slide_info}")
-    print(f"   📊 Testing K={k_neighbors_list}, resolutions={resolutions_list}")
+    print(f"   🔍 LISI OPTIMIZATION {slide_info}")
+    print(f"   Testing K={k_neighbors_list}, resolutions={resolutions_list}")
+    
+    # Create results table header
+    print(f"\n   {'K':>3} {'Res':>5} {'Clusters':>8} {'LISI':>6} {'Norm':>6} {'Status':>8}")
+    print(f"   {'-'*3} {'-'*5} {'-'*8} {'-'*6} {'-'*6} {'-'*8}")
     
     best_score = -1
     best_k = k_neighbors_list[0]
@@ -1023,14 +971,8 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
     best_lisi_metrics = None
     optimization_results = []
     
-    total_combinations = len(k_neighbors_list) * len(resolutions_list)
-    current_combination = 0
-    
     for k_neighbors in k_neighbors_list:
         for resolution in resolutions_list:
-            current_combination += 1
-            print(f"      Testing combination {current_combination}/{total_combinations}: K={k_neighbors}, R={resolution}")
-            
             try:
                 # Create scanpy object with current K
                 force_pca = getattr(args, 'force_pca', False) if 'args' in locals() or 'args' in globals() else False
@@ -1051,7 +993,8 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                 
                 if lisi_metrics is not None:
                     score = lisi_metrics['normalized_lisi']
-                    print(f"         LISI: {lisi_metrics['mean_lisi']:.3f}, Normalized: {score:.3f}, Clusters: {lisi_metrics['n_clusters']}")
+                    n_clusters = lisi_metrics['n_clusters']
+                    mean_lisi = lisi_metrics['mean_lisi']
                     
                     # Track best score
                     if score > best_score:
@@ -1059,23 +1002,32 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                         best_k = k_neighbors
                         best_resolution = resolution
                         best_lisi_metrics = lisi_metrics
-                        print(f"         🎯 NEW BEST: K={best_k}, R={best_resolution}, Score={best_score:.3f}")
+                        status = "BEST ⭐"
+                    else:
+                        status = "✓"
+                    
+                    # Print table row
+                    print(f"   {k_neighbors:>3} {resolution:>5.1f} {n_clusters:>8} {mean_lisi:>6.3f} {score:>6.3f} {status:>8}")
+                    
                 else:
                     score = 0.0
-                    print(f"         ❌ LISI computation failed")
+                    n_clusters = len(np.unique(labels))
+                    mean_lisi = 0.0
+                    status = "FAIL ❌"
+                    print(f"   {k_neighbors:>3} {resolution:>5.1f} {n_clusters:>8} {mean_lisi:>6.3f} {score:>6.3f} {status:>8}")
                 
                 # Store results
                 optimization_results.append({
                     'k_neighbors': k_neighbors,
                     'resolution': resolution,
-                    'n_clusters': len(np.unique(labels)),
-                    'mean_lisi': lisi_metrics['mean_lisi'] if lisi_metrics else 0.0,
+                    'n_clusters': n_clusters,
+                    'mean_lisi': mean_lisi,
                     'normalized_lisi': score,
                     'clustering_metrics': clustering_metrics
                 })
                 
             except Exception as e:
-                print(f"         ❌ Failed: {e}")
+                print(f"   {k_neighbors:>3} {resolution:>5.1f} {'ERR':>8} {'0.000':>6} {'0.000':>6} {'FAIL ❌':>8}")
                 optimization_results.append({
                     'k_neighbors': k_neighbors,
                     'resolution': resolution,
@@ -1085,7 +1037,7 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                     'clustering_metrics': {}
                 })
     
-    print(f"   ✅ Optimization complete: Best K={best_k}, R={best_resolution}, Score={best_score:.3f}")
+    print(f"\n   ✅ OPTIMAL: K={best_k}, R={best_resolution}, Norm-LISI={best_score:.3f}")
     return best_k, best_resolution, optimization_results, best_lisi_metrics
 
 def perform_crude_clustering_fixed(features_slide, sample_info_slide, k_neighbors=50, resolution=0.5, use_gpu=True, slide_info=""):
