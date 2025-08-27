@@ -243,14 +243,56 @@ def evaluate_clustering_with_lisi(features, cluster_labels, k_neighbors=30, use_
             }
         
     except Exception as e:
-        # Soft error message instead of verbose JAX traceback
-        # JAX will fallback to CPU automatically, computation continues
-        return {
-            'mean_lisi': 0.0,
-            'normalized_lisi': 0.0,
-            'n_clusters': len(np.unique(cluster_labels)),
-            'lisi_scores': np.zeros(len(cluster_labels))
-        }
+        # DEBUG: Show the actual error temporarily to understand the issue
+        print(f"      🔧 DEBUG - LISI computation failed: {str(e)[:100]}...")
+        
+        # Try fallback to basic LISI implementation
+        try:
+            # Simple fallback LISI using sklearn only
+            from sklearn.neighbors import NearestNeighbors
+            
+            n_cells = len(features)
+            k_neighbors_safe = min(k_neighbors, n_cells - 1)
+            
+            knn = NearestNeighbors(n_neighbors=k_neighbors_safe + 1, metric='euclidean', n_jobs=1)
+            knn.fit(features.astype('float32'))
+            distances, indices = knn.kneighbors(features.astype('float32'))
+            
+            # Remove self
+            indices = indices[:, 1:]
+            distances = distances[:, 1:]
+            
+            # Simple LISI approximation
+            lisi_scores = []
+            for i in range(n_cells):
+                neighbor_labels = cluster_labels[indices[i]]
+                unique_labels = np.unique(neighbor_labels)
+                diversity = len(unique_labels) / min(k_neighbors_safe, len(neighbor_labels))
+                lisi_scores.append(diversity)
+            
+            lisi_scores = np.array(lisi_scores)
+            n_clusters = len(np.unique(cluster_labels))
+            mean_lisi = float(np.mean(lisi_scores))
+            normalized_lisi = mean_lisi / n_clusters
+            
+            print(f"      ✅ Fallback LISI: mean={mean_lisi:.3f}, normalized={normalized_lisi:.3f}")
+            
+            return {
+                'mean_lisi': mean_lisi,
+                'normalized_lisi': normalized_lisi,
+                'n_clusters': n_clusters,
+                'lisi_scores': lisi_scores
+            }
+            
+        except Exception as fallback_e:
+            print(f"      ❌ Fallback also failed: {str(fallback_e)[:50]}...")
+            # Final dummy fallback
+            return {
+                'mean_lisi': 0.0,
+                'normalized_lisi': 0.0,
+                'n_clusters': len(np.unique(cluster_labels)),
+                'lisi_scores': np.zeros(len(cluster_labels))
+            }
 
 def save_data_cache(features, sample_info, cache_file="data_cache.pkl"):
     """Save loaded data to cache for faster subsequent runs"""
