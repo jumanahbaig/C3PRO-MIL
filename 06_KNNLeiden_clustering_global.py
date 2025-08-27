@@ -816,8 +816,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         reduction_metrics: dict with reduction information
     """
     if not SNAPATAC2_AVAILABLE:
-        print(f"   ❌ SnapATAC2 not available - falling back to PCA")
-        return perform_fallback_pca_reduction(features, metadata, n_components)
+        print(f"   ❌ SnapATAC2 not available - install with: pip install snapatac2>=2.8")
+        sys.exit(1)
     
     print(f"\n🔬 SnapATAC2 Dimensionality Reduction")
     print(f"   📊 Input features: {features.shape}")
@@ -843,9 +843,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"      📊 Feature selection...")
         snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
         
-        # Step 2: Normalize features
-        print(f"      📊 Feature normalization...")
-        snap.pp.normalize(adata, method='l2')
+        # Step 2: Skip normalization (UNI2 features already normalized)
         
         # Step 3: Spectral embedding (GPU-accelerated dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
@@ -929,55 +927,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         
     except Exception as e:
         print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        print(f"   📢 Falling back to PCA...")
-        return perform_fallback_pca_reduction(features, metadata, n_components)
+        sys.exit(1)
 
-def perform_fallback_pca_reduction(features, metadata, n_components=50):
-    """Fallback PCA reduction if SnapATAC2 fails"""
-    print(f"   🔄 Using PCA fallback (n_components={n_components})")
-    
-    start_time = time.time()
-    
-    # Use sklearn PCA
-    from sklearn.decomposition import PCA
-    from sklearn.preprocessing import StandardScaler
-    
-    # Standardize features
-    scaler = StandardScaler()
-    features_scaled = scaler.fit_transform(features)
-    
-    # PCA
-    pca = PCA(n_components=n_components, random_state=42)
-    reduced_features = pca.fit_transform(features_scaled)
-    
-    reduction_time = time.time() - start_time
-    
-    # Create AnnData object
-    adata_reduced = sc.AnnData(X=reduced_features.astype('float32'))
-    
-    # Add metadata
-    for col in metadata.columns:
-        adata_reduced.obs[col] = metadata[col].values
-    
-    # Store original features
-    adata_reduced.obsm['X_original'] = features.astype('float32')
-    
-    print(f"   ✅ PCA fallback completed in {reduction_time:.1f}s")
-    print(f"   📊 Variance explained: {pca.explained_variance_ratio_.sum():.3f}")
-    
-    reduction_metrics = {
-        'method': 'PCA_fallback',
-        'reduction_time': reduction_time,
-        'n_components': n_components,
-        'original_dims': features.shape[1],
-        'reduced_dims': reduced_features.shape[1],
-        'compression_ratio': features.shape[1] / reduced_features.shape[1],
-        'variance_explained': pca.explained_variance_ratio_.sum(),
-        'batch_correction_applied': False,
-        'n_slides_corrected': 0
-    }
-    
-    return reduced_features, adata_reduced, reduction_metrics
+
 
 def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, n_components=50, use_gpu=True):
     """Create scanpy object for global clustering with SnapATAC2 dimensionality reduction"""
@@ -1037,62 +989,7 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     
     return adata
 
-def create_global_scanpy_object_legacy(features, metadata, k_neighbors, use_gpu=True):
-    """Legacy scanpy object creation without dimensionality reduction"""
-    print(f"\n🧬 Creating Global Scanpy Object (Legacy Mode)")
-    print(f"   📊 Tiles: {len(features):,}")
-    print(f"   📊 Features: {features.shape[1]}")
-    
-    # Create AnnData object
-    adata = sc.AnnData(X=features.astype('float32'))
-    
-    # Add metadata as observations
-    for col in metadata.columns:
-        adata.obs[col] = metadata[col].values
-    
-    print(f"   ✅ Global scanpy object created")
-    
-    # Compute neighbors using scanpy/rapids (proper way)
-    print(f"   🔗 Computing global neighbors graph (K={k_neighbors})...")
-    start_time = time.time()
-    
-    try:
-        if use_gpu and GPU_LEIDEN_AVAILABLE:  # GPU_LEIDEN_AVAILABLE means rapids-singlecell works
-            print(f"   🚀 Using GPU neighbors computation...")
-            import rapids_singlecell as rsc
-            rsc.pp.neighbors(
-                adata,
-                n_neighbors=k_neighbors,
-                metric='euclidean'
-            )
-            method = "GPU"
-        else:
-            print(f"   💾 Using CPU neighbors computation...")
-            sc.pp.neighbors(
-                adata,
-                n_neighbors=k_neighbors,
-                method='umap',
-                metric='euclidean',
-                copy=False
-            )
-            method = "CPU"
-        
-        neighbors_time = time.time() - start_time
-        print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
-        
-    except Exception as e:
-        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
-        sc.pp.neighbors(
-            adata,
-            n_neighbors=k_neighbors,
-            method='umap',
-            metric='euclidean',
-            copy=False
-        )
-        neighbors_time = time.time() - start_time
-        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
-    
-    return adata
+
 
 def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions, k_neighbors=90, batch_key='slide_name', use_gpu=True):
     """
@@ -2464,8 +2361,6 @@ def main():
     # SnapATAC2 dimensionality reduction parameters
     parser.add_argument('--n-components', type=int, default=50, 
                        help='Number of components for SnapATAC2 dimensionality reduction (default: 50)')
-    parser.add_argument('--skip-dimensionality-reduction', action='store_true',
-                       help='Skip SnapATAC2 dimensionality reduction and use original features')
     
     # iLISI optimization parameters
     parser.add_argument('--ilisi-k-neighbors', type=int, default=90,
@@ -2521,7 +2416,6 @@ def main():
     print(f"Phase 1 directory: {args.phase1_dir}")
     print(f"K neighbors (clustering): {args.k_neighbors}")
     print(f"SnapATAC2 components: {args.n_components}")
-    print(f"Skip dimensionality reduction: {args.skip_dimensionality_reduction}")
     print(f"iLISI K neighbors: {args.ilisi_k_neighbors}")
     print(f"Batch key: {args.batch_key}")
     print(f"Crude resolutions: {args.crude_resolutions}")
@@ -2544,15 +2438,10 @@ def main():
     # Step 1: Load Phase 1 results
     features, metadata, slide_cluster_mapping, phase1_metadata = load_phase1_results(args.phase1_dir)
     
-    # Step 2: Create global scanpy object (with or without dimensionality reduction)
-    if args.skip_dimensionality_reduction:
-        print(f"\nStep 2: Creating Global Scanpy Object (No Dimensionality Reduction)")
-        adata = create_global_scanpy_object_legacy(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
-    else:
-        print(f"\nStep 2: Creating Global Scanpy Object with SnapATAC2 Dimensionality Reduction")
-        adata = create_global_scanpy_object_with_reduction(
-            features, metadata, args.k_neighbors, n_components=args.n_components, use_gpu=args.gpu_mode
-        )
+    # Step 2: Create global scanpy object with SnapATAC2 dimensionality reduction
+    adata = create_global_scanpy_object_with_reduction(
+        features, metadata, args.k_neighbors, n_components=args.n_components, use_gpu=args.gpu_mode
+    )
     
     # Step 3: Global crude clustering with iLISI optimization (batch effect aware)
     if args.skip_lisi_optimization:
