@@ -1443,15 +1443,15 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"   📊 Reduced features shape: {reduced_features.shape}")
         print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
         
-        # Update AnnData with reduced features
-        adata_reduced = sc.AnnData(X=reduced_features.astype('float32'))
+        # Use the original adata (which may have Harmony corrections) instead of creating new one
+        # Just update the main .X with reduced features
+        adata.X = reduced_features.astype('float32')
         
-        # Copy metadata
-        for col in metadata.columns:
-            adata_reduced.obs[col] = metadata[col].values
+        # Store original features in .obsm for reference  
+        adata.obsm['X_original'] = features.astype('float32')
         
-        # Store original features in .obsm for reference
-        adata_reduced.obsm['X_original'] = features.astype('float32')
+        # The adata already has all metadata and any batch corrections (Harmony)
+        adata_reduced = adata
         
         reduction_metrics = {
             'method': method,
