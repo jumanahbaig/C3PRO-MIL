@@ -1339,18 +1339,18 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             try:
                 # Try batch correction - may not be available in all SnapATAC2 versions
                 if hasattr(snap.pp, 'mnc_correct'):
-                    print(f"         🔄 Applying GPU-accelerated batch correction for {unique_slides} slides...")
+                    print(f"         🔄 Applying batch correction for {unique_slides} slides...")
+                    # Note: use_gpu parameter not supported in this SnapATAC2 version
                     snap.pp.mnc_correct(
                         adata,
                         batch='slide_name',        # Correct by slide
                         use_rep='X_spectral',      # Use our spectral/PCA features
-                        key_added='X_mnc',         # Store corrected features
-                        use_gpu=use_gpu            # Enable GPU acceleration
+                        key_added='X_mnc'          # Store corrected features
                     )
                     # Update adata to use batch-corrected features
                     if 'X_mnc' in adata.obsm:
                         adata.obsm['X_spectral'] = adata.obsm['X_mnc']
-                    print(f"         ✅ GPU batch correction applied for {unique_slides} slides")
+                    print(f"         ✅ Batch correction applied for {unique_slides} slides")
                     method = f"{method}_BatchCorrected"
                 else:
                     print(f"         ⚠️  Batch correction not available in this SnapATAC2 version")
@@ -1424,8 +1424,16 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
             print(f"   🚀 Using SnapATAC2 neighbors computation...")
             # SnapATAC2 knn needs the reduced features in .X
             if 'X_spectral' in adata.obsm:
-                # Copy spectral features to main .X for knn computation
-                adata.X = adata.obsm['X_spectral'].copy()
+                # Copy spectral features to main .X for knn computation  
+                spectral_features = adata.obsm['X_spectral']
+                print(f"       📊 Spectral features shape: {spectral_features.shape}")
+                print(f"       📊 Data type: {spectral_features.dtype}")
+                
+                # Ensure proper format for SnapATAC2
+                adata.X = spectral_features.astype('float32')
+                print(f"       ✅ Features copied to .X for SnapATAC2 knn")
+            else:
+                print(f"       ⚠️  X_spectral not found in adata.obsm, using current .X")
             
             snap.pp.knn(
                 adata,
