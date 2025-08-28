@@ -1035,15 +1035,14 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
     print(f"   🔍 LISI OPTIMIZATION {slide_info}")
     print(f"   Testing K={k_neighbors_list}, resolutions={resolutions_list}")
     
-    # Create results table header
-    print(f"\n   {'K':>3} {'Res':>5} {'Clusters':>8} {'LISI':>6} {'Norm':>6} {'Status':>8}")
-    print(f"   {'-'*3} {'-'*5} {'-'*8} {'-'*6} {'-'*6} {'-'*8}")
-    
     best_score = -1
     best_k = k_neighbors_list[0]
     best_resolution = resolutions_list[0]
     best_lisi_metrics = None
     optimization_results = []
+    
+    # Store all results first, then display with correct BEST marking
+    test_results = []
     
     for k_neighbors in k_neighbors_list:
         for resolution in resolutions_list:
@@ -1076,32 +1075,37 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                         best_k = k_neighbors
                         best_resolution = resolution
                         best_lisi_metrics = lisi_metrics
-                        status = "BEST ⭐"
-                    else:
-                        status = "✓"
                     
-                    # Print table row
-                    print(f"   {k_neighbors:>3} {resolution:>5.1f} {n_clusters:>8} {mean_lisi:>6.3f} {score:>6.3f} {status:>8}")
+                    test_results.append({
+                        'k': k_neighbors, 'res': resolution, 'clusters': n_clusters,
+                        'lisi': mean_lisi, 'norm': score, 'success': True
+                    })
                     
                 else:
                     score = 0.0
                     n_clusters = len(np.unique(labels))
                     mean_lisi = 0.0
-                    status = "FAIL ❌"
-                    print(f"   {k_neighbors:>3} {resolution:>5.1f} {n_clusters:>8} {mean_lisi:>6.3f} {score:>6.3f} {status:>8}")
+                    
+                    test_results.append({
+                        'k': k_neighbors, 'res': resolution, 'clusters': n_clusters,
+                        'lisi': mean_lisi, 'norm': score, 'success': False
+                    })
                 
                 # Store results
                 optimization_results.append({
                     'k_neighbors': k_neighbors,
                     'resolution': resolution,
-                    'n_clusters': n_clusters,
+                    'n_clusters': n_clusters if lisi_metrics else len(np.unique(labels)),
                     'mean_lisi': mean_lisi,
                     'normalized_lisi': score,
                     'clustering_metrics': clustering_metrics
                 })
                 
             except Exception as e:
-                print(f"   {k_neighbors:>3} {resolution:>5.1f} {'ERR':>8} {'0.000':>6} {'0.000':>6} {'FAIL ❌':>8}")
+                test_results.append({
+                    'k': k_neighbors, 'res': resolution, 'clusters': 'ERR',
+                    'lisi': 0.0, 'norm': 0.0, 'success': False
+                })
                 optimization_results.append({
                     'k_neighbors': k_neighbors,
                     'resolution': resolution,
@@ -1110,6 +1114,26 @@ def perform_crude_clustering_optimization(features_slide, sample_info_slide, k_n
                     'normalized_lisi': 0.0,
                     'clustering_metrics': {}
                 })
+    
+    # Now display results with correct BEST marking
+    print(f"\n   {'K':>3} {'Res':>5} {'Clusters':>8} {'LISI':>6} {'Norm':>6} {'Status':>8}")
+    print(f"   {'-'*3} {'-'*5} {'-'*8} {'-'*6} {'-'*6} {'-'*8}")
+    
+    for result in test_results:
+        # Determine status
+        if result['success'] and result['k'] == best_k and result['res'] == best_resolution:
+            status = "BEST ⭐"
+        elif result['success']:
+            status = "✓"
+        else:
+            status = "FAIL ❌"
+        
+        # Format values
+        clusters_str = f"{result['clusters']:>8}" if isinstance(result['clusters'], int) else f"{'ERR':>8}"
+        lisi_str = f"{result['lisi']:>6.3f}"
+        norm_str = f"{result['norm']:>6.3f}"
+        
+        print(f"   {result['k']:>3} {result['res']:>5.1f} {clusters_str} {lisi_str} {norm_str} {status:>8}")
     
     print(f"\n   ✅ OPTIMAL: K={best_k}, R={best_resolution}, Norm-LISI={best_score:.3f}")
     return best_k, best_resolution, optimization_results, best_lisi_metrics
@@ -2231,9 +2255,25 @@ def save_global_results(all_results, args, total_time):
         
         phase1_metadata['slide_results'].append(slide_summary)
     
+    # Convert numpy types to JSON serializable types
+    def convert_numpy_types(obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        elif isinstance(obj, np.floating):
+            return float(obj)
+        elif isinstance(obj, np.ndarray):
+            return obj.tolist()
+        elif isinstance(obj, dict):
+            return {k: convert_numpy_types(v) for k, v in obj.items()}
+        elif isinstance(obj, list):
+            return [convert_numpy_types(item) for item in obj]
+        return obj
+    
+    phase1_metadata_clean = convert_numpy_types(phase1_metadata)
+    
     # Save metadata
     with open(output_dir / 'phase1_metadata.json', 'w') as f:
-        json.dump(phase1_metadata, f, indent=2)
+        json.dump(phase1_metadata_clean, f, indent=2)
     
     # Performance summary
     print(f"\n📊 PHASE 1 SUMMARY:")
