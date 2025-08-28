@@ -1325,12 +1325,12 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 features_gpu = cp.asarray(features_pca_input, dtype=cp.float32)
                 
                 # Scale data on GPU
-                    scaler_gpu = cuStandardScaler()
-                    features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
+                scaler_gpu = cuStandardScaler()
+                features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
 
                 # Perform PCA on GPU
-                    pca_gpu = cuPCA(n_components=n_components, random_state=42)
-                    reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
+                pca_gpu = cuPCA(n_components=n_components, random_state=42)
+                reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
 
                 # Move results back to CPU
                 reduced_features = cp.asnumpy(reduced_features_gpu)
@@ -1344,8 +1344,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 
                 method = "GPU_PCA"
                 print(f"   ✅ GPU PCA completed: {reduced_features.shape}")
-
-                except Exception as gpu_e:
+                
+            except Exception as gpu_e:
                 print(f"   ⚠️  GPU PCA failed: {gpu_e}, falling back to CPU...")
                 # Fallback to CPU PCA
                 from sklearn.preprocessing import StandardScaler
@@ -1361,9 +1361,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 print(f"   ✅ CPU PCA completed: {reduced_features.shape}")
         else:
             print(f"   💾 Using CPU PCA...")
-                from sklearn.preprocessing import StandardScaler
-                from sklearn.decomposition import PCA
-                
+            from sklearn.preprocessing import StandardScaler
+            from sklearn.decomposition import PCA
+            
             scaler = StandardScaler()
             features_scaled = scaler.fit_transform(features_pca_input)
             
@@ -1447,7 +1447,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         print(f"      ⚠️  GPU Harmony failed: {harmony_gpu_e}")
                         raise harmony_gpu_e
                         
-                    elif HARMONY_METHOD == "harmonypy":
+                elif HARMONY_METHOD == "harmonypy":
                     print(f"      💾 Using CPU Harmony (harmonypy)...")
                     try:
                         import harmonypy as hm
@@ -1470,7 +1470,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     except Exception as harmony_cpu_e:
                         print(f"      ⚠️  CPU Harmony failed: {harmony_cpu_e}")
                         raise harmony_cpu_e
-            else:
+                else:
                     print(f"      ❌ No suitable Harmony method available")
                     harmony_embedding = pca_features  # Use uncorrected features
                 
@@ -1558,8 +1558,8 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
                 
                 # GPU-accelerated neighbors using rapids-singlecell
                 rsc.pp.neighbors(
-                                adata,
-                                n_neighbors=k_neighbors,
+                    adata,
+                    n_neighbors=k_neighbors,
                     use_rep='X_spectral',  # Use our PCA features
                     metric='euclidean'
                 )
@@ -1576,7 +1576,7 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
                 # CPU fallback
                 sc.pp.neighbors(
                     adata,
-                n_neighbors=k_neighbors,
+                    n_neighbors=k_neighbors,
                     use_rep='X_spectral',  # Use our PCA features
                     metric='euclidean',
                     copy=False
@@ -1943,11 +1943,11 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                 
                 # GPU-accelerated Leiden clustering
                 rsc.tl.leiden(
-                adata,
-                resolution=resolution,
-                key_added='global_leiden'
-            )
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
+                    adata,
+                    resolution=resolution,
+                    key_added='global_leiden'
+                )
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "GPU_rapids"
                 print(f"      ✅ GPU Leiden clustering completed (rapids-singlecell)")
                 
@@ -1962,7 +1962,7 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                     key_added='global_leiden',
                     n_iterations=10
                 )
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "CPU_scanpy"
         else:
             print(f"      💾 Using CPU Leiden clustering (scanpy)...")
