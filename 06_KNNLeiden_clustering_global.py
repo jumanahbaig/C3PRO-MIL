@@ -1262,6 +1262,109 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"   📊 Explained variance ratio: {explained_variance_ratio.sum():.3f}")
         print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
         
+        # Step 4: GPU-accelerated Harmony batch correction
+        print(f"   🔄 Applying Harmony batch correction by slide_name...")
+        unique_slides = adata_reduced.obs['slide_name'].nunique()
+        print(f"      Slides detected: {unique_slides}")
+        print(f"      Harmony available: {HARMONY_AVAILABLE}")
+        
+        if unique_slides >= 2 and HARMONY_AVAILABLE:
+            try:
+                print(f"      🚀 Applying GPU-accelerated Harmony batch correction for {unique_slides} slides...")
+                
+                # Get the PCA features for batch correction
+                pca_features = reduced_features
+                batch_metadata = adata_reduced.obs['slide_name']
+                
+                print(f"      📊 Input shape: {pca_features.shape}")
+                print(f"      📊 Batch categories: {batch_metadata.nunique()} slides")
+                
+                # Run Harmony batch correction
+                harmony_start = time.time()
+                
+                if HARMONY_METHOD == "harmony-pytorch" and use_gpu:
+                    print(f"      🚀 Using GPU Harmony (harmony-pytorch)...")
+                    try:
+                        import torch
+                        from harmony import harmonize
+                        import pandas as pd
+                        
+                        # Convert batch metadata to proper format
+                        meta_df = pd.DataFrame({'slide_name': batch_metadata})
+                        
+                        # GPU-accelerated Harmony
+                        harmony_embedding = harmonize(
+                            pca_features, 
+                            meta_df, 
+                            batch_key='slide_name',
+                            use_gpu=use_gpu and torch.cuda.is_available()
+                        )
+                        
+                        gpu_status = "GPU" if torch.cuda.is_available() else "CPU"
+                        print(f"      ✅ Harmony-pytorch completed ({gpu_status})")
+                        
+                    except Exception as harmony_gpu_e:
+                        print(f"      ⚠️  GPU Harmony failed: {harmony_gpu_e}")
+                        raise harmony_gpu_e
+                        
+                elif HARMONY_METHOD == "harmonypy":
+                    print(f"      💾 Using CPU Harmony (harmonypy)...")
+                    try:
+                        import harmonypy as hm
+                        import pandas as pd
+                        
+                        # Convert to DataFrame for harmonypy
+                        meta_df = pd.DataFrame({'batch': batch_metadata})
+                        
+                        # CPU Harmony
+                        harmony_result = hm.run_harmony(
+                            pca_features.T,  # harmonypy expects features x cells
+                            meta_df,
+                            vars_use=['batch'],
+                            verbose=True
+                        )
+                        harmony_embedding = harmony_result.Z_corr.T  # transpose back to cells x features
+                        
+                        print(f"      ✅ Harmonypy completed (CPU)")
+                        
+                    except Exception as harmony_cpu_e:
+                        print(f"      ⚠️  CPU Harmony failed: {harmony_cpu_e}")
+                        raise harmony_cpu_e
+                else:
+                    print(f"      ❌ No suitable Harmony method available")
+                    harmony_embedding = pca_features  # Use uncorrected features
+                
+                harmony_time = time.time() - harmony_start
+                
+                # Update the reduced features with batch-corrected ones
+                reduced_features = harmony_embedding
+                
+                # Store batch-corrected features in AnnData
+                adata_reduced.obsm['X_spectral'] = harmony_embedding.astype('float32')  # For KNN
+                adata_reduced.obsm['X_harmony'] = harmony_embedding.astype('float32')  # For reference
+                adata_reduced.obsm['X_pca_uncorrected'] = pca_features.astype('float32')  # Keep original PCA
+                
+                print(f"      ✅ Harmony batch correction completed in {harmony_time:.1f}s")
+                print(f"      📊 Output shape: {harmony_embedding.shape}")
+                method = f"{method}_HarmonyBatchCorrected"
+                
+                # Update reduction metrics
+                reduction_metrics['batch_correction_applied'] = True
+                reduction_metrics['n_slides_corrected'] = unique_slides
+                reduction_metrics['harmony_time'] = harmony_time
+                reduction_metrics['method'] = method
+                
+            except Exception as e:
+                print(f"      ⚠️  Harmony batch correction failed: {e}")
+                print(f"      📢 Using uncorrected PCA features")
+                # Keep original PCA features if Harmony fails
+                
+        elif unique_slides < 2:
+            print(f"      ⚠️  Only {unique_slides} slide(s), skipping batch correction")
+        else:
+            print(f"      ⚠️  Harmony not available - install with: pip install harmony-pytorch")
+            print(f"      📢 Using uncorrected PCA features")
+        
         return reduced_features, adata_reduced, reduction_metrics
         
     except Exception as e:
