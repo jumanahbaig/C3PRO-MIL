@@ -1608,111 +1608,20 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
         if SNAPATAC2_AVAILABLE:
             print(f"       🚀 Using SnapATAC2 neighbors computation...")
             
-            # IMPORTANT: SnapATAC2 expects data in .X and may need specific format
-            # Let's use the main adata with spectral features properly set
-            
-            # Store the original .X safely
-            original_X = adata.X.copy()
-            
-            # Temporarily replace .X with spectral features for SnapATAC2
-            print(f"       📊 Setting spectral features as .X for SnapATAC2: {spectral_features.shape}")
-            
-            # SnapATAC2 might expect sparse matrix - convert if needed
-            from scipy.sparse import csr_matrix
-            if not hasattr(spectral_features, 'toarray'):
-                # Convert dense to sparse (SnapATAC2 preference)
-                spectral_sparse = csr_matrix(spectral_features.astype('float32'))
-                print(f"       🔄 Converted to sparse matrix for SnapATAC2")
-            else:
-                spectral_sparse = spectral_features.astype('float32')
-                print(f"       ✅ Already sparse matrix")
-            
-            adata.X = spectral_sparse
-            
-            # Ensure X_spectral is also available in obsm (SnapATAC2 may look for it)
-            adata.obsm['X_spectral'] = spectral_features.astype('float32')
-            
-            print(f"       📊 adata prepared for SnapATAC2: {adata.shape}")
-            print(f"       📊 adata.X.shape: {adata.X.shape}")
+            # Simple approach: SnapATAC2 automatically uses X_spectral if available
+            # This follows the standard SnapATAC2 workflow: spectral -> knn -> leiden
+            print(f"       📊 adata.shape: {adata.shape}")
             print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
+            print(f"       📊 X_spectral shape: {adata.obsm['X_spectral'].shape}")
             
-            try:
-                # SnapATAC2 may require specific preprocessing steps before knn
-                print(f"       🔄 Running SnapATAC2 preprocessing...")
-                
-                # Try to run minimal preprocessing that SnapATAC2 might expect
-                # But skip heavy steps since we already have reduced features
-                try:
-                    # Some SnapATAC2 versions may expect these to be set
-                    if not hasattr(adata, 'var'):
-                        adata.var_names_unique()
-                    if not hasattr(adata, 'obs'):
-                        adata.obs_names_unique()
-                    
-                    print(f"       📊 Basic adata validation completed")
-                except Exception as prep_e:
-                    print(f"       ⚠️  Basic preprocessing warning: {prep_e}")
-                
-                # Compute neighbors with SnapATAC2 on the properly formatted adata
-                print(f"       🚀 Running snap.pp.knn with k={k_neighbors}...")
-                
-                # Try different SnapATAC2 approaches
-                try:
-                    # Method 1: Standard preprocessing approach
-                    snap.pp.knn(
-                        adata,
-                        n_neighbors=k_neighbors
-                    )
-                    print(f"       ✅ Method 1 (snap.pp.knn) succeeded")
-                except Exception as method1_e:
-                    print(f"       ⚠️  Method 1 (snap.pp.knn) failed: {method1_e}")
-                    
-                    # Method 2: Try tools approach
-                    try:
-                        print(f"       🔄 Trying Method 2 (snap.tl.knn)...")
-                        snap.tl.knn(
-                            adata,
-                            n_neighbors=k_neighbors
-                        )
-                        print(f"       ✅ Method 2 (snap.tl.knn) succeeded")
-                    except Exception as method2_e:
-                        print(f"       ⚠️  Method 2 (snap.tl.knn) failed: {method2_e}")
-                        
-                        # Method 3: Try with use_rep parameter
-                        try:
-                            print(f"       🔄 Trying Method 3 (with use_rep='X')...")
-                            snap.pp.knn(
-                                adata,
-                                n_neighbors=k_neighbors,
-                                use_rep='X'
-                            )
-                            print(f"       ✅ Method 3 (with use_rep) succeeded")
-                        except Exception as method3_e:
-                            print(f"       ❌ All SnapATAC2 methods failed:")
-                            print(f"           Method 1: {method1_e}")
-                            print(f"           Method 2: {method2_e}")
-                            print(f"           Method 3: {method3_e}")
-                            raise method3_e
-                
-                # Restore original .X 
-                adata.X = original_X
-                
-                print(f"       ✅ SnapATAC2 neighbors computed successfully")
-                print(f"       📊 Neighbor structures created: {list(adata.uns.keys()) if 'neighbors' in adata.uns else 'No neighbors key'}")
-                print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
-                
-                method = "SnapATAC2"
-                
-            except Exception as snapatac_e:
-                # Restore original .X in case of failure
-                adata.X = original_X
-                print(f"       ❌ SnapATAC2 knn failed: {snapatac_e}")
-                print(f"       🔍 SnapATAC2 debug info:")
-                print(f"           adata.shape: {adata.shape}")
-                print(f"           adata.X.shape: {adata.X.shape}")
-                print(f"           spectral_features.shape: {spectral_features.shape}")
-                print(f"           k_neighbors: {k_neighbors}")
-                raise snapatac_e  # Re-raise to trigger fallback
+            # Standard SnapATAC2 approach - just call snap.pp.knn()
+            print(f"       🔄 Running snap.pp.knn(n_neighbors={k_neighbors})...")
+            snap.pp.knn(adata, n_neighbors=k_neighbors)
+            
+            print(f"       ✅ SnapATAC2 neighbors computed successfully")
+            print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
+            print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+            method = "SnapATAC2"
             
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"       🚀 Using GPU neighbors computation...")
@@ -2067,12 +1976,8 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         if SNAPATAC2_AVAILABLE:
             print(f"      🚀 Using SnapATAC2 Leiden clustering...")
             
-            # Ensure the graph is available for SnapATAC2
-            snap.tl.leiden(
-                adata,
-                resolution=resolution,
-                key_added='global_leiden'
-            )
+            # Standard SnapATAC2 approach - just call snap.tl.leiden()
+            snap.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
             leiden_labels = adata.obs['global_leiden'].astype(int).values
             method = "SnapATAC2"
             
