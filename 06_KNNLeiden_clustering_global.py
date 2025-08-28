@@ -214,8 +214,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         # Get UMAP coordinates and cluster labels
         umap_coords = adata_viz.obsm['X_umap']
         cluster_labels = adata_viz.obs['global_leiden'].astype(int)
-            
-            # Create scatter plot
+        
+        # Create scatter plot
         unique_clusters = np.unique(cluster_labels)
         colors = plt.cm.tab20(np.linspace(0, 1, len(unique_clusters)))
         
@@ -258,8 +258,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         
         print(f"      ✅ UMAP saved: {plot_filename}")
         return plot_path
-            
-        except Exception as e:
+        
+    except Exception as e:
         print(f"      ❌ UMAP generation failed: {e}")
         return None
 
@@ -778,9 +778,9 @@ def load_phase1_results(phase1_dir):
     
     if metadata_file.exists():
         try:
-        with open(metadata_file, 'r') as f:
-            phase1_metadata = json.load(f)
-        print(f"   ✅ Phase 1 metadata loaded")
+            with open(metadata_file, 'r') as f:
+                phase1_metadata = json.load(f)
+            print(f"   ✅ Phase 1 metadata loaded")
             print(f"   📊 Processed slides: {phase1_metadata.get('results_summary', {}).get('successful_slides', 'Unknown')}")
             print(f"   📊 Total clusters found: {phase1_metadata.get('results_summary', {}).get('total_clusters_found', 'Unknown')}")
             print(f"   📊 Sampled tiles: {phase1_metadata.get('results_summary', {}).get('total_sampled_tiles', 'Unknown')}")
