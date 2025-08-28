@@ -1151,7 +1151,7 @@ def build_cpu_knn(features, k_neighbors):
 
 def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=50, use_gpu=True):
     """
-    Perform GPU-accelerated dimensionality reduction using SnapATAC2
+    Perform dimensionality reduction - Skip SnapATAC2 spectral and use PCA directly
     
     Args:
         features: np.array of shape (n_cells, n_features) - the 1536-dim features
@@ -1164,47 +1164,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         adata: AnnData object with reduced features
         reduction_metrics: dict with reduction information
     """
-    if not SNAPATAC2_AVAILABLE:
-        print(f"   ❌ SnapATAC2 not available - trying PCA fallback...")
-        try:
-            from sklearn.decomposition import PCA
-            print(f"      🔄 Using PCA for dimensionality reduction ({n_components} components)")
-            
-            features_pca_input = features.astype('float32')
-            if hasattr(features_pca_input, 'toarray'):
-                features_pca_input = features_pca_input.toarray()
-            
-            pca = PCA(n_components=n_components, random_state=42)
-            reduced_features_pca = pca.fit_transform(features_pca_input)
-            
-            # Create simple AnnData with PCA results
-            adata_reduced = sc.AnnData(X=reduced_features_pca.astype('float32'))
-            for col in metadata.columns:
-                adata_reduced.obs[col] = metadata[col].values
-            adata_reduced.obsm['X_original'] = features.astype('float32')
-            
-            reduction_metrics = {
-                'method': 'PCA_fallback',
-                'reduction_time': 0,
-                'n_components': n_components,
-                'original_dims': features.shape[1],
-                'reduced_dims': reduced_features_pca.shape[1],
-                'compression_ratio': features.shape[1] / reduced_features_pca.shape[1],
-                'variance_explained': pca.explained_variance_ratio_.sum(),
-                'batch_correction_applied': False,
-                'n_slides_corrected': 0
-            }
-            
-            print(f"   ✅ PCA fallback completed: {reduced_features_pca.shape}")
-            print(f"   📊 Explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
-            
-            return reduced_features_pca, adata_reduced, reduction_metrics
-            
-        except Exception as pca_e:
-            print(f"   ❌ PCA fallback failed: {pca_e}")
-            sys.exit(1)
-    
-    print(f"\n🔬 SnapATAC2 Dimensionality Reduction")
+    print(f"\n🔬 Direct PCA Dimensionality Reduction (Skipping SnapATAC2 spectral)")
     print(f"   📊 Input features: {features.shape}")
     print(f"   📊 Target components: {n_components}")
     print(f"   🚀 GPU acceleration: {use_gpu}")
@@ -1212,344 +1172,78 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
     start_time = time.time()
     
     try:
-        # Create AnnData object for SnapATAC2 with proper data types
-        if hasattr(features, 'toarray'):
-            features_dense = features.toarray()
-        else:
-            features_dense = np.array(features)
+        features_pca_input = features.astype('float32')
+        if hasattr(features_pca_input, 'toarray'):
+            features_pca_input = features_pca_input.toarray()
         
-        # Convert to float64 and ensure it's a plain numpy array
-        features_dense = np.ascontiguousarray(features_dense, dtype=np.float64)
-        
-        # Create AnnData with dense numpy array
-        adata = sc.AnnData(X=features_dense, dtype=np.float64)
-        
-        # Convert to sparse matrix as required by SnapATAC2
-        from scipy.sparse import csr_matrix
-        adata.X = csr_matrix(adata.X)
-        
-        # Add metadata as observations
-        for col in metadata.columns:
-            adata.obs[col] = metadata[col].values
-        
-        print(f"   📊 AnnData object created: {adata.n_obs} cells, {adata.n_vars} features")
-        
-        # SnapATAC2 dimensionality reduction pipeline
-        print(f"   🔄 Running SnapATAC2 feature selection and reduction...")
-        
-        # Step 1: Feature selection (REQUIRED before spectral!)
-        print(f"      📊 Feature selection...")
-        
-        # Use all available features since diagnostic shows they're not the problem
-        if adata.n_obs > 500000:  # Very large dataset
-            n_features_to_select = features.shape[1]  # Use all 1536 features
-            print(f"         Mega dataset detected ({adata.n_obs:,} cells) - using all {n_features_to_select} features")
-        elif adata.n_obs > 100000:  # Large dataset  
-            n_features_to_select = features.shape[1]  # Use all 1536 features
-            print(f"         Large dataset ({adata.n_obs:,} cells) - using all {n_features_to_select} features")
-        else:
-            n_features_to_select = min(features.shape[1], 5000)
-        
-        # Temporarily suppress SnapATAC2 logs during feature selection
-        old_level = logging.getLogger().level
-        logging.getLogger().setLevel(logging.ERROR)
-        snap.pp.select_features(adata, n_features=n_features_to_select)
-        logging.getLogger().setLevel(old_level)
-        
-        # Step 1.5: GPU-accelerated data cleaning for numerical stability
-        print(f"      🔍 Running GPU-accelerated data quality checks...")
-        adata = gpu_accelerated_data_cleaning(adata, use_gpu=use_gpu)
-        
-        # Step 2: Spectral embedding (dimensionality reduction) with large dataset parameters
-        print(f"      🚀 Spectral embedding (n_components={n_components})...")
-        print(f"         Dataset size: {adata.n_obs:,} cells, Selected features: {n_features_to_select}")
-        
-        try:
-            # For mega datasets, use batch processing approach
-            if adata.n_obs > 200000:
-                print(f"         Mega dataset: using batch processing for spectral embedding...")
+        # Try GPU PCA first if available
+        if use_gpu and GPU_AVAILABLE:
+            try:
+                print(f"   🚀 Using GPU-accelerated PCA with cuML...")
                 
-                # Determine batch size based on available memory - much smaller for stability
-                if adata.n_obs > 500000:
-                    batch_size = 25000  # Very small batches for mega datasets
-                elif adata.n_obs > 300000:
-                    batch_size = 30000  # Small batches for large datasets
-                else:
-                    batch_size = 40000  # Moderate batches for medium datasets
+                # Move data to GPU
+                features_gpu = cp.asarray(features_pca_input, dtype=cp.float32)
                 
-                print(f"         Processing {adata.n_obs:,} cells in batches of {batch_size:,}")
+                # Scale data on GPU
+                scaler_gpu = cuStandardScaler()
+                features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
                 
-                # Calculate number of batches
-                n_batches = (adata.n_obs + batch_size - 1) // batch_size
-                print(f"         Total batches: {n_batches}")
+                # Perform PCA on GPU
+                pca_gpu = cuPCA(n_components=n_components, random_state=42)
+                reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
                 
-                # Process each batch and collect results
-                all_spectral_embeddings = []
+                # Move results back to CPU
+                reduced_features = cp.asnumpy(reduced_features_gpu)
                 
-                for batch_idx in range(n_batches):
-                    start_idx = batch_idx * batch_size
-                    end_idx = min((batch_idx + 1) * batch_size, adata.n_obs)
-                    
-                    # Memory monitoring before batch
-                    import psutil
-                    memory_before = psutil.virtual_memory().percent
-                    print(f"         Processing batch {batch_idx + 1}/{n_batches}: cells {start_idx:,}-{end_idx:,} (mem: {memory_before:.1f}%)")
-                    
-                    # Create batch AnnData
-                    adata_batch = adata[start_idx:end_idx, :].copy()
-                    
-                    # Run spectral embedding on this batch
-                    try:
-                        snap.tl.spectral(adata_batch, n_comps=n_components, random_state=42)
-                        
-                        # Extract spectral embedding
-                        batch_spectral = adata_batch.obsm['X_spectral']
-                        all_spectral_embeddings.append(batch_spectral)
-                        
-                        print(f"         ✅ Batch {batch_idx + 1} completed: {batch_spectral.shape}")
-                        
-                        # Aggressive memory cleanup
-                        del adata_batch, batch_spectral
-                        gc.collect()
-                        
-                        # Additional cleanup for GPU memory if available
-                        if GPU_AVAILABLE:
-                            try:
-                                import cupy as cp
-                                cp.get_default_memory_pool().free_all_blocks()
-                                cp.cuda.runtime.deviceSynchronize()
-                            except:
-                                pass
-                        
-                        # Force Python garbage collection multiple times
-                        for _ in range(3):
-                            gc.collect()
-                        
-                        # Clear SnapATAC2 internal state every 5 batches to prevent cumulative issues
-                        if (batch_idx + 1) % 5 == 0:
-                            print(f"         🔄 Clearing SnapATAC2 internal state after batch {batch_idx + 1}...")
-                            
-                            # Force reimport SnapATAC2 to reset internal state
-                            import importlib
-                            try:
-                                importlib.reload(snap)
-                                print(f"         ✅ SnapATAC2 state cleared")
-                            except:
-                                print(f"         ⚠️  SnapATAC2 reload failed, continuing...")
-                            
-                            import psutil
-                            memory_percent = psutil.virtual_memory().percent
-                            print(f"         📊 Memory usage after batch {batch_idx + 1}: {memory_percent:.1f}%")
-                        
-                    except Exception as batch_e:
-                        print(f"         ❌ Batch {batch_idx + 1} failed: {batch_e}")
-                        print(f"         🛑 NO MINI-BATCH FALLBACK - Stopping for diagnosis")
-                        print(f"         📊 Successfully processed {batch_idx} batches before failure")
-                        raise batch_e  # Force failure, no mini-batch fallback
+                # Get explained variance ratio
+                explained_variance_ratio = cp.asnumpy(pca_gpu.explained_variance_ratio_)
                 
-                # Concatenate all batch results
-                print(f"         🔗 Concatenating results from {len(all_spectral_embeddings)} batches...")
-                spectral_full = np.vstack(all_spectral_embeddings)
+                # Cleanup GPU memory
+                del features_gpu, features_gpu_scaled, reduced_features_gpu
+                GPUMemoryManager.cleanup_gpu_memory()
                 
-                # Store in main adata
-                adata.obsm['X_spectral'] = spectral_full
-                print(f"         ✅ Batch processing completed: {spectral_full.shape}")
-                print(f"         📊 Successfully processed {adata.n_obs:,} cells with SnapATAC2 spectral embedding")
+                method = "GPU_PCA"
+                print(f"   ✅ GPU PCA completed: {reduced_features.shape}")
                 
-            elif adata.n_obs > 100000:
-                print(f"         Large dataset: using progressive component approach...")
-                # Start with fewer components for stability
-                initial_comps = min(n_components, 30)  # Start conservative
-                snap.tl.spectral(
-                    adata, 
-                    n_comps=initial_comps,
-                    random_state=42
-                )
-                
-                # If successful and we need more components, try to get them
-                if initial_comps < n_components and 'X_spectral' in adata.obsm:
-                    try:
-                        print(f"         Expanding to {n_components} components...")
-                        snap.tl.spectral(
-                            adata, 
-                            n_comps=n_components,
-                            random_state=42
-                        )
-                    except:
-                        print(f"         Keeping {initial_comps} components for stability")
-            else:
-                snap.tl.spectral(
-                    adata, 
-                    n_comps=n_components,
-                    random_state=42
-                )
-        except Exception as e:
-            print(f"         ❌ SnapATAC2 spectral embedding failed: {e}")
-            print(f"         🔄 SWITCHING TO PCA FALLBACK...")
-
-            # Get the original features for PCA
-            original_features = adata.obsm.get('X_original', adata.X.toarray())
-            
-            # --- START: GPU-ACCELERATED PCA FALLBACK ---
-            pca_success = False
-            if GPU_AVAILABLE:
-                try:
-                    print("            -> Attempting GPU-accelerated PCA with cuML...")
-                    
-                    # 1. Move data to the GPU
-                    print("               - Transferring data to GPU...")
-                    features_gpu = cp.asarray(original_features, dtype=cp.float32)
-
-                    # 2. Scale data on the GPU
-                    print("               - Scaling data on GPU...")
-                    scaler_gpu = cuStandardScaler()
-                    features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
-
-                    # 3. Perform PCA on the GPU
-                    print("               - Performing PCA on GPU...")
-                    pca_gpu = cuPCA(n_components=n_components, random_state=42)
-                    reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
-
-                    # 4. Move results back to the CPU (as a NumPy array)
-                    print("               - Transferring results back to CPU...")
-                    reduced_features_pca = cp.asnumpy(reduced_features_gpu)
-                    
-                    # Store in adata
-                    adata.obsm['X_spectral'] = reduced_features_pca
-                    
-                    method = "PCA_fallback_GPU"
-                    pca_success = True
-                    print(f"            ✅ GPU PCA fallback completed. Shape: {reduced_features_pca.shape}")
-
-                except Exception as gpu_e:
-                    print(f"            ❌ GPU PCA fallback failed: {gpu_e}")
-                    print(f"            🔄 Reverting to CPU-based PCA with scikit-learn...")
-            
-            # --- FINAL CPU FALLBACK (if GPU is unavailable or failed) ---
-            if not pca_success:
+            except Exception as gpu_e:
+                print(f"   ⚠️  GPU PCA failed: {gpu_e}, falling back to CPU...")
+                # Fallback to CPU PCA
                 from sklearn.preprocessing import StandardScaler
                 from sklearn.decomposition import PCA
                 
-                print("            -> Scaling data on CPU with StandardScaler...")
-                scaler_cpu = StandardScaler()
-                features_cpu_scaled = scaler_cpu.fit_transform(original_features)
-
-                print("            -> Performing PCA on CPU...")
-                pca_cpu = PCA(n_components=n_components, random_state=42)
-                reduced_features_pca = pca_cpu.fit_transform(features_cpu_scaled)
+                scaler = StandardScaler()
+                features_scaled = scaler.fit_transform(features_pca_input)
                 
-                # Store in adata
-                adata.obsm['X_spectral'] = reduced_features_pca
-                
-                method = "PCA_fallback_CPU"
-                print(f"            ✅ CPU PCA fallback completed. Shape: {reduced_features_pca.shape}")
-        
-        # Detect if GPU was used based on data location (only if we didn't use PCA fallback)
-        if 'method' not in locals():
-            if use_gpu and GPU_AVAILABLE:
-                method = "SnapATAC2_Auto_GPU"
-            else:
-                method = "SnapATAC2_Auto_CPU"
-        
-        # Step 3: GPU-accelerated batch correction with Harmony
-        print(f"      🔄 Checking batch correction by slide_name...")
-        unique_slides = adata.obs['slide_name'].nunique()
-        print(f"         Slides detected: {unique_slides}")
-        print(f"         Harmony available: {HARMONY_AVAILABLE}")
-        print(f"         Available obs columns: {list(adata.obs.columns)}")
-        print(f"         slide_name present: {'slide_name' in adata.obs.columns}")
-        
-        if unique_slides >= 2:
-            if HARMONY_AVAILABLE:
-                try:
-                    print(f"         🚀 Applying GPU-accelerated Harmony batch correction for {unique_slides} slides...")
-                    
-                    # Get the reduced features (PCA or spectral)
-                    if 'X_spectral' in adata.obsm:
-                        embedding_data = adata.obsm['X_spectral']
-                    else:
-                        embedding_data = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
-                    
-                    # Get batch metadata
-                    batch_metadata = adata.obs['slide_name']
-                    
-                    print(f"         📊 Input shape: {embedding_data.shape}")
-                    print(f"         📊 Batch categories: {batch_metadata.nunique()} slides")
-                    
-                    # Run Harmony (method depends on what's available)
-                    print(f"         📊 Running Harmony ({HARMONY_METHOD})...")
-                    
-                    if HARMONY_METHOD == "harmony-pytorch":
-                        # GPU-accelerated version
-                        import pandas as pd
-                        # Convert batch metadata to proper format
-                        meta_df = pd.DataFrame({'slide_name': batch_metadata})
-                        harmony_embedding = harmonize(
-                            embedding_data, 
-                            meta_df, 
-                            batch_key='slide_name',
-                            use_gpu=use_gpu and torch.cuda.is_available()
-                        )
-                    elif HARMONY_METHOD == "harmonypy":
-                        # CPU version (still fast)
-                        import pandas as pd
-                        # Convert to DataFrame for harmonypy
-                        meta_df = pd.DataFrame({'batch': batch_metadata})
-                        harmony_result = hm.run_harmony(
-                            embedding_data.T,  # harmonypy expects features x cells
-                            meta_df,
-                            vars_use=['batch'],
-                            verbose=True
-                        )
-                        harmony_embedding = harmony_result.Z_corr.T  # transpose back to cells x features
-                    
-                    # Store corrected features
-                    adata.obsm['X_harmony'] = harmony_embedding
-                    adata.obsm['X_spectral'] = harmony_embedding  # Update main reduced features
-                    
-                    gpu_status = "GPU" if use_gpu and torch.cuda.is_available() else "CPU"
-                    print(f"         ✅ Harmony batch correction completed ({gpu_status})")
-                    print(f"         📊 Output shape: {harmony_embedding.shape}")
-                    method = f"{method}_HarmonyBatchCorrected"
-                    
-                except Exception as e:
-                    print(f"         ⚠️  Harmony batch correction failed: {e}")
-                    print(f"         📢 Using uncorrected embedding")
-            else:
-                print(f"         ⚠️  Harmony not available - install with: pip install harmony-pytorch")
-                print(f"         📢 Using uncorrected embedding")
+                pca = PCA(n_components=n_components, random_state=42)
+                reduced_features = pca.fit_transform(features_scaled)
+                explained_variance_ratio = pca.explained_variance_ratio_
+                method = "CPU_PCA"
+                print(f"   ✅ CPU PCA completed: {reduced_features.shape}")
         else:
-            print(f"         ⚠️  Only {unique_slides} slide(s), skipping batch correction")
+            print(f"   💾 Using CPU PCA...")
+            from sklearn.preprocessing import StandardScaler
+            from sklearn.decomposition import PCA
+            
+            scaler = StandardScaler()
+            features_scaled = scaler.fit_transform(features_pca_input)
+            
+            pca = PCA(n_components=n_components, random_state=42)
+            reduced_features = pca.fit_transform(features_scaled)
+            explained_variance_ratio = pca.explained_variance_ratio_
+            method = "CPU_PCA"
+            print(f"   ✅ CPU PCA completed: {reduced_features.shape}")
         
-        # Extract reduced features
-        print(f"      📊 Available obsm keys: {list(adata.obsm.keys())}")
-        if 'X_spectral' in adata.obsm:
-            reduced_features = adata.obsm['X_spectral']
-            print(f"      ✅ Using X_spectral: {reduced_features.shape}")
-        else:
-            print(f"      ⚠️  X_spectral not found, using adata.X instead")
-            if hasattr(adata.X, 'toarray'):
-                reduced_features = adata.X.toarray()
-            else:
-                reduced_features = adata.X
-            # Store it in obsm for consistency
-            adata.obsm['X_spectral'] = reduced_features
-            print(f"      ✅ Stored current features as X_spectral: {reduced_features.shape}")
+        # Create AnnData with PCA results and original features
+        adata_reduced = sc.AnnData(X=features.astype('float32'))  # Keep original features in .X
+        for col in metadata.columns:
+            adata_reduced.obs[col] = metadata[col].values
+        
+        # Store reduced features in obsm (SnapATAC2 convention)
+        adata_reduced.obsm['X_spectral'] = reduced_features.astype('float32')  # SnapATAC2 will look for this
+        adata_reduced.obsm['X_pca'] = reduced_features.astype('float32')  # Also store as X_pca
+        adata_reduced.obsm['X_original'] = features.astype('float32')
         
         reduction_time = time.time() - start_time
-        
-        print(f"   ✅ SnapATAC2 reduction completed in {reduction_time:.1f}s ({method})")
-        print(f"   📊 Reduced features shape: {reduced_features.shape}")
-        print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
-        
-        # Use the original adata (which may have Harmony corrections) instead of creating new one
-        # Keep original .X intact, reduced features are already in adata.obsm['X_spectral']
-        # Store original features in .obsm for reference  
-        adata.obsm['X_original'] = features.astype('float32')
-        
-        # The adata already has all metadata and batch corrections (Harmony)
-        # X_spectral contains the final reduced+corrected features
-        adata_reduced = adata
         
         reduction_metrics = {
             'method': method,
@@ -1558,17 +1252,21 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             'original_dims': features.shape[1],
             'reduced_dims': reduced_features.shape[1],
             'compression_ratio': features.shape[1] / reduced_features.shape[1],
-            'variance_explained': None,  # SnapATAC2 doesn't provide this directly
-            'batch_correction_applied': 'BatchCorrected' in method,
-            'n_slides_corrected': unique_slides if unique_slides >= 2 else 0
+            'variance_explained': explained_variance_ratio.sum(),
+            'batch_correction_applied': False,
+            'n_slides_corrected': 0
         }
+        
+        print(f"   ✅ PCA reduction completed in {reduction_time:.1f}s ({method})")
+        print(f"   📊 Reduced features shape: {reduced_features.shape}")
+        print(f"   📊 Explained variance ratio: {explained_variance_ratio.sum():.3f}")
+        print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
         
         return reduced_features, adata_reduced, reduction_metrics
         
     except Exception as e:
-        print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        print(f"   🛑 NO PCA FALLBACK - Script will exit for diagnosis")
-        raise e  # Force complete failure
+        print(f"   ❌ PCA reduction failed: {e}")
+        raise e
 
 
 
@@ -1613,15 +1311,45 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
             print(f"       📊 adata.shape: {adata.shape}")
             print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
             print(f"       📊 X_spectral shape: {adata.obsm['X_spectral'].shape}")
+            print(f"       📊 X_spectral type: {type(adata.obsm['X_spectral'])}")
+            print(f"       📊 X_spectral dtype: {adata.obsm['X_spectral'].dtype}")
+            print(f"       📊 adata.X type: {type(adata.X)}")
+            print(f"       📊 adata.X dtype: {adata.X.dtype}")
             
-            # Standard SnapATAC2 approach - just call snap.pp.knn()
-            print(f"       🔄 Running snap.pp.knn(n_neighbors={k_neighbors})...")
-            snap.pp.knn(adata, n_neighbors=k_neighbors)
-            
-            print(f"       ✅ SnapATAC2 neighbors computed successfully")
-            print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
-            print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
-            method = "SnapATAC2"
+            # Debug: Let's ensure data format compatibility
+            try:
+                # Make sure X_spectral is in proper format
+                x_spectral = adata.obsm['X_spectral']
+                if not isinstance(x_spectral, np.ndarray):
+                    print(f"       🔄 Converting X_spectral to numpy array...")
+                    x_spectral = np.array(x_spectral)
+                    adata.obsm['X_spectral'] = x_spectral
+                
+                # Ensure it's contiguous and float32
+                if not x_spectral.flags['C_CONTIGUOUS']:
+                    print(f"       🔄 Making X_spectral contiguous...")
+                    x_spectral = np.ascontiguousarray(x_spectral)
+                    adata.obsm['X_spectral'] = x_spectral
+                
+                if x_spectral.dtype != np.float32:
+                    print(f"       🔄 Converting X_spectral to float32...")
+                    x_spectral = x_spectral.astype(np.float32)
+                    adata.obsm['X_spectral'] = x_spectral
+                
+                print(f"       📊 Final X_spectral: shape={x_spectral.shape}, dtype={x_spectral.dtype}, contiguous={x_spectral.flags['C_CONTIGUOUS']}")
+                
+                # Standard SnapATAC2 approach - just call snap.pp.knn()
+                print(f"       🔄 Running snap.pp.knn(n_neighbors={k_neighbors})...")
+                snap.pp.knn(adata, n_neighbors=k_neighbors)
+                
+                print(f"       ✅ SnapATAC2 neighbors computed successfully")
+                print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
+                print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+                method = "SnapATAC2"
+                
+            except Exception as snap_e:
+                print(f"       ❌ SnapATAC2 knn failed even with format fixes: {snap_e}")
+                raise snap_e  # Force failure - we need SnapATAC2 to work
             
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"       🚀 Using GPU neighbors computation...")
