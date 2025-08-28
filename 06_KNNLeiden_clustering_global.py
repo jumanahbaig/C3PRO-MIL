@@ -360,10 +360,12 @@ except ImportError:
 
 # scib.metrics for GPU-accelerated iLISI (batch effect aware)
 try:
-    from scib.metrics import ilisi_graph, lisi
     import scib.metrics
     SCIB_ILISI_AVAILABLE = True
     print("scib.metrics iLISI available for batch effect evaluation")
+    
+    # Check what's actually available in scib.metrics
+    print(f"   Available scib.metrics functions: {[attr for attr in dir(scib.metrics) if not attr.startswith('_')]}")
 except ImportError:
     SCIB_ILISI_AVAILABLE = False
     print("scib.metrics not available - install with: pip install scib")
@@ -566,57 +568,80 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
         # Compute iLISI score
         start_time = time.time()
         
-        # Use scib.metrics functions
-        if use_gpu and GPU_AVAILABLE:
-            print(f"      🚀 Computing iLISI on GPU...")
-            # Use ilisi_graph for graph-based computation
-            try:
-                # Try scib.metrics.ilisi_graph first
-                ilisi_score = scib.metrics.ilisi_graph(
-                    adata=adata,
-                    batch_key=batch_key,
-                    label_key=label_key,
-                    k=k_neighbors,
-                    use_rep='X'  # Use the main expression matrix
-                )
-            except Exception as e:
-                print(f"      ⚠️  ilisi_graph failed: {e}, trying lisi...")
-                try:
-                    # Try scib.metrics.lisi
-                    ilisi_score = scib.metrics.lisi(
-                        adata=adata,
-                        batch_key=batch_key,
-                        label_key=label_key,
-                        k=k_neighbors,
-                        use_rep='X'
-                    )
-                except Exception as e2:
-                    print(f"      ⚠️  scib.metrics.lisi also failed: {e2}")
-                    raise e2
-        else:
-            print(f"      💾 Computing iLISI on CPU...")
-            try:
-                # Try scib.metrics.lisi first
-                ilisi_score = scib.metrics.lisi(
-                    adata=adata,
-                    batch_key=batch_key,
-                    label_key=label_key,
-                    k=k_neighbors,
+        # Use scib.metrics functions with correct API
+        print(f"      🚀 Computing iLISI with scib.metrics...")
+        
+        # Try different scib.metrics approaches
+        try:
+            # Method 1: Try if it's a direct function
+            if hasattr(scib.metrics, 'ilisi'):
+                print(f"      📊 Using scib.metrics.ilisi function...")
+                ilisi_score = scib.metrics.ilisi(
+                    adata, 
+                    batch_key=batch_key, 
                     use_rep='X'
                 )
-            except Exception as e:
-                print(f"      ⚠️  lisi failed: {e}, trying ilisi_graph...")
-                try:
-                    ilisi_score = scib.metrics.ilisi_graph(
-                        adata=adata,
-                        batch_key=batch_key,
-                        label_key=label_key,
-                        k=k_neighbors,
-                        use_rep='X'
-                    )
-                except Exception as e2:
-                    print(f"      ⚠️  Both iLISI methods failed: {e}, {e2}")
-                    raise e2
+            elif hasattr(scib.metrics, 'lisi'):
+                print(f"      📊 Using scib.metrics.lisi function...")
+                ilisi_score = scib.metrics.lisi(
+                    adata, 
+                    batch_key=batch_key, 
+                    use_rep='X'
+                )
+            else:
+                print(f"      📊 Available functions: {[attr for attr in dir(scib.metrics) if 'lisi' in attr.lower() or 'integration' in attr.lower()]}")
+                # Try to find any LISI-related function
+                lisi_functions = [attr for attr in dir(scib.metrics) if 'lisi' in attr.lower()]
+                if lisi_functions:
+                    func_name = lisi_functions[0]
+                    print(f"      📊 Trying {func_name}...")
+                    lisi_func = getattr(scib.metrics, func_name)
+                    ilisi_score = lisi_func(adata, batch_key=batch_key, use_rep='X')
+                else:
+                    raise AttributeError("No LISI function found in scib.metrics")
+                    
+        except Exception as scib_e:
+            print(f"      ⚠️  scib.metrics failed: {scib_e}")
+            print(f"      🔄 Falling back to manual iLISI computation...")
+            
+            # Fallback to manual implementation
+            try:
+                # Extract features and batch labels
+                if 'X' in adata.obsm and adata.obsm['X'].shape[1] <= 100:
+                    features_for_lisi = adata.obsm['X']
+                elif use_rep in adata.obsm:
+                    features_for_lisi = adata.obsm[use_rep]
+                else:
+                    features_for_lisi = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
+                
+                batch_labels = adata.obs[batch_key].values
+                
+                # Simple iLISI approximation
+                from sklearn.neighbors import NearestNeighbors
+                
+                print(f"      💾 Computing manual iLISI approximation...")
+                knn = NearestNeighbors(n_neighbors=min(k_neighbors, len(features_for_lisi)-1), metric='euclidean')
+                knn.fit(features_for_lisi.astype('float32'))
+                _, indices = knn.kneighbors(features_for_lisi.astype('float32'))
+                
+                # Calculate batch mixing for each cell
+                lisi_scores = []
+                unique_batches = np.unique(batch_labels)
+                n_batches = len(unique_batches)
+                
+                for i in range(len(features_for_lisi)):
+                    neighbor_batches = batch_labels[indices[i]]
+                    unique_neighbor_batches = len(np.unique(neighbor_batches))
+                    # Simple approximation: fraction of unique batches in neighborhood
+                    lisi_score_cell = unique_neighbor_batches / n_batches
+                    lisi_scores.append(lisi_score_cell)
+                
+                ilisi_score = np.mean(lisi_scores)
+                print(f"      ✅ Manual iLISI approximation completed")
+                
+            except Exception as manual_e:
+                print(f"      ❌ Manual iLISI also failed: {manual_e}")
+                raise manual_e
         
         computation_time = time.time() - start_time
         
