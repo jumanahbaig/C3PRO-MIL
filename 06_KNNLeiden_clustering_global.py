@@ -350,7 +350,11 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
 try:
     import snapatac2 as snap
     SNAPATAC2_AVAILABLE = True
-    print("SnapATAC2 v2.8+ available for GPU-accelerated dimensionality reduction")
+    try:
+        snap_version = snap.__version__
+        print(f"SnapATAC2 v{snap_version} available for GPU-accelerated dimensionality reduction")
+    except:
+        print("SnapATAC2 available (version unknown) for GPU-accelerated dimensionality reduction")
 except ImportError:
     SNAPATAC2_AVAILABLE = False
     print("SnapATAC2 not available - install with: pip install snapatac2>=2.8")
@@ -1604,36 +1608,111 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
         if SNAPATAC2_AVAILABLE:
             print(f"       🚀 Using SnapATAC2 neighbors computation...")
             
-            # Create a clean AnnData object with reduced features as .X
-            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
-            # Copy essential obs data
-            for col in ['slide_name']:
-                if col in adata.obs.columns:
-                    adata_for_neighbors.obs[col] = adata.obs[col].values
+            # IMPORTANT: SnapATAC2 expects data in .X and may need specific format
+            # Let's use the main adata with spectral features properly set
             
-            print(f"       📊 Clean AnnData for neighbors: {adata_for_neighbors.shape}")
+            # Store the original .X safely
+            original_X = adata.X.copy()
             
-            # Compute neighbors with SnapATAC2
-            snap.pp.knn(
-                adata_for_neighbors,
-                n_neighbors=k_neighbors
-            )
+            # Temporarily replace .X with spectral features for SnapATAC2
+            print(f"       📊 Setting spectral features as .X for SnapATAC2: {spectral_features.shape}")
             
-            # Transfer neighbor information back to main adata
-            # Copy the computed graph structures
-            if 'neighbors' in adata_for_neighbors.uns:
-                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
+            # SnapATAC2 might expect sparse matrix - convert if needed
+            from scipy.sparse import csr_matrix
+            if not hasattr(spectral_features, 'toarray'):
+                # Convert dense to sparse (SnapATAC2 preference)
+                spectral_sparse = csr_matrix(spectral_features.astype('float32'))
+                print(f"       🔄 Converted to sparse matrix for SnapATAC2")
+            else:
+                spectral_sparse = spectral_features.astype('float32')
+                print(f"       ✅ Already sparse matrix")
             
-            # Copy connectivity and distance matrices
-            for key in ['connectivities', 'distances']:
-                if key in adata_for_neighbors.obsp:
-                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
+            adata.X = spectral_sparse
             
-            # Ensure the reduced features are stored as the representation used for neighbors
+            # Ensure X_spectral is also available in obsm (SnapATAC2 may look for it)
             adata.obsm['X_spectral'] = spectral_features.astype('float32')
             
-            print(f"       ✅ SnapATAC2 neighbors computed and transferred")
-            method = "SnapATAC2"
+            print(f"       📊 adata prepared for SnapATAC2: {adata.shape}")
+            print(f"       📊 adata.X.shape: {adata.X.shape}")
+            print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
+            
+            try:
+                # SnapATAC2 may require specific preprocessing steps before knn
+                print(f"       🔄 Running SnapATAC2 preprocessing...")
+                
+                # Try to run minimal preprocessing that SnapATAC2 might expect
+                # But skip heavy steps since we already have reduced features
+                try:
+                    # Some SnapATAC2 versions may expect these to be set
+                    if not hasattr(adata, 'var'):
+                        adata.var_names_unique()
+                    if not hasattr(adata, 'obs'):
+                        adata.obs_names_unique()
+                    
+                    print(f"       📊 Basic adata validation completed")
+                except Exception as prep_e:
+                    print(f"       ⚠️  Basic preprocessing warning: {prep_e}")
+                
+                # Compute neighbors with SnapATAC2 on the properly formatted adata
+                print(f"       🚀 Running snap.pp.knn with k={k_neighbors}...")
+                
+                # Try different SnapATAC2 approaches
+                try:
+                    # Method 1: Standard preprocessing approach
+                    snap.pp.knn(
+                        adata,
+                        n_neighbors=k_neighbors
+                    )
+                    print(f"       ✅ Method 1 (snap.pp.knn) succeeded")
+                except Exception as method1_e:
+                    print(f"       ⚠️  Method 1 (snap.pp.knn) failed: {method1_e}")
+                    
+                    # Method 2: Try tools approach
+                    try:
+                        print(f"       🔄 Trying Method 2 (snap.tl.knn)...")
+                        snap.tl.knn(
+                            adata,
+                            n_neighbors=k_neighbors
+                        )
+                        print(f"       ✅ Method 2 (snap.tl.knn) succeeded")
+                    except Exception as method2_e:
+                        print(f"       ⚠️  Method 2 (snap.tl.knn) failed: {method2_e}")
+                        
+                        # Method 3: Try with use_rep parameter
+                        try:
+                            print(f"       🔄 Trying Method 3 (with use_rep='X')...")
+                            snap.pp.knn(
+                                adata,
+                                n_neighbors=k_neighbors,
+                                use_rep='X'
+                            )
+                            print(f"       ✅ Method 3 (with use_rep) succeeded")
+                        except Exception as method3_e:
+                            print(f"       ❌ All SnapATAC2 methods failed:")
+                            print(f"           Method 1: {method1_e}")
+                            print(f"           Method 2: {method2_e}")
+                            print(f"           Method 3: {method3_e}")
+                            raise method3_e
+                
+                # Restore original .X 
+                adata.X = original_X
+                
+                print(f"       ✅ SnapATAC2 neighbors computed successfully")
+                print(f"       📊 Neighbor structures created: {list(adata.uns.keys()) if 'neighbors' in adata.uns else 'No neighbors key'}")
+                print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+                
+                method = "SnapATAC2"
+                
+            except Exception as snapatac_e:
+                # Restore original .X in case of failure
+                adata.X = original_X
+                print(f"       ❌ SnapATAC2 knn failed: {snapatac_e}")
+                print(f"       🔍 SnapATAC2 debug info:")
+                print(f"           adata.shape: {adata.shape}")
+                print(f"           adata.X.shape: {adata.X.shape}")
+                print(f"           spectral_features.shape: {spectral_features.shape}")
+                print(f"           k_neighbors: {k_neighbors}")
+                raise snapatac_e  # Re-raise to trigger fallback
             
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"       🚀 Using GPU neighbors computation...")
@@ -1694,39 +1773,17 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
         
     except Exception as e:
         print(f"   ❌ All neighbor methods failed: {e}")
-        print(f"   🔄 Using minimal fallback approach...")
-        
-        # Minimal fallback: basic scanpy neighbors with full parameters
-        try:
-            # Use all available reduced features (should be 50, not 30)
-            print(f"       🔄 Minimal fallback: using all {spectral_features.shape[1]} reduced features")
-            adata_minimal = sc.AnnData(X=spectral_features.astype('float32'))
-            
-            # Basic scanpy neighbors with FULL parameters (equivalent to normal)
-            sc.pp.neighbors(
-                adata_minimal,
-                n_neighbors=k_neighbors,  # Use FULL k_neighbors (not reduced)
-                use_rep='X',
-                metric='euclidean',
-                copy=False
-            )
-            
-            # Transfer minimal results back
-            if 'neighbors' in adata_minimal.uns:
-                adata.uns['neighbors'] = adata_minimal.uns['neighbors'].copy()
-            for key in ['connectivities', 'distances']:
-                if key in adata_minimal.obsp:
-                    adata.obsp[key] = adata_minimal.obsp[key].copy()
-            
-            adata.obsm['X_spectral'] = spectral_features.astype('float32')
-            method = "Minimal_CPU_Fallback"
-            neighbors_time = time.time() - start_time
-            print(f"   ✅ Minimal fallback neighbors computed in {neighbors_time:.1f}s")
-            
-        except Exception as fallback_e:
-            print(f"   ❌ Even fallback failed: {fallback_e}")
-            print(f"   🛑 Cannot proceed without neighbor graph")
-            raise fallback_e
+        print(f"   🛑 SnapATAC2 must be fixed - no fallback allowed")
+        print(f"   🔍 Debug information:")
+        print(f"       SNAPATAC2_AVAILABLE: {SNAPATAC2_AVAILABLE}")
+        print(f"       GPU_LEIDEN_AVAILABLE: {GPU_LEIDEN_AVAILABLE}")
+        print(f"       spectral_features.shape: {spectral_features.shape}")
+        print(f"       k_neighbors: {k_neighbors}")
+        print(f"       adata.shape: {adata.shape}")
+        if 'X_spectral' in adata.obsm:
+            print(f"       adata.obsm['X_spectral'].shape: {adata.obsm['X_spectral'].shape}")
+        print(f"   💡 Please check SnapATAC2 installation and requirements")
+        raise e  # Force failure to diagnose the real issue
     
     # Store reduction metrics in adata
     adata.uns['reduction_metrics'] = reduction_metrics
