@@ -80,6 +80,112 @@ def convert_numpy_types_for_json(obj):
     else:
         return obj
 
+def gpu_accelerated_data_cleaning(adata, use_gpu=True):
+    """
+    GPU-accelerated data quality checks and cleaning for numerical stability
+    
+    Args:
+        adata: AnnData object to clean
+        use_gpu: whether to use GPU acceleration
+    
+    Returns:
+        cleaned adata object
+    """
+    print(f"         🔍 Checking for NaN/Inf values and numerical issues...")
+    
+    original_cells = adata.n_obs
+    original_features = adata.n_vars
+    
+    try:
+        if use_gpu and GPU_AVAILABLE:
+            print(f"         🚀 Using GPU for data cleaning...")
+            import cupy as cp
+            
+            # Convert sparse matrix to GPU
+            if hasattr(adata.X, 'toarray'):
+                data_dense = adata.X.toarray()
+            else:
+                data_dense = adata.X
+            
+            data_gpu = cp.asarray(data_dense.astype('float32'))
+            
+            # Check for NaN/Inf values on GPU
+            finite_mask = cp.isfinite(data_gpu)
+            
+            # Check cells (rows) - remove cells with any NaN/Inf
+            valid_cells = cp.all(finite_mask, axis=1)
+            n_bad_cells = cp.sum(~valid_cells)
+            
+            # Check features (columns) - remove features with any NaN/Inf  
+            valid_features = cp.all(finite_mask, axis=0)
+            n_bad_features = cp.sum(~valid_features)
+            
+            print(f"         📊 Found {int(n_bad_cells)} cells and {int(n_bad_features)} features with NaN/Inf")
+            
+            if n_bad_cells > 0 or n_bad_features > 0:
+                print(f"         🧹 Removing problematic data...")
+                
+                # Filter data on GPU
+                clean_data_gpu = data_gpu[valid_cells][:, valid_features]
+                
+                # Convert back to CPU
+                clean_data = cp.asnumpy(clean_data_gpu)
+                
+                # Update adata
+                valid_cells_cpu = cp.asnumpy(valid_cells)
+                valid_features_cpu = cp.asnumpy(valid_features)
+                
+                adata_clean = adata[valid_cells_cpu, :][:, valid_features_cpu].copy()
+                adata_clean.X = clean_data
+                
+                # Cleanup GPU memory
+                del data_gpu, clean_data_gpu, finite_mask, valid_cells, valid_features
+                GPUMemoryManager.cleanup_gpu_memory()
+                
+                print(f"         ✅ GPU cleaning completed: {original_cells:,}→{adata_clean.n_obs:,} cells, {original_features:,}→{adata_clean.n_vars:,} features")
+                return adata_clean
+            else:
+                print(f"         ✅ No problematic data found (GPU check)")
+                # Cleanup GPU memory
+                del data_gpu, finite_mask, valid_cells, valid_features
+                GPUMemoryManager.cleanup_gpu_memory()
+                return adata
+                
+        else:
+            print(f"         💾 Using CPU for data cleaning...")
+            
+            # CPU fallback
+            if hasattr(adata.X, 'toarray'):
+                data_dense = adata.X.toarray()
+            else:
+                data_dense = adata.X
+            
+            # Check for NaN/Inf values on CPU
+            finite_mask = np.isfinite(data_dense)
+            
+            # Check cells and features
+            valid_cells = np.all(finite_mask, axis=1)
+            valid_features = np.all(finite_mask, axis=0)
+            
+            n_bad_cells = np.sum(~valid_cells)
+            n_bad_features = np.sum(~valid_features)
+            
+            print(f"         📊 Found {n_bad_cells} cells and {n_bad_features} features with NaN/Inf")
+            
+            if n_bad_cells > 0 or n_bad_features > 0:
+                print(f"         🧹 Removing problematic data...")
+                adata_clean = adata[valid_cells, :][:, valid_features].copy()
+                print(f"         ✅ CPU cleaning completed: {original_cells:,}→{adata_clean.n_obs:,} cells, {original_features:,}→{adata_clean.n_vars:,} features")
+                return adata_clean
+            else:
+                print(f"         ✅ No problematic data found (CPU check)")
+                return adata
+                
+    except Exception as e:
+        print(f"         ⚠️  Data cleaning failed: {e}")
+        print(f"         📄 Proceeding without cleaning (may cause numerical issues)")
+        return adata
+
 def generate_umap_visualization_for_resolution(adata, resolution, output_dir, method_name="optimization"):
     """
     Generate UMAP visualization for a specific resolution during optimization
@@ -1011,21 +1117,25 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         # Step 1: Feature selection (REQUIRED before spectral!)
         print(f"      📊 Feature selection...")
         
-        # Adaptive feature selection based on dataset size
+        # Force aggressive feature selection for numerical stability
         if adata.n_obs > 500000:  # Very large dataset
-            n_features_to_select = min(features.shape[1], 2000)
-            print(f"         Large dataset detected ({adata.n_obs:,} cells) - using conservative {n_features_to_select} features")
+            n_features_to_select = 1000  # Force selection regardless of input size
+            print(f"         Mega dataset detected ({adata.n_obs:,} cells) - FORCING {n_features_to_select} features for stability")
         elif adata.n_obs > 100000:  # Large dataset  
-            n_features_to_select = min(features.shape[1], 5000)
-            print(f"         Medium-large dataset ({adata.n_obs:,} cells) - using {n_features_to_select} features")
+            n_features_to_select = 1000  # Force selection regardless of input size
+            print(f"         Large dataset ({adata.n_obs:,} cells) - FORCING {n_features_to_select} features for stability")
         else:
-            n_features_to_select = min(features.shape[1], 10000)
+            n_features_to_select = min(features.shape[1], 2000)
         
         # Temporarily suppress SnapATAC2 logs during feature selection
         old_level = logging.getLogger().level
         logging.getLogger().setLevel(logging.ERROR)
         snap.pp.select_features(adata, n_features=n_features_to_select)
         logging.getLogger().setLevel(old_level)
+        
+        # Step 1.5: GPU-accelerated data cleaning for numerical stability
+        print(f"      🔍 Running GPU-accelerated data quality checks...")
+        adata = gpu_accelerated_data_cleaning(adata, use_gpu=use_gpu)
         
         # Step 2: Spectral embedding (dimensionality reduction) with large dataset parameters
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
