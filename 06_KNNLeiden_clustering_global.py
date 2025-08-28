@@ -300,36 +300,6 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 # Create a copy of adata for UMAP (to avoid modifying original)
                 adata_viz = adata.copy()
                 
-                # SnapATAC2 UMAP expects X_spectral from snap.tl.spectral, not our PCA
-                # We need to ensure our PCA/Harmony results are properly formatted
-                print(f"         📊 Preparing data for SnapATAC2 UMAP...")
-                print(f"         📊 Available obsm keys: {list(adata_viz.obsm.keys())}")
-                
-                # SnapATAC2 expects specific format - ensure X_spectral is available and properly formatted
-                if 'X_spectral' not in adata_viz.obsm:
-                    print(f"         ⚠️  X_spectral not found for SnapATAC2")
-                    # Use our best representation (Harmony > PCA > original)
-                    if 'X_harmony' in adata_viz.obsm:
-                        adata_viz.obsm['X_spectral'] = adata_viz.obsm['X_harmony']
-                        print(f"         🔄 Using X_harmony as X_spectral for SnapATAC2")
-                    elif 'X_pca' in adata_viz.obsm:
-                        adata_viz.obsm['X_spectral'] = adata_viz.obsm['X_pca']
-                        print(f"         🔄 Using X_pca as X_spectral for SnapATAC2")
-                    else:
-                        raise ValueError("No suitable representation found for SnapATAC2 UMAP")
-                
-                # Ensure X_spectral is in the right format (contiguous float32)
-                x_spectral = adata_viz.obsm['X_spectral']
-                if not isinstance(x_spectral, np.ndarray):
-                    x_spectral = np.array(x_spectral)
-                if not x_spectral.flags['C_CONTIGUOUS']:
-                    x_spectral = np.ascontiguousarray(x_spectral)
-                if x_spectral.dtype != np.float32:
-                    x_spectral = x_spectral.astype(np.float32)
-                adata_viz.obsm['X_spectral'] = x_spectral
-                
-                print(f"         📊 X_spectral ready: shape={x_spectral.shape}, dtype={x_spectral.dtype}")
-                
                 # Generate UMAP embedding with SnapATAC2 and optimized parameters
                 snap.tl.umap(adata_viz, n_neighbors=30, min_dist=0.0, spread=1.0)
                 
@@ -1325,12 +1295,12 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 features_gpu = cp.asarray(features_pca_input, dtype=cp.float32)
                 
                 # Scale data on GPU
-                scaler_gpu = cuStandardScaler()
-                features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
+                    scaler_gpu = cuStandardScaler()
+                    features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
 
                 # Perform PCA on GPU
-                pca_gpu = cuPCA(n_components=n_components, random_state=42)
-                reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
+                    pca_gpu = cuPCA(n_components=n_components, random_state=42)
+                    reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
 
                 # Move results back to CPU
                 reduced_features = cp.asnumpy(reduced_features_gpu)
@@ -1344,8 +1314,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 
                 method = "GPU_PCA"
                 print(f"   ✅ GPU PCA completed: {reduced_features.shape}")
-                
-            except Exception as gpu_e:
+
+                except Exception as gpu_e:
                 print(f"   ⚠️  GPU PCA failed: {gpu_e}, falling back to CPU...")
                 # Fallback to CPU PCA
                 from sklearn.preprocessing import StandardScaler
@@ -1361,9 +1331,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 print(f"   ✅ CPU PCA completed: {reduced_features.shape}")
         else:
             print(f"   💾 Using CPU PCA...")
-            from sklearn.preprocessing import StandardScaler
-            from sklearn.decomposition import PCA
-            
+                from sklearn.preprocessing import StandardScaler
+                from sklearn.decomposition import PCA
+                
             scaler = StandardScaler()
             features_scaled = scaler.fit_transform(features_pca_input)
             
@@ -1447,7 +1417,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         print(f"      ⚠️  GPU Harmony failed: {harmony_gpu_e}")
                         raise harmony_gpu_e
                         
-                elif HARMONY_METHOD == "harmonypy":
+                    elif HARMONY_METHOD == "harmonypy":
                     print(f"      💾 Using CPU Harmony (harmonypy)...")
                     try:
                         import harmonypy as hm
@@ -1470,7 +1440,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     except Exception as harmony_cpu_e:
                         print(f"      ⚠️  CPU Harmony failed: {harmony_cpu_e}")
                         raise harmony_cpu_e
-                else:
+            else:
                     print(f"      ❌ No suitable Harmony method available")
                     harmony_embedding = pca_features  # Use uncorrected features
                 
@@ -1558,8 +1528,8 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
                 
                 # GPU-accelerated neighbors using rapids-singlecell
                 rsc.pp.neighbors(
-                    adata,
-                    n_neighbors=k_neighbors,
+                                adata,
+                                n_neighbors=k_neighbors,
                     use_rep='X_spectral',  # Use our PCA features
                     metric='euclidean'
                 )
@@ -1576,7 +1546,7 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
                 # CPU fallback
                 sc.pp.neighbors(
                     adata,
-                    n_neighbors=k_neighbors,
+                n_neighbors=k_neighbors,
                     use_rep='X_spectral',  # Use our PCA features
                     metric='euclidean',
                     copy=False
@@ -1943,11 +1913,11 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                 
                 # GPU-accelerated Leiden clustering
                 rsc.tl.leiden(
-                    adata,
-                    resolution=resolution,
-                    key_added='global_leiden'
-                )
-                leiden_labels = adata.obs['global_leiden'].astype(int).values
+                adata,
+                resolution=resolution,
+                key_added='global_leiden'
+            )
+            leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "GPU_rapids"
                 print(f"      ✅ GPU Leiden clustering completed (rapids-singlecell)")
                 
@@ -1962,7 +1932,7 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                     key_added='global_leiden',
                     n_iterations=10
                 )
-                leiden_labels = adata.obs['global_leiden'].astype(int).values
+            leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "CPU_scanpy"
         else:
             print(f"      💾 Using CPU Leiden clustering (scanpy)...")
