@@ -1344,6 +1344,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"      🔄 Checking batch correction by slide_name...")
         unique_slides = adata.obs['slide_name'].nunique()
         print(f"         Slides detected: {unique_slides}")
+        print(f"         Harmony available: {HARMONY_AVAILABLE}")
         
         if unique_slides >= 2:
             if HARMONY_AVAILABLE:
@@ -1389,11 +1390,19 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             print(f"         ⚠️  Only {unique_slides} slide(s), skipping batch correction")
         
         # Extract reduced features
+        print(f"      📊 Available obsm keys: {list(adata.obsm.keys())}")
         if 'X_spectral' in adata.obsm:
             reduced_features = adata.obsm['X_spectral']
+            print(f"      ✅ Using X_spectral: {reduced_features.shape}")
         else:
-            print(f"      ⚠️  X_spectral not found, using original features")
-            return features, None, None
+            print(f"      ⚠️  X_spectral not found, using adata.X instead")
+            if hasattr(adata.X, 'toarray'):
+                reduced_features = adata.X.toarray()
+            else:
+                reduced_features = adata.X
+            # Store it in obsm for consistency
+            adata.obsm['X_spectral'] = reduced_features
+            print(f"      ✅ Stored current features as X_spectral: {reduced_features.shape}")
         
         reduction_time = time.time() - start_time
         
