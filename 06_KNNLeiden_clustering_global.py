@@ -1303,25 +1303,63 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     print(f"       📊 Data type: {spectral_features.dtype}")
     
     try:
-        # Use scanpy for KNN on PCA features - more reliable and iLISI compatible
-        print(f"       🚀 Using scanpy neighbors computation on PCA features...")
-        print(f"       📊 adata.shape: {adata.shape}")
-        print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
-        print(f"       📊 X_spectral (PCA) shape: {adata.obsm['X_spectral'].shape}")
-        
-        # Use scanpy neighbors on the PCA-reduced features
-        sc.pp.neighbors(
-            adata,
-            n_neighbors=k_neighbors,
-            use_rep='X_spectral',  # Use our PCA features
-            metric='euclidean',
-            copy=False
-        )
-        
-        print(f"       ✅ Scanpy neighbors computed successfully")
-        print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
-        print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
-        method = "Scanpy_on_PCA"
+        # Try GPU-accelerated neighbors first, fallback to CPU if needed
+        if use_gpu and GPU_LEIDEN_AVAILABLE:
+            print(f"       🚀 Using GPU-accelerated neighbors computation (rapids-singlecell)...")
+            print(f"       📊 adata.shape: {adata.shape}")
+            print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
+            print(f"       📊 X_spectral (PCA) shape: {adata.obsm['X_spectral'].shape}")
+            
+            try:
+                import rapids_singlecell as rsc
+                
+                # GPU-accelerated neighbors using rapids-singlecell
+                rsc.pp.neighbors(
+                    adata,
+                    n_neighbors=k_neighbors,
+                    use_rep='X_spectral',  # Use our PCA features
+                    metric='euclidean'
+                )
+                
+                print(f"       ✅ GPU neighbors computed successfully (rapids-singlecell)")
+                print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
+                print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+                method = "GPU_rapids_on_PCA"
+                
+            except Exception as gpu_e:
+                print(f"       ⚠️  GPU neighbors failed: {gpu_e}")
+                print(f"       🔄 Falling back to CPU scanpy neighbors...")
+                
+                # CPU fallback
+                sc.pp.neighbors(
+                    adata,
+                    n_neighbors=k_neighbors,
+                    use_rep='X_spectral',  # Use our PCA features
+                    metric='euclidean',
+                    copy=False
+                )
+                
+                print(f"       ✅ CPU neighbors computed successfully (scanpy)")
+                method = "CPU_scanpy_on_PCA"
+        else:
+            print(f"       💾 Using CPU neighbors computation (scanpy)...")
+            print(f"       📊 adata.shape: {adata.shape}")
+            print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
+            print(f"       📊 X_spectral (PCA) shape: {adata.obsm['X_spectral'].shape}")
+            
+            # CPU scanpy neighbors
+            sc.pp.neighbors(
+                adata,
+                n_neighbors=k_neighbors,
+                use_rep='X_spectral',  # Use our PCA features
+                metric='euclidean',
+                copy=False
+            )
+            
+            print(f"       ✅ CPU neighbors computed successfully (scanpy)")
+            print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
+            print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+            method = "CPU_scanpy_on_PCA"
         
         neighbors_time = time.time() - start_time
         print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
@@ -1619,18 +1657,48 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     start_time = time.time()
     
     try:
-        # Use scanpy Leiden clustering - more reliable and compatible
-        print(f"      🚀 Using scanpy Leiden clustering...")
-        
-        # Standard scanpy leiden on the KNN graph
-        sc.tl.leiden(
-            adata,
-            resolution=resolution,
-            key_added='global_leiden',
-            n_iterations=10
-        )
-        leiden_labels = adata.obs['global_leiden'].astype(int).values
-        method = "Scanpy"
+        # Try GPU-accelerated Leiden first, fallback to CPU if needed
+        if use_gpu and GPU_LEIDEN_AVAILABLE:
+            print(f"      🚀 Using GPU-accelerated Leiden clustering (rapids-singlecell)...")
+            
+            try:
+                import rapids_singlecell as rsc
+                
+                # GPU-accelerated Leiden clustering
+                rsc.tl.leiden(
+                    adata, 
+                    resolution=resolution, 
+                    key_added='global_leiden'
+                )
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
+                method = "GPU_rapids"
+                print(f"      ✅ GPU Leiden clustering completed (rapids-singlecell)")
+                
+            except Exception as gpu_e:
+                print(f"      ⚠️  GPU Leiden failed: {gpu_e}")
+                print(f"      🔄 Falling back to CPU scanpy Leiden...")
+                
+                # CPU fallback
+                sc.tl.leiden(
+                    adata,
+                    resolution=resolution,
+                    key_added='global_leiden',
+                    n_iterations=10
+                )
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
+                method = "CPU_scanpy"
+        else:
+            print(f"      💾 Using CPU Leiden clustering (scanpy)...")
+            
+            # Standard scanpy leiden on the KNN graph
+            sc.tl.leiden(
+                adata,
+                resolution=resolution,
+                key_added='global_leiden',
+                n_iterations=10
+            )
+            leiden_labels = adata.obs['global_leiden'].astype(int).values
+            method = "CPU_scanpy"
         
         clustering_time = time.time() - start_time
         
