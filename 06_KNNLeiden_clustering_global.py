@@ -204,55 +204,7 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
             
         # Check if features need sampling for UMAP (too many points can be slow)
         n_samples = len(features_for_umap)
-        original_features = features_for_umap
-        original_adata = adata
-        
-        # Intelligent sampling for very large datasets to improve visualization
-        if n_samples > 200000:
-            print(f"         ⚠️  Very large dataset ({n_samples:,} points), sampling for better visualization")
-            
-            # Sample proportionally from each cluster for balanced representation
-            cluster_labels = adata.obs['global_leiden'].astype(int) if 'global_leiden' in adata.obs else None
-            
-            if cluster_labels is not None:
-                # Sample up to 100K points total, proportionally from each cluster
-                max_points = 100000
-                unique_clusters = np.unique(cluster_labels)
-                
-                sampled_indices = []
-                for cluster_id in unique_clusters:
-                    cluster_mask = cluster_labels == cluster_id
-                    cluster_indices = np.where(cluster_mask)[0]
-                    cluster_size = len(cluster_indices)
-                    
-                    # Proportional sampling, but ensure each cluster has at least 100 points if possible
-                    target_size = max(100, int(max_points * cluster_size / n_samples))
-                    target_size = min(target_size, cluster_size)  # Don't oversample
-                    
-                    if target_size < cluster_size:
-                        cluster_sample = np.random.choice(cluster_indices, target_size, replace=False)
-                    else:
-                        cluster_sample = cluster_indices
-                    
-                    sampled_indices.extend(cluster_sample)
-                
-                sampled_indices = np.array(sampled_indices)
-                print(f"         📊 Sampled {len(sampled_indices):,} points from {len(unique_clusters)} clusters")
-                
-                # Update features and adata for UMAP
-                features_for_umap = features_for_umap[sampled_indices]
-                adata = adata[sampled_indices].copy()
-                n_samples = len(sampled_indices)
-            else:
-                print(f"         📊 No cluster labels available, using random sampling")
-                # Random sampling as fallback
-                max_points = 100000
-                sampled_indices = np.random.choice(n_samples, max_points, replace=False)
-                features_for_umap = features_for_umap[sampled_indices]
-                adata = adata[sampled_indices].copy()
-                n_samples = max_points
-        
-        elif n_samples > 100000:
+        if n_samples > 100000:
             print(f"         ⚠️  Large dataset ({n_samples:,} points), UMAP may be slow")
         
         # Try GPU-accelerated UMAP first
@@ -262,15 +214,15 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 # Move data to GPU
                 features_gpu = cp.asarray(features_for_umap.astype('float32'))
                 
-                # Create GPU UMAP with better parameters for large datasets
+                # Create GPU UMAP with optimized parameters for better cluster separation
                 umap_gpu = cuUMAP(
-                    n_components=2,
-                    n_neighbors=30,  # Plus de voisins pour plus de structure locale
-                    min_dist=0.0,   # Distance minimale réduite pour plus de compacité
-                    spread=1.0,     # Contrôle l'étalement global
-                    random_state=42,
-                    verbose=False
-                )
+                     n_components=2,
+                     n_neighbors=30,      # Plus de voisins pour structure plus globale
+                     min_dist=0.3,       # Distance minimale plus élevée pour éviter sur-compression
+                     spread=1.5,         # Étalement plus contrôlé
+                     random_state=42,
+                     verbose=False
+                 )
                 
                 # Fit and transform
                 umap_coords_gpu = umap_gpu.fit_transform(features_gpu)
@@ -300,8 +252,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 # Create a copy of adata for UMAP (to avoid modifying original)
                 adata_viz = adata.copy()
                 
-                # Generate UMAP embedding with SnapATAC2 and optimized parameters
-                snap.tl.umap(adata_viz, n_neighbors=30, min_dist=0.0, spread=1.0)
+                # Generate UMAP embedding with SnapATAC2
+                snap.tl.umap(adata_viz)
                 
                 if 'X_umap' in adata_viz.obsm:
                     umap_coords = adata_viz.obsm['X_umap']
@@ -321,13 +273,13 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
             try:
                 from umap import UMAP
                 reducer = UMAP(
-                    n_components=2, 
-                    n_neighbors=30,  # Plus de voisins pour plus de structure
-                    min_dist=0.0,   # Distance minimale pour plus de compacité
-                    spread=1.0,     # Contrôle l'étalement
-                    random_state=42,
-                    verbose=False
-                )
+                     n_components=2, 
+                     n_neighbors=30,      # Cohérent avec GPU version
+                     min_dist=0.3,       # Distance minimale plus élevée  
+                     spread=1.5,         # Étalement contrôlé
+                     random_state=42,
+                     verbose=False
+                 )
                 umap_coords = reducer.fit_transform(features_for_umap)
                 method_used = "CPU_standard"
                 print(f"         ✅ CPU UMAP completed: {umap_coords.shape}")
@@ -344,7 +296,7 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(10, 8))
         
-        # Get UMAP coordinates and cluster labels (use the sampled adata)
+        # Get UMAP coordinates and cluster labels
         cluster_labels = adata.obs['global_leiden'].astype(int)
         
         # Create scatter plot
@@ -1295,12 +1247,12 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 features_gpu = cp.asarray(features_pca_input, dtype=cp.float32)
                 
                 # Scale data on GPU
-                    scaler_gpu = cuStandardScaler()
-                    features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
+                scaler_gpu = cuStandardScaler()
+                features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
 
                 # Perform PCA on GPU
-                    pca_gpu = cuPCA(n_components=n_components, random_state=42)
-                    reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
+                pca_gpu = cuPCA(n_components=n_components, random_state=42)
+                reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
 
                 # Move results back to CPU
                 reduced_features = cp.asnumpy(reduced_features_gpu)
@@ -1314,8 +1266,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 
                 method = "GPU_PCA"
                 print(f"   ✅ GPU PCA completed: {reduced_features.shape}")
-
-                except Exception as gpu_e:
+                
+            except Exception as gpu_e:
                 print(f"   ⚠️  GPU PCA failed: {gpu_e}, falling back to CPU...")
                 # Fallback to CPU PCA
                 from sklearn.preprocessing import StandardScaler
@@ -1331,9 +1283,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 print(f"   ✅ CPU PCA completed: {reduced_features.shape}")
         else:
             print(f"   💾 Using CPU PCA...")
-                from sklearn.preprocessing import StandardScaler
-                from sklearn.decomposition import PCA
-                
+            from sklearn.preprocessing import StandardScaler
+            from sklearn.decomposition import PCA
+            
             scaler = StandardScaler()
             features_scaled = scaler.fit_transform(features_pca_input)
             
@@ -1417,7 +1369,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         print(f"      ⚠️  GPU Harmony failed: {harmony_gpu_e}")
                         raise harmony_gpu_e
                         
-                    elif HARMONY_METHOD == "harmonypy":
+                elif HARMONY_METHOD == "harmonypy":
                     print(f"      💾 Using CPU Harmony (harmonypy)...")
                     try:
                         import harmonypy as hm
@@ -1440,7 +1392,7 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     except Exception as harmony_cpu_e:
                         print(f"      ⚠️  CPU Harmony failed: {harmony_cpu_e}")
                         raise harmony_cpu_e
-            else:
+                else:
                     print(f"      ❌ No suitable Harmony method available")
                     harmony_embedding = pca_features  # Use uncorrected features
                 
@@ -1656,44 +1608,10 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
     Returns:
         optimal_resolution, best_crude_labels, optimization_results
     """
-    print(f"\n🧪 Global Crude Clustering")
+    print(f"\n🧪 Global Crude Clustering Optimization with iLISI")
     print(f"   Testing resolutions: {crude_resolutions}")
     print(f"   Processing {adata.n_obs:,} tiles from {adata.obs[batch_key].nunique()} slides")
-    
-    # Check if optimization is needed
-    if len(crude_resolutions) == 1:
-        print(f"   📌 Single resolution mode - skipping iLISI optimization")
-        single_resolution = crude_resolutions[0]
-        
-        # Just run clustering with the single resolution
-        print(f"      🚀 Running clustering with resolution {single_resolution:.1f}...")
-        leiden_labels, clustering_metrics = perform_global_leiden_clustering(
-            adata, resolution=single_resolution, use_gpu=use_gpu
-        )
-        
-        # Generate UMAP visualization
-        adata.obs['global_leiden'] = leiden_labels.astype(str)
-        if output_dir is not None:
-            output_dir = Path(output_dir)
-            output_dir.mkdir(exist_ok=True)
-            
-            umap_plot_path = generate_umap_visualization_for_resolution(
-                adata, single_resolution, output_dir, method_name="single_resolution", use_gpu=use_gpu
-            )
-        
-        optimization_results = [{
-            'resolution': single_resolution,
-            'n_clusters': clustering_metrics['n_clusters'],
-            'ilisi_score': None,  # Not computed in single resolution mode
-            'clustering_metrics': clustering_metrics,
-            'single_resolution_mode': True
-        }]
-        
-        print(f"   ✅ Single resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
-        return single_resolution, leiden_labels, optimization_results
-    
-    # Multi-resolution optimization with iLISI
-    print(f"   🧪 Multi-resolution optimization with iLISI (K={k_neighbors})")
+    print(f"   Using iLISI (batch effect aware) with K={k_neighbors}")
     
     if not SCIB_ILISI_AVAILABLE:
         print(f"   ⚠️  scib.metrics not available, falling back to legacy optimization")
@@ -1913,11 +1831,11 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                 
                 # GPU-accelerated Leiden clustering
                 rsc.tl.leiden(
-                adata,
-                resolution=resolution,
-                key_added='global_leiden'
-            )
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
+                    adata,
+                    resolution=resolution,
+                    key_added='global_leiden'
+                )
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "GPU_rapids"
                 print(f"      ✅ GPU Leiden clustering completed (rapids-singlecell)")
                 
@@ -1932,7 +1850,7 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
                     key_added='global_leiden',
                     n_iterations=10
                 )
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
+                leiden_labels = adata.obs['global_leiden'].astype(int).values
                 method = "CPU_scanpy"
         else:
             print(f"      💾 Using CPU Leiden clustering (scanpy)...")
@@ -3429,10 +3347,9 @@ def main():
         features, metadata, args.k_neighbors, n_components=args.n_components, use_gpu=args.gpu_mode
     )
     
-    # Step 3: Global crude clustering (with or without iLISI optimization)
-    if args.skip_lisi_optimization or len(args.crude_resolutions) == 1:
-        mode_reason = "skip flag" if args.skip_lisi_optimization else "single resolution"
-        print(f"\nStep 3: Global Crude Clustering (No iLISI - {mode_reason})")
+    # Step 3: Global crude clustering with iLISI optimization (batch effect aware)
+    if args.skip_lisi_optimization:
+        print(f"\nStep 3: Global Crude Clustering (No iLISI - Using Fixed Resolution)")
         fixed_resolution = args.crude_resolutions[0]  # Use first resolution
         print(f"   Using fixed resolution: {fixed_resolution}")
         
@@ -3444,7 +3361,7 @@ def main():
         # Generate UMAP for the fixed resolution
         adata.obs['global_leiden'] = final_labels.astype(str)
         umap_plot_path = generate_umap_visualization_for_resolution(
-            adata, fixed_resolution, output_dir, method_name="single_resolution", use_gpu=args.gpu_mode
+            adata, fixed_resolution, output_dir, method_name="fixed_resolution", use_gpu=args.gpu_mode
         )
         
         optimal_crude_resolution = fixed_resolution
@@ -3453,11 +3370,10 @@ def main():
             'n_clusters': clustering_metrics['n_clusters'],
             'ilisi_score': None,
             'clustering_metrics': clustering_metrics,
-            'ilisi_skipped': True,
-            'skip_reason': mode_reason
+            'ilisi_skipped': True
         }]
         
-        print(f"   ✅ Single resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
+        print(f"   ✅ Fixed resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
     else:
         print(f"\nStep 3: Global Crude Clustering with iLISI Optimization (Batch Effect Aware)")
         optimal_crude_resolution, final_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
