@@ -344,6 +344,8 @@ except ImportError:
 # GPU acceleration imports (optional)
 try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
+    from cuml.preprocessing import StandardScaler as cuStandardScaler
+    from cuml.decomposition import PCA as cuPCA
     import cupy as cp
     GPU_AVAILABLE = True
     print("GPU libraries (cuML) loaded successfully")
@@ -1262,14 +1264,71 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                 )
         except Exception as e:
             print(f"         ❌ SnapATAC2 spectral embedding failed: {e}")
-            print(f"         🛑 NO FALLBACKS - Stopping to diagnose the issue")
-            raise e  # Force failure, no fallbacks
+            print(f"         🔄 SWITCHING TO PCA FALLBACK...")
+
+            # Get the original features for PCA
+            original_features = adata.obsm.get('X_original', adata.X.toarray())
+            
+            # --- START: GPU-ACCELERATED PCA FALLBACK ---
+            pca_success = False
+            if GPU_AVAILABLE:
+                try:
+                    print("            -> Attempting GPU-accelerated PCA with cuML...")
+                    
+                    # 1. Move data to the GPU
+                    print("               - Transferring data to GPU...")
+                    features_gpu = cp.asarray(original_features, dtype=cp.float32)
+
+                    # 2. Scale data on the GPU
+                    print("               - Scaling data on GPU...")
+                    scaler_gpu = cuStandardScaler()
+                    features_gpu_scaled = scaler_gpu.fit_transform(features_gpu)
+
+                    # 3. Perform PCA on the GPU
+                    print("               - Performing PCA on GPU...")
+                    pca_gpu = cuPCA(n_components=n_components, random_state=42)
+                    reduced_features_gpu = pca_gpu.fit_transform(features_gpu_scaled)
+
+                    # 4. Move results back to the CPU (as a NumPy array)
+                    print("               - Transferring results back to CPU...")
+                    reduced_features_pca = cp.asnumpy(reduced_features_gpu)
+                    
+                    # Store in adata
+                    adata.obsm['X_spectral'] = reduced_features_pca
+                    
+                    method = "PCA_fallback_GPU"
+                    pca_success = True
+                    print(f"            ✅ GPU PCA fallback completed. Shape: {reduced_features_pca.shape}")
+
+                except Exception as gpu_e:
+                    print(f"            ❌ GPU PCA fallback failed: {gpu_e}")
+                    print(f"            🔄 Reverting to CPU-based PCA with scikit-learn...")
+            
+            # --- FINAL CPU FALLBACK (if GPU is unavailable or failed) ---
+            if not pca_success:
+                from sklearn.preprocessing import StandardScaler
+                from sklearn.decomposition import PCA
+                
+                print("            -> Scaling data on CPU with StandardScaler...")
+                scaler_cpu = StandardScaler()
+                features_cpu_scaled = scaler_cpu.fit_transform(original_features)
+
+                print("            -> Performing PCA on CPU...")
+                pca_cpu = PCA(n_components=n_components, random_state=42)
+                reduced_features_pca = pca_cpu.fit_transform(features_cpu_scaled)
+                
+                # Store in adata
+                adata.obsm['X_spectral'] = reduced_features_pca
+                
+                method = "PCA_fallback_CPU"
+                print(f"            ✅ CPU PCA fallback completed. Shape: {reduced_features_pca.shape}")
         
-        # Detect if GPU was used based on data location
-        if use_gpu and GPU_AVAILABLE:
-            method = "SnapATAC2_Auto_GPU"
-        else:
-            method = "SnapATAC2_Auto_CPU"
+        # Detect if GPU was used based on data location (only if we didn't use PCA fallback)
+        if 'method' not in locals():
+            if use_gpu and GPU_AVAILABLE:
+                method = "SnapATAC2_Auto_GPU"
+            else:
+                method = "SnapATAC2_Auto_CPU"
         
         # Step 3: Batch correction by slide_name (if available)
         print(f"      🔄 Checking batch correction by slide_name...")
