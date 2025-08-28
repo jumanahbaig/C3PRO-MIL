@@ -80,75 +80,82 @@ def convert_numpy_types_for_json(obj):
     else:
         return obj
 
-def create_matplotlib_ascii_plot(coords, labels, title="Scatter Plot", width=80, height=24):
+def generate_umap_visualization_for_resolution(adata, resolution, output_dir, method_name="optimization"):
     """
-    Create ASCII plot using matplotlib's ASCII backend (if available)
-    This provides better quality plots than pure ASCII but requires matplotlib
+    Generate UMAP visualization for a specific resolution during optimization
     """
+    if not SNAPATAC2_AVAILABLE:
+        print(f"      ⚠️  SnapATAC2 not available for UMAP generation")
+        return None
+    
     try:
-        import matplotlib
-        import matplotlib.pyplot as plt
-        from io import StringIO
-        import contextlib
+        print(f"      🎨 Generating UMAP for resolution {resolution}...")
         
-        # Try to use a text backend
-        original_backend = matplotlib.get_backend()
-        try:
-            matplotlib.use('Agg')  # Use non-interactive backend
+        # Create a copy of adata for UMAP (to avoid modifying original)
+        adata_viz = adata.copy()
+        
+        # Generate UMAP embedding
+        snap.tl.umap(adata_viz)
+        
+        if 'X_umap' not in adata_viz.obsm:
+            print(f"      ❌ UMAP generation failed for resolution {resolution}")
+            return None
+        
+        # Create plot
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(10, 8))
+        
+        # Get UMAP coordinates and cluster labels
+        umap_coords = adata_viz.obsm['X_umap']
+        cluster_labels = adata_viz.obs['global_leiden'].astype(int)
+        
+        # Create scatter plot
+        unique_clusters = np.unique(cluster_labels)
+        colors = plt.cm.tab20(np.linspace(0, 1, len(unique_clusters)))
+        
+        for i, cluster_id in enumerate(unique_clusters):
+            mask = cluster_labels == cluster_id
+            count = np.sum(mask)
+            ax.scatter(umap_coords[mask, 0], umap_coords[mask, 1], 
+                      c=[colors[i % len(colors)]], s=2, alpha=0.7, 
+                      label=f'Cluster {cluster_id} ({count:,})')
+        
+        ax.set_title(f'UMAP: {method_name} - Resolution {resolution}\n{len(unique_clusters)} clusters, {len(cluster_labels):,} cells')
+        ax.set_xlabel('UMAP 1')
+        ax.set_ylabel('UMAP 2')
+        
+        # Add legend but limit to first 20 clusters
+        if len(unique_clusters) <= 20:
+            ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=8)
+        else:
+            # Show only largest clusters in legend
+            cluster_sizes = [(cluster_id, np.sum(cluster_labels == cluster_id)) for cluster_id in unique_clusters]
+            cluster_sizes.sort(key=lambda x: x[1], reverse=True)
             
-            fig, ax = plt.subplots(figsize=(width/10, height/4))
+            legend_elements = []
+            for cluster_id, size in cluster_sizes[:15]:  # Top 15
+                color_idx = np.where(unique_clusters == cluster_id)[0][0]
+                legend_elements.append(plt.Line2D([0], [0], marker='o', color='w', 
+                                                markerfacecolor=colors[color_idx % len(colors)], 
+                                                markersize=6, label=f'C{cluster_id} ({size:,})'))
             
-            # Create scatter plot
-            unique_labels = np.unique(labels)
-            colors = plt.cm.tab20(np.linspace(0, 1, len(unique_labels)))
-            
-            for i, label in enumerate(unique_labels):
-                mask = labels == label
-                if np.any(mask):
-                    ax.scatter(coords[mask, 0], coords[mask, 1], 
-                              c=[colors[i]], s=1, alpha=0.7, label=f'Cluster {label}')
-            
-            ax.set_title(title)
-            ax.set_xlabel('Dimension 1')
-            ax.set_ylabel('Dimension 2')
-            
-            # Remove ticks for cleaner ASCII output
-            ax.set_xticks([])
-            ax.set_yticks([])
-            
-            # Save to string buffer and convert to ASCII
-            buffer = StringIO()
-            
-            # Create a simplified ASCII representation
-            print(f"\n📊 {title} (matplotlib-enhanced)")
-            print("=" * min(width, 60))
-            print("Note: Matplotlib available - use --skip-visualizations to generate .png files instead")
-            print("ASCII representation shows cluster distribution:")
-            
-            # Show cluster distribution
-            for i, label in enumerate(unique_labels[:10]):  # Limit to first 10 clusters
-                count = np.sum(labels == label)
-                percentage = count / len(labels) * 100
-                bar_length = int(percentage / 2)  # Scale to reasonable bar length
-                bar = '█' * bar_length
-                print(f"  Cluster {label:2d}: {bar:<25} {count:5,} ({percentage:4.1f}%)")
-            
-            if len(unique_labels) > 10:
-                remaining = len(unique_labels) - 10
-                print(f"  ... and {remaining} more clusters")
-            
-            plt.close(fig)
-            matplotlib.use(original_backend)  # Restore original backend
-            print()
-            return True
-            
-        except Exception as e:
-            matplotlib.use(original_backend)  # Restore original backend
-            print(f"Matplotlib ASCII conversion failed: {e}")
-            return False
-            
-    except ImportError:
-        return False
+            ax.legend(handles=legend_elements, bbox_to_anchor=(1.05, 1), loc='upper left', 
+                     fontsize=8, title=f'Top 15 clusters\n(of {len(unique_clusters)} total)')
+        
+        plt.tight_layout()
+        
+        # Save plot
+        plot_filename = f'umap_{method_name}_resolution_{resolution:.2f}.png'
+        plot_path = Path(output_dir) / plot_filename
+        plt.savefig(plot_path, dpi=150, bbox_inches='tight')
+        plt.close()
+        
+        print(f"      ✅ UMAP saved: {plot_filename}")
+        return plot_path
+        
+    except Exception as e:
+        print(f"      ❌ UMAP generation failed: {e}")
+        return None
 
 # SnapATAC2 for GPU-accelerated dimensionality reduction
 try:
@@ -1204,7 +1211,7 @@ def display_optimization_progress(resolution_idx, total_resolutions, current_res
     
     print("=" * 60)
 
-def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions, k_neighbors=90, batch_key='slide_name', use_gpu=True):
+def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions, k_neighbors=90, batch_key='slide_name', use_gpu=True, output_dir=None):
     """
     Perform global crude clustering with multiple resolutions and iLISI optimization (batch effect aware)
     
@@ -1248,6 +1255,16 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
         
         # Add cluster labels to adata for iLISI computation
         adata.obs['cluster_temp'] = leiden_labels.astype(str)
+        
+        # Generate UMAP visualization for this resolution
+        if output_dir is None:
+            output_dir = Path('./optimization_results')
+        output_dir = Path(output_dir)
+        output_dir.mkdir(exist_ok=True)
+        
+        umap_plot_path = generate_umap_visualization_for_resolution(
+            adata, resolution, output_dir, method_name="iLISI_optimization"
+        )
         
         # Compute iLISI scores (batch effect aware)
         ilisi_score = compute_ilisi_score_gpu(
@@ -2176,89 +2193,7 @@ def create_simple_interactive_explorer(features, metadata_with_global, global_la
     
     return explorer_file
 
-def create_terminal_scatter_plot(coords, labels, title="Scatter Plot", width=80, height=24, color_map=None):
-    """
-    Create ASCII scatter plot for terminal display
-    
-    Args:
-        coords: np.array of shape (n_points, 2) with x, y coordinates
-        labels: cluster labels for each point
-        title: plot title
-        width: terminal width in characters
-        height: terminal height in characters
-        color_map: optional dict mapping labels to characters
-    """
-    print(f"\n📊 {title}")
-    print("=" * min(width, 60))
-    
-    if len(coords) == 0:
-        print("No data to plot")
-        return
-    
-    # Normalize coordinates to terminal dimensions
-    x_coords = coords[:, 0]
-    y_coords = coords[:, 1]
-    
-    # Add small padding to avoid edge cases
-    x_min, x_max = np.min(x_coords), np.max(x_coords)
-    y_min, y_max = np.min(y_coords), np.max(y_coords)
-    
-    x_range = x_max - x_min
-    y_range = y_max - y_min
-    
-    if x_range == 0 or y_range == 0:
-        print("Cannot plot: coordinates have no range")
-        return
-    
-    # Scale to terminal dimensions (leave margin)
-    plot_width = width - 10
-    plot_height = height - 4
-    
-    # Map coordinates to terminal grid
-    x_scaled = ((x_coords - x_min) / x_range * (plot_width - 1)).astype(int)
-    y_scaled = ((y_coords - y_min) / y_range * (plot_height - 1)).astype(int)
-    
-    # Create plotting grid
-    grid = [[' ' for _ in range(plot_width)] for _ in range(plot_height)]
-    
-    # Define symbols for different clusters
-    unique_labels = np.unique(labels)
-    n_clusters = len(unique_labels)
-    
-    if color_map is None:
-        # Use different ASCII characters for clusters
-        symbols = ['●', '○', '■', '□', '▲', '△', '♦', '◆', '★', '☆', 
-                  '▼', '▽', '◇', '◆', '♠', '♣', '♥', '♦', '@', '#', 
-                  '*', '+', 'x', '·', ':', ';', '!', '?', '~', '^']
-        
-        color_map = {}
-        for i, label in enumerate(unique_labels):
-            color_map[label] = symbols[i % len(symbols)]
-    
-    # Plot points (newer points override older ones for visibility)
-    for i, (x, y, label) in enumerate(zip(x_scaled, y_scaled, labels)):
-        if 0 <= x < plot_width and 0 <= y < plot_height:
-            grid[plot_height - 1 - y][x] = color_map.get(label, '?')
-    
-    # Print the plot
-    for row in grid:
-        print(''.join(row))
-    
-    # Print legend
-    print("\nLegend:")
-    legend_items = []
-    for label in sorted(unique_labels):
-        if len(legend_items) < 20:  # Limit legend size
-            symbol = color_map.get(label, '?')
-            count = np.sum(labels == label)
-            legend_items.append(f"{symbol} Cluster {label} ({count:,})")
-    
-    # Print legend in columns
-    for i in range(0, len(legend_items), 3):
-        row_items = legend_items[i:i+3]
-        print("  ".join(f"{item:<20}" for item in row_items))
-    
-    print()
+
 
 def create_terminal_histograms(data_dict, title="Histograms", width=60):
     """Create ASCII histograms for terminal display"""
@@ -2431,19 +2366,25 @@ def create_visualizations(features, global_labels, metadata, output_dir, args=No
             terminal_coords = embedding_2d
             terminal_labels = viz_labels
         
-        # Try matplotlib ASCII first, fallback to pure ASCII
-        matplotlib_success = create_matplotlib_ascii_plot(
-            terminal_coords, terminal_labels, 
-            title=f"Global Clusters ({method} projection)", 
-            width=80, height=24
-        )
+        # Simple cluster distribution display
+        print(f"\n📊 Global Clusters ({method} projection)")
+        print("=" * 60)
+        print(f"Visualizing {len(terminal_coords):,} sampled points (from {len(embedding_2d):,} total)")
         
-        if not matplotlib_success:
-            create_terminal_scatter_plot(
-                terminal_coords, terminal_labels, 
-                title=f"Global Clusters ({method} projection)", 
-                width=80, height=24
-            )
+        # Show cluster distribution
+        unique_labels = np.unique(terminal_labels)
+        print(f"📈 Cluster distribution:")
+        for i, label in enumerate(sorted(unique_labels)[:15]):  # Limit to first 15 clusters
+            count = np.sum(terminal_labels == label)
+            percentage = count / len(terminal_labels) * 100
+            bar_length = int(percentage / 2)  # Scale to reasonable bar length
+            bar = '█' * bar_length
+            print(f"  Cluster {label:2d}: {bar:<25} {count:5,} ({percentage:4.1f}%)")
+        
+        if len(unique_labels) > 15:
+            remaining = len(unique_labels) - 15
+            print(f"  ... and {remaining} more clusters")
+        print()
         
         # 2. Cluster statistics table
         create_terminal_cluster_table(viz_metadata, title="Global Cluster Statistics")
@@ -2998,6 +2939,12 @@ def main():
             adata, resolution=fixed_resolution, use_gpu=args.gpu_mode
         )
         
+        # Generate UMAP for the fixed resolution
+        adata.obs['global_leiden'] = final_labels.astype(str)
+        umap_plot_path = generate_umap_visualization_for_resolution(
+            adata, fixed_resolution, output_dir, method_name="fixed_resolution"
+        )
+        
         optimal_crude_resolution = fixed_resolution
         crude_optimization = [{
             'resolution': fixed_resolution,
@@ -3012,7 +2959,7 @@ def main():
         print(f"\nStep 3: Global Crude Clustering with iLISI Optimization (Batch Effect Aware)")
         optimal_crude_resolution, final_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
             adata, args.crude_resolutions, k_neighbors=args.ilisi_k_neighbors, 
-            batch_key=args.batch_key, use_gpu=args.gpu_mode
+            batch_key=args.batch_key, use_gpu=args.gpu_mode, output_dir=output_dir
         )
     
     # Final clustering results are now just the crude clustering results
