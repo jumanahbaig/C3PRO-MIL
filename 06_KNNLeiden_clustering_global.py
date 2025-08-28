@@ -168,8 +168,8 @@ except ImportError:
 
 # scib.metrics for GPU-accelerated iLISI (batch effect aware)
 try:
-    from scib.metrics import ilisi
-    from scib.metrics._utils import check_adata
+    from scib.metrics import ilisi_graph, lisi
+    import scib.metrics
     SCIB_ILISI_AVAILABLE = True
     print("scib.metrics iLISI available for batch effect evaluation")
 except ImportError:
@@ -338,28 +338,50 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
         # Compute iLISI score
         start_time = time.time()
         
-        # Use GPU if available and requested
+        # Use scib.metrics functions
         if use_gpu and GPU_AVAILABLE:
             print(f"      🚀 Computing iLISI on GPU...")
-            # scib.metrics automatically uses GPU if available
-            ilisi_score = ilisi(
-                adata=adata,
-                batch_key=batch_key,
-                label_key=label_key,
-                k=k_neighbors,
-                use_rep='X',  # Use the main expression matrix
-                verbose=False
-            )
+            # Use ilisi_graph for graph-based computation
+            try:
+                ilisi_score = ilisi_graph(
+                    adata=adata,
+                    batch_key=batch_key,
+                    label_key=label_key,
+                    k=k_neighbors,
+                    use_rep='X',  # Use the main expression matrix
+                    verbose=False
+                )
+            except Exception as e:
+                print(f"      ⚠️  ilisi_graph failed: {e}, trying lisi...")
+                ilisi_score = lisi(
+                    adata=adata,
+                    batch_key=batch_key,
+                    label_key=label_key,
+                    k=k_neighbors,
+                    use_rep='X',
+                    verbose=False
+                )
         else:
             print(f"      💾 Computing iLISI on CPU...")
-            ilisi_score = ilisi(
-                adata=adata,
-                batch_key=batch_key,
-                label_key=label_key,
-                k=k_neighbors,
-                use_rep='X',
-                verbose=False
-            )
+            try:
+                ilisi_score = lisi(
+                    adata=adata,
+                    batch_key=batch_key,
+                    label_key=label_key,
+                    k=k_neighbors,
+                    use_rep='X',
+                    verbose=False
+                )
+            except Exception as e:
+                print(f"      ⚠️  lisi failed: {e}, trying ilisi_graph...")
+                ilisi_score = ilisi_graph(
+                    adata=adata,
+                    batch_key=batch_key,
+                    label_key=label_key,
+                    k=k_neighbors,
+                    use_rep='X',
+                    verbose=False
+                )
         
         computation_time = time.time() - start_time
         
