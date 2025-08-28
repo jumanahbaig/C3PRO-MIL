@@ -1032,17 +1032,28 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"         Dataset size: {adata.n_obs:,} cells, Selected features: {n_features_to_select}")
         
         try:
-            # For large datasets, use specific parameters to avoid ARPACK issues
+            # For large datasets, use simpler approach - just use fewer components initially
             if adata.n_obs > 100000:
                 print(f"         Using large dataset mode for spectral embedding...")
+                # Start with fewer components for stability, then use all requested
+                initial_comps = min(n_components, 30)  # Start conservative
                 snap.tl.spectral(
                     adata, 
-                    n_comps=n_components,
-                    random_state=42,
-                    # Large dataset specific parameters
-                    n_iterations=10,  # Reduce iterations for stability
-                    eigen_solver='lobpcg'  # More stable for large datasets
+                    n_comps=initial_comps,
+                    random_state=42
                 )
+                
+                # If successful and we need more components, try to get them
+                if initial_comps < n_components and 'X_spectral' in adata.obsm:
+                    try:
+                        print(f"         Expanding to {n_components} components...")
+                        snap.tl.spectral(
+                            adata, 
+                            n_comps=n_components,
+                            random_state=42
+                        )
+                    except:
+                        print(f"         Keeping {initial_comps} components for stability")
             else:
                 snap.tl.spectral(
                     adata, 
@@ -1050,13 +1061,17 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     random_state=42
                 )
         except Exception as e:
-            if "eigen_solver" in str(e) or "lobpcg" in str(e):
-                print(f"         LOBPCG failed, trying with default parameters...")
-                snap.tl.spectral(
-                    adata, 
-                    n_comps=n_components,
-                    random_state=42
-                )
+            print(f"         Spectral embedding failed with large dataset mode: {e}")
+            print(f"         Trying with even fewer features...")
+            
+            # Try with minimal features
+            if adata.n_obs > 100000:
+                # Re-select with very conservative features
+                snap.pp.select_features(adata, n_features=1000)
+                try:
+                    snap.tl.spectral(adata, n_comps=min(n_components, 20), random_state=42)
+                except:
+                    raise e  # If this fails too, let it fall back to PCA
             else:
                 raise e
         
@@ -1193,8 +1208,8 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
             print(f"   🚀 Using SnapATAC2 neighbors computation...")
             snap.pp.knn(
                 adata,
-                n_neighbors=k_neighbors,
-                use_rep='X'  # Use the reduced features
+                n_neighbors=k_neighbors
+                # Note: SnapATAC2 knn uses the main .X matrix by default
             )
             method = "SnapATAC2"
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
