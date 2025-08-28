@@ -7,6 +7,7 @@ This script aggregates representative tiles from Phase 1 clustering
 and performs global crude clustering with iLISI optimization for final biological consolidation.
 
 Usage:
+    # Multi-resolution iLISI optimization:
     python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --k-neighbors 40 \
@@ -15,13 +16,22 @@ Usage:
         --seed-cluster-validation \
         --gpu-mode
     
+    # Single resolution (no optimization, with visualizations):
+    python 06_KNNLeiden_clustering_global.py \
+        --phase1-dir phase1_results \
+        --k-neighbors 40 \
+        --crude-resolutions 0.2 \
+        --output-dir global_clustering_results \
+        --gpu-mode
+    
     # For terminal-only visualization (no .png files):
     python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
+        --crude-resolutions 0.2 \
         --skip-visualizations \
         --gpu-mode
     
-    # Fast mode with fixed resolution (no optimization):
+    # Explicit fast mode with fixed resolution:
     python 06_KNNLeiden_clustering_global.py \
         --phase1-dir phase1_results \
         --skip-lisi-optimization \
@@ -3280,7 +3290,7 @@ def main():
     
     # Clustering parameters
     parser.add_argument('--crude-resolutions', type=str, default='0.1,0.2,0.3', 
-                       help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3)')
+                       help='Comma-separated crude clustering resolutions to test (default: 0.1,0.2,0.3). Use single value for no optimization')
     parser.add_argument('--skip-lisi-optimization', action='store_true',
                        help='Skip iLISI optimization - use first crude resolution directly (much faster)')
     
@@ -3309,6 +3319,11 @@ def main():
         print("Error: --crude-resolutions must be comma-separated floats (e.g., 0.1,0.2,0.3)")
         sys.exit(1)
     
+    # Auto-detect single resolution (no optimization)
+    if len(args.crude_resolutions) == 1:
+        print(f"Single resolution detected ({args.crude_resolutions[0]}) - iLISI optimization will be skipped")
+        args.skip_lisi_optimization = True
+    
     # Parse seedCluster methods
     try:
         args.seed_cluster_methods = [x.strip() for x in args.seed_cluster_methods.split(',')]
@@ -3325,7 +3340,10 @@ def main():
     print(f"iLISI K neighbors: {args.ilisi_k_neighbors}")
     print(f"Batch key: {args.batch_key}")
     print(f"Crude resolutions: {args.crude_resolutions}")
-    print(f"Skip iLISI optimization: {args.skip_lisi_optimization}")
+    if len(args.crude_resolutions) == 1:
+        print(f"Single resolution mode: No iLISI optimization")
+    else:
+        print(f"Multi-resolution mode: iLISI optimization {'disabled' if args.skip_lisi_optimization else 'enabled'}")
     print(f"Output directory: {args.output_dir}")
     print(f"seedCluster validation: {args.seed_cluster_validation}")
     if args.seed_cluster_validation:
@@ -3358,11 +3376,13 @@ def main():
             adata, resolution=fixed_resolution, use_gpu=args.gpu_mode
         )
         
-        # Generate UMAP for the fixed resolution
+        # Generate UMAP for the fixed resolution (always generate when skipping optimization)
         adata.obs['global_leiden'] = final_labels.astype(str)
-        umap_plot_path = generate_umap_visualization_for_resolution(
-            adata, fixed_resolution, output_dir, method_name="fixed_resolution", use_gpu=args.gpu_mode
-        )
+        if not args.skip_visualizations:
+            umap_plot_path = generate_umap_visualization_for_resolution(
+                adata, fixed_resolution, output_dir, method_name="fixed_resolution", use_gpu=args.gpu_mode
+            )
+            print(f"   📊 UMAP visualization generated: {umap_plot_path}")
         
         optimal_crude_resolution = fixed_resolution
         crude_optimization = [{
