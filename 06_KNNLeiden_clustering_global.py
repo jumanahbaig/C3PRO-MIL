@@ -1357,6 +1357,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         unique_slides = adata.obs['slide_name'].nunique()
         print(f"         Slides detected: {unique_slides}")
         print(f"         Harmony available: {HARMONY_AVAILABLE}")
+        print(f"         Available obs columns: {list(adata.obs.columns)}")
+        print(f"         slide_name present: {'slide_name' in adata.obs.columns}")
         
         if unique_slides >= 2:
             if HARMONY_AVAILABLE:
@@ -1380,12 +1382,14 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     
                     if HARMONY_METHOD == "harmony-pytorch":
                         # GPU-accelerated version
+                        import pandas as pd
+                        # Convert batch metadata to proper format
+                        meta_df = pd.DataFrame({'slide_name': batch_metadata})
                         harmony_embedding = harmonize(
                             embedding_data, 
-                            batch_metadata, 
+                            meta_df, 
                             batch_key='slide_name',
-                            use_gpu=use_gpu and torch.cuda.is_available(),
-                            verbose=True
+                            use_gpu=use_gpu and torch.cuda.is_available()
                         )
                     elif HARMONY_METHOD == "harmonypy":
                         # CPU version (still fast)
