@@ -642,17 +642,24 @@ def load_phase1_results(phase1_dir):
     
     start_time = time.time()
     
-    # Load global metadata
+    # Load global metadata (optional)
     metadata_file = phase1_path / 'phase1_metadata.json'
+    phase1_metadata = None
+    
     if metadata_file.exists():
-        with open(metadata_file, 'r') as f:
-            phase1_metadata = json.load(f)
-        print(f"   ✅ Phase 1 metadata loaded")
-        print(f"   📊 Processed slides: {phase1_metadata['results_summary']['successful_slides']}")
-        print(f"   📊 Total clusters found: {phase1_metadata['results_summary']['total_clusters_found']}")
-        print(f"   📊 Sampled tiles: {phase1_metadata['results_summary']['total_sampled_tiles']}")
+        try:
+            with open(metadata_file, 'r') as f:
+                phase1_metadata = json.load(f)
+            print(f"   ✅ Phase 1 metadata loaded")
+            print(f"   📊 Processed slides: {phase1_metadata.get('results_summary', {}).get('successful_slides', 'Unknown')}")
+            print(f"   📊 Total clusters found: {phase1_metadata.get('results_summary', {}).get('total_clusters_found', 'Unknown')}")
+            print(f"   📊 Sampled tiles: {phase1_metadata.get('results_summary', {}).get('total_sampled_tiles', 'Unknown')}")
+        except (json.JSONDecodeError, KeyError, Exception) as e:
+            print(f"   ⚠️  Phase 1 metadata file corrupted or incomplete: {e}")
+            print(f"   📄 Continuing without metadata (not required for processing)")
+            phase1_metadata = None
     else:
-        print(f"   ⚠️  No Phase 1 metadata found")
+        print(f"   ⚠️  No Phase 1 metadata found (not required for processing)")
         phase1_metadata = None
     
     # Load global sampled tiles index if available
