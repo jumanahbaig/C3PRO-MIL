@@ -573,15 +573,22 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
         
         # Try different scib.metrics approaches
         try:
-            # Method 1: Try if it's a direct function
-            if hasattr(scib.metrics, 'ilisi'):
+            # Check if lisi is a module with functions inside
+            if hasattr(scib.metrics, 'lisi') and hasattr(scib.metrics.lisi, 'ilisi'):
+                print(f"      📊 Using scib.metrics.lisi.ilisi function...")
+                ilisi_score = scib.metrics.lisi.ilisi(
+                    adata, 
+                    batch_key=batch_key, 
+                    use_rep='X'
+                )
+            elif hasattr(scib.metrics, 'ilisi'):
                 print(f"      📊 Using scib.metrics.ilisi function...")
                 ilisi_score = scib.metrics.ilisi(
                     adata, 
                     batch_key=batch_key, 
                     use_rep='X'
                 )
-            elif hasattr(scib.metrics, 'lisi'):
+            elif hasattr(scib.metrics, 'lisi') and callable(scib.metrics.lisi):
                 print(f"      📊 Using scib.metrics.lisi function...")
                 ilisi_score = scib.metrics.lisi(
                     adata, 
@@ -589,14 +596,29 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
                     use_rep='X'
                 )
             else:
-                print(f"      📊 Available functions: {[attr for attr in dir(scib.metrics) if 'lisi' in attr.lower() or 'integration' in attr.lower()]}")
+                print(f"      📊 Available attributes in scib.metrics: {[attr for attr in dir(scib.metrics) if not attr.startswith('_')]}")
+                # Check if lisi is a module
+                if hasattr(scib.metrics, 'lisi'):
+                    print(f"      📊 lisi module contents: {[attr for attr in dir(scib.metrics.lisi) if not attr.startswith('_')]}")
+                    
                 # Try to find any LISI-related function
                 lisi_functions = [attr for attr in dir(scib.metrics) if 'lisi' in attr.lower()]
                 if lisi_functions:
                     func_name = lisi_functions[0]
                     print(f"      📊 Trying {func_name}...")
                     lisi_func = getattr(scib.metrics, func_name)
-                    ilisi_score = lisi_func(adata, batch_key=batch_key, use_rep='X')
+                    if callable(lisi_func):
+                        ilisi_score = lisi_func(adata, batch_key=batch_key, use_rep='X')
+                    else:
+                        # It might be a module, check for functions inside
+                        inner_funcs = [attr for attr in dir(lisi_func) if not attr.startswith('_') and callable(getattr(lisi_func, attr))]
+                        if inner_funcs:
+                            inner_func_name = inner_funcs[0]
+                            print(f"      📊 Trying {func_name}.{inner_func_name}...")
+                            inner_func = getattr(lisi_func, inner_func_name)
+                            ilisi_score = inner_func(adata, batch_key=batch_key, use_rep='X')
+                        else:
+                            raise AttributeError(f"No callable function found in {func_name}")
                 else:
                     raise AttributeError("No LISI function found in scib.metrics")
                     
@@ -607,12 +629,19 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
             # Fallback to manual implementation
             try:
                 # Extract features and batch labels
-                if 'X' in adata.obsm and adata.obsm['X'].shape[1] <= 100:
-                    features_for_lisi = adata.obsm['X']
-                elif use_rep in adata.obsm:
-                    features_for_lisi = adata.obsm[use_rep]
+                if 'X_spectral' in adata.obsm and adata.obsm['X_spectral'].shape[1] <= 100:
+                    features_for_lisi = adata.obsm['X_spectral']
+                elif 'X_harmony' in adata.obsm:
+                    features_for_lisi = adata.obsm['X_harmony']
+                elif 'X_pca' in adata.obsm:
+                    features_for_lisi = adata.obsm['X_pca']
                 else:
                     features_for_lisi = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
+                    # If using full feature space, sample to avoid memory issues
+                    if features_for_lisi.shape[1] > 100:
+                        print(f"      ⚠️  Using high-dimensional features ({features_for_lisi.shape[1]}D), this may be slow")
+                        # Use only first 50 dimensions for speed
+                        features_for_lisi = features_for_lisi[:, :50]
                 
                 batch_labels = adata.obs[batch_key].values
                 
