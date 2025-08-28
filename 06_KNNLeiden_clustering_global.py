@@ -1444,13 +1444,12 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"   📊 Compression ratio: {features.shape[1]}/{reduced_features.shape[1]} = {features.shape[1]/reduced_features.shape[1]:.1f}x")
         
         # Use the original adata (which may have Harmony corrections) instead of creating new one
-        # Just update the main .X with reduced features
-        adata.X = reduced_features.astype('float32')
-        
+        # Keep original .X intact, reduced features are already in adata.obsm['X_spectral']
         # Store original features in .obsm for reference  
         adata.obsm['X_original'] = features.astype('float32')
         
-        # The adata already has all metadata and any batch corrections (Harmony)
+        # The adata already has all metadata and batch corrections (Harmony)
+        # X_spectral contains the final reduced+corrected features
         adata_reduced = adata
         
         reduction_metrics = {
