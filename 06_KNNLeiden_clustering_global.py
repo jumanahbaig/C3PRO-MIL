@@ -1036,13 +1036,13 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             if adata.n_obs > 200000:
                 print(f"         Mega dataset: using batch processing for spectral embedding...")
                 
-                # Determine batch size based on available memory
+                # Determine batch size based on available memory - much smaller for stability
                 if adata.n_obs > 500000:
-                    batch_size = 50000  # Very conservative for 500K+ cells
+                    batch_size = 25000  # Very small batches for mega datasets
                 elif adata.n_obs > 300000:
-                    batch_size = 75000  # Conservative for 300K+ cells
+                    batch_size = 30000  # Small batches for large datasets
                 else:
-                    batch_size = 100000  # For 200K-300K cells
+                    batch_size = 40000  # Moderate batches for medium datasets
                 
                 print(f"         Processing {adata.n_obs:,} cells in batches of {batch_size:,}")
                 
@@ -1057,7 +1057,10 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     start_idx = batch_idx * batch_size
                     end_idx = min((batch_idx + 1) * batch_size, adata.n_obs)
                     
-                    print(f"         Processing batch {batch_idx + 1}/{n_batches}: cells {start_idx:,}-{end_idx:,}")
+                    # Memory monitoring before batch
+                    import psutil
+                    memory_before = psutil.virtual_memory().percent
+                    print(f"         Processing batch {batch_idx + 1}/{n_batches}: cells {start_idx:,}-{end_idx:,} (mem: {memory_before:.1f}%)")
                     
                     # Create batch AnnData
                     adata_batch = adata[start_idx:end_idx, :].copy()
@@ -1072,9 +1075,28 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         
                         print(f"         ✅ Batch {batch_idx + 1} completed: {batch_spectral.shape}")
                         
-                        # Clean up batch to free memory
-                        del adata_batch
+                        # Aggressive memory cleanup
+                        del adata_batch, batch_spectral
                         gc.collect()
+                        
+                        # Additional cleanup for GPU memory if available
+                        if GPU_AVAILABLE:
+                            try:
+                                import cupy as cp
+                                cp.get_default_memory_pool().free_all_blocks()
+                                cp.cuda.runtime.deviceSynchronize()
+                            except:
+                                pass
+                        
+                        # Force Python garbage collection multiple times
+                        for _ in range(3):
+                            gc.collect()
+                        
+                        # Memory status update every 5 batches
+                        if (batch_idx + 1) % 5 == 0:
+                            import psutil
+                            memory_percent = psutil.virtual_memory().percent
+                            print(f"         📊 Memory usage after batch {batch_idx + 1}: {memory_percent:.1f}%")
                         
                     except Exception as batch_e:
                         print(f"         ❌ Batch {batch_idx + 1} failed: {batch_e}")
