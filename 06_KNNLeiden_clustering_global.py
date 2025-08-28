@@ -1303,107 +1303,25 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     print(f"       📊 Data type: {spectral_features.dtype}")
     
     try:
-        if SNAPATAC2_AVAILABLE:
-            print(f"       🚀 Using SnapATAC2 neighbors computation...")
-            
-            # Simple approach: SnapATAC2 automatically uses X_spectral if available
-            # This follows the standard SnapATAC2 workflow: spectral -> knn -> leiden
-            print(f"       📊 adata.shape: {adata.shape}")
-            print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
-            print(f"       📊 X_spectral shape: {adata.obsm['X_spectral'].shape}")
-            print(f"       📊 X_spectral type: {type(adata.obsm['X_spectral'])}")
-            print(f"       📊 X_spectral dtype: {adata.obsm['X_spectral'].dtype}")
-            print(f"       📊 adata.X type: {type(adata.X)}")
-            print(f"       📊 adata.X dtype: {adata.X.dtype}")
-            
-            # Debug: Let's ensure data format compatibility
-            try:
-                # Make sure X_spectral is in proper format
-                x_spectral = adata.obsm['X_spectral']
-                if not isinstance(x_spectral, np.ndarray):
-                    print(f"       🔄 Converting X_spectral to numpy array...")
-                    x_spectral = np.array(x_spectral)
-                    adata.obsm['X_spectral'] = x_spectral
-                
-                # Ensure it's contiguous and float32
-                if not x_spectral.flags['C_CONTIGUOUS']:
-                    print(f"       🔄 Making X_spectral contiguous...")
-                    x_spectral = np.ascontiguousarray(x_spectral)
-                    adata.obsm['X_spectral'] = x_spectral
-                
-                if x_spectral.dtype != np.float32:
-                    print(f"       🔄 Converting X_spectral to float32...")
-                    x_spectral = x_spectral.astype(np.float32)
-                    adata.obsm['X_spectral'] = x_spectral
-                
-                print(f"       📊 Final X_spectral: shape={x_spectral.shape}, dtype={x_spectral.dtype}, contiguous={x_spectral.flags['C_CONTIGUOUS']}")
-                
-                # Standard SnapATAC2 approach - just call snap.pp.knn()
-                print(f"       🔄 Running snap.pp.knn(n_neighbors={k_neighbors})...")
-                snap.pp.knn(adata, n_neighbors=k_neighbors)
-                
-                print(f"       ✅ SnapATAC2 neighbors computed successfully")
-                print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
-                print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
-                method = "SnapATAC2"
-                
-            except Exception as snap_e:
-                print(f"       ❌ SnapATAC2 knn failed even with format fixes: {snap_e}")
-                raise snap_e  # Force failure - we need SnapATAC2 to work
-            
-        elif use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"       🚀 Using GPU neighbors computation...")
-            
-            # Create AnnData with reduced features in .X
-            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
-            for col in ['slide_name']:
-                if col in adata.obs.columns:
-                    adata_for_neighbors.obs[col] = adata.obs[col].values
-            
-            import rapids_singlecell as rsc
-            rsc.pp.neighbors(
-                adata_for_neighbors,
-                n_neighbors=k_neighbors,
-                metric='euclidean'
-            )
-            
-            # Transfer back to main adata
-            if 'neighbors' in adata_for_neighbors.uns:
-                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
-            for key in ['connectivities', 'distances']:
-                if key in adata_for_neighbors.obsp:
-                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
-            
-            adata.obsm['X_spectral'] = spectral_features.astype('float32')
-            method = "GPU"
-            
-        else:
-            print(f"       💾 Using CPU neighbors computation...")
-            
-            # Create AnnData with reduced features in .X for scanpy
-            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
-            for col in ['slide_name']:
-                if col in adata.obs.columns:
-                    adata_for_neighbors.obs[col] = adata.obs[col].values
-            
-            # Use scanpy neighbors on reduced features
-            sc.pp.neighbors(
-                adata_for_neighbors,
-                n_neighbors=k_neighbors,
-                use_rep='X',  # Explicitly use .X (our reduced features)
-                metric='euclidean',
-                copy=False
-            )
-            
-            # Transfer back to main adata
-            if 'neighbors' in adata_for_neighbors.uns:
-                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
-            for key in ['connectivities', 'distances']:
-                if key in adata_for_neighbors.obsp:
-                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
-            
-            adata.obsm['X_spectral'] = spectral_features.astype('float32')
-            method = "CPU"
+        # Use scanpy for KNN on PCA features - more reliable and iLISI compatible
+        print(f"       🚀 Using scanpy neighbors computation on PCA features...")
+        print(f"       📊 adata.shape: {adata.shape}")
+        print(f"       📊 Available obsm keys: {list(adata.obsm.keys())}")
+        print(f"       📊 X_spectral (PCA) shape: {adata.obsm['X_spectral'].shape}")
+        
+        # Use scanpy neighbors on the PCA-reduced features
+        sc.pp.neighbors(
+            adata,
+            n_neighbors=k_neighbors,
+            use_rep='X_spectral',  # Use our PCA features
+            metric='euclidean',
+            copy=False
+        )
+        
+        print(f"       ✅ Scanpy neighbors computed successfully")
+        print(f"       📊 Neighbor structures created: {'neighbors' in adata.uns}")
+        print(f"       📊 Graph matrices: {list(adata.obsp.keys())}")
+        method = "Scanpy_on_PCA"
         
         neighbors_time = time.time() - start_time
         print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
@@ -1701,35 +1619,18 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     start_time = time.time()
     
     try:
-        if SNAPATAC2_AVAILABLE:
-            print(f"      🚀 Using SnapATAC2 Leiden clustering...")
-            
-            # Standard SnapATAC2 approach - just call snap.tl.leiden()
-            snap.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
-            method = "SnapATAC2"
-            
-        elif use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"      🚀 Using GPU Leiden clustering...")
-            
-            # Use rapids for GPU clustering
-            import rapids_singlecell as rsc
-            rsc.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
-            method = "GPU"
-            
-        else:
-            print(f"      💾 Using CPU Leiden clustering...")
-            
-            # Standard scanpy leiden
-            sc.tl.leiden(
-                adata,
-                resolution=resolution,
-                key_added='global_leiden',
-                n_iterations=10
-            )
-            leiden_labels = adata.obs['global_leiden'].astype(int).values
-            method = "CPU"
+        # Use scanpy Leiden clustering - more reliable and compatible
+        print(f"      🚀 Using scanpy Leiden clustering...")
+        
+        # Standard scanpy leiden on the KNN graph
+        sc.tl.leiden(
+            adata,
+            resolution=resolution,
+            key_added='global_leiden',
+            n_iterations=10
+        )
+        leiden_labels = adata.obs['global_leiden'].astype(int).values
+        method = "Scanpy"
         
         clustering_time = time.time() - start_time
         
