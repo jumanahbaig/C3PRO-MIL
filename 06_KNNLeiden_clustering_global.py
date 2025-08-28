@@ -1342,8 +1342,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     snap.pp.mnc_correct(
                         adata,
                         batch='slide_name',        # Correct by slide
-                        key_added='X_spectral',    # Replace original embedding
-                        use_gpu=use_gpu
+                        key_added='X_spectral'     # Replace original embedding
+                        # Note: use_gpu parameter not supported in this version
                     )
                     print(f"         ✅ Batch correction applied for {unique_slides} slides")
                     method = f"{method}_BatchCorrected"
@@ -1417,10 +1417,14 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     try:
         if SNAPATAC2_AVAILABLE:
             print(f"   🚀 Using SnapATAC2 neighbors computation...")
+            # SnapATAC2 knn needs the reduced features in .X
+            if 'X_spectral' in adata.obsm:
+                # Copy spectral features to main .X for knn computation
+                adata.X = adata.obsm['X_spectral'].copy()
+            
             snap.pp.knn(
                 adata,
                 n_neighbors=k_neighbors
-                # Note: SnapATAC2 knn uses the main .X matrix by default
             )
             method = "SnapATAC2"
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
