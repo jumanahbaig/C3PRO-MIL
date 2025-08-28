@@ -295,8 +295,7 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         fig, ax = plt.subplots(figsize=(10, 8))
         
         # Get UMAP coordinates and cluster labels
-        umap_coords = adata_viz.obsm['X_umap']
-        cluster_labels = adata_viz.obs['global_leiden'].astype(int)
+        cluster_labels = adata.obs['global_leiden'].astype(int)
         
         # Create scatter plot
         unique_clusters = np.unique(cluster_labels)
@@ -572,45 +571,52 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
             print(f"      🚀 Computing iLISI on GPU...")
             # Use ilisi_graph for graph-based computation
             try:
-                ilisi_score = ilisi_graph(
-                adata=adata,
-                batch_key=batch_key,
-                label_key=label_key,
-                k=k_neighbors,
-                use_rep='X',  # Use the main expression matrix
-                verbose=False
-            )
-            except Exception as e:
-                print(f"      ⚠️  ilisi_graph failed: {e}, trying lisi...")
-                ilisi_score = lisi(
+                # Try scib.metrics.ilisi_graph first
+                ilisi_score = scib.metrics.ilisi_graph(
                     adata=adata,
                     batch_key=batch_key,
                     label_key=label_key,
                     k=k_neighbors,
-                    use_rep='X',
-                    verbose=False
+                    use_rep='X'  # Use the main expression matrix
                 )
+            except Exception as e:
+                print(f"      ⚠️  ilisi_graph failed: {e}, trying lisi...")
+                try:
+                    # Try scib.metrics.lisi
+                    ilisi_score = scib.metrics.lisi(
+                        adata=adata,
+                        batch_key=batch_key,
+                        label_key=label_key,
+                        k=k_neighbors,
+                        use_rep='X'
+                    )
+                except Exception as e2:
+                    print(f"      ⚠️  scib.metrics.lisi also failed: {e2}")
+                    raise e2
         else:
             print(f"      💾 Computing iLISI on CPU...")
             try:
-                ilisi_score = lisi(
+                # Try scib.metrics.lisi first
+                ilisi_score = scib.metrics.lisi(
                     adata=adata,
                     batch_key=batch_key,
                     label_key=label_key,
                     k=k_neighbors,
-                    use_rep='X',
-                    verbose=False
+                    use_rep='X'
                 )
             except Exception as e:
                 print(f"      ⚠️  lisi failed: {e}, trying ilisi_graph...")
-                ilisi_score = ilisi_graph(
-                adata=adata,
-                batch_key=batch_key,
-                label_key=label_key,
-                k=k_neighbors,
-                use_rep='X',
-                verbose=False
-            )
+                try:
+                    ilisi_score = scib.metrics.ilisi_graph(
+                        adata=adata,
+                        batch_key=batch_key,
+                        label_key=label_key,
+                        k=k_neighbors,
+                        use_rep='X'
+                    )
+                except Exception as e2:
+                    print(f"      ⚠️  Both iLISI methods failed: {e}, {e2}")
+                    raise e2
         
         computation_time = time.time() - start_time
         
