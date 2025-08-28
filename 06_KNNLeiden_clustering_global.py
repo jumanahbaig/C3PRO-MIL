@@ -204,7 +204,55 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
             
         # Check if features need sampling for UMAP (too many points can be slow)
         n_samples = len(features_for_umap)
-        if n_samples > 100000:
+        original_features = features_for_umap
+        original_adata = adata
+        
+        # Intelligent sampling for very large datasets to improve visualization
+        if n_samples > 200000:
+            print(f"         ⚠️  Very large dataset ({n_samples:,} points), sampling for better visualization")
+            
+            # Sample proportionally from each cluster for balanced representation
+            cluster_labels = adata.obs['global_leiden'].astype(int) if 'global_leiden' in adata.obs else None
+            
+            if cluster_labels is not None:
+                # Sample up to 100K points total, proportionally from each cluster
+                max_points = 100000
+                unique_clusters = np.unique(cluster_labels)
+                
+                sampled_indices = []
+                for cluster_id in unique_clusters:
+                    cluster_mask = cluster_labels == cluster_id
+                    cluster_indices = np.where(cluster_mask)[0]
+                    cluster_size = len(cluster_indices)
+                    
+                    # Proportional sampling, but ensure each cluster has at least 100 points if possible
+                    target_size = max(100, int(max_points * cluster_size / n_samples))
+                    target_size = min(target_size, cluster_size)  # Don't oversample
+                    
+                    if target_size < cluster_size:
+                        cluster_sample = np.random.choice(cluster_indices, target_size, replace=False)
+                    else:
+                        cluster_sample = cluster_indices
+                    
+                    sampled_indices.extend(cluster_sample)
+                
+                sampled_indices = np.array(sampled_indices)
+                print(f"         📊 Sampled {len(sampled_indices):,} points from {len(unique_clusters)} clusters")
+                
+                # Update features and adata for UMAP
+                features_for_umap = features_for_umap[sampled_indices]
+                adata = adata[sampled_indices].copy()
+                n_samples = len(sampled_indices)
+            else:
+                print(f"         📊 No cluster labels available, using random sampling")
+                # Random sampling as fallback
+                max_points = 100000
+                sampled_indices = np.random.choice(n_samples, max_points, replace=False)
+                features_for_umap = features_for_umap[sampled_indices]
+                adata = adata[sampled_indices].copy()
+                n_samples = max_points
+        
+        elif n_samples > 100000:
             print(f"         ⚠️  Large dataset ({n_samples:,} points), UMAP may be slow")
         
         # Try GPU-accelerated UMAP first
@@ -214,11 +262,12 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 # Move data to GPU
                 features_gpu = cp.asarray(features_for_umap.astype('float32'))
                 
-                # Create GPU UMAP
+                # Create GPU UMAP with better parameters for large datasets
                 umap_gpu = cuUMAP(
                     n_components=2,
-                    n_neighbors=15,
-                    min_dist=0.1,
+                    n_neighbors=30,  # Plus de voisins pour plus de structure locale
+                    min_dist=0.0,   # Distance minimale réduite pour plus de compacité
+                    spread=1.0,     # Contrôle l'étalement global
                     random_state=42,
                     verbose=False
                 )
@@ -251,8 +300,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 # Create a copy of adata for UMAP (to avoid modifying original)
                 adata_viz = adata.copy()
                 
-                # Generate UMAP embedding with SnapATAC2
-                snap.tl.umap(adata_viz)
+                # Generate UMAP embedding with SnapATAC2 and optimized parameters
+                snap.tl.umap(adata_viz, n_neighbors=30, min_dist=0.0, spread=1.0)
                 
                 if 'X_umap' in adata_viz.obsm:
                     umap_coords = adata_viz.obsm['X_umap']
@@ -273,8 +322,9 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
                 from umap import UMAP
                 reducer = UMAP(
                     n_components=2, 
-                    n_neighbors=15, 
-                    min_dist=0.1, 
+                    n_neighbors=30,  # Plus de voisins pour plus de structure
+                    min_dist=0.0,   # Distance minimale pour plus de compacité
+                    spread=1.0,     # Contrôle l'étalement
                     random_state=42,
                     verbose=False
                 )
@@ -294,7 +344,7 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(10, 8))
         
-        # Get UMAP coordinates and cluster labels
+        # Get UMAP coordinates and cluster labels (use the sampled adata)
         cluster_labels = adata.obs['global_leiden'].astype(int)
         
         # Create scatter plot
