@@ -1010,7 +1010,16 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         
         # Step 1: Feature selection (REQUIRED before spectral!)
         print(f"      📊 Feature selection...")
-        n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
+        
+        # Adaptive feature selection based on dataset size
+        if adata.n_obs > 500000:  # Very large dataset
+            n_features_to_select = min(features.shape[1], 2000)
+            print(f"         Large dataset detected ({adata.n_obs:,} cells) - using conservative {n_features_to_select} features")
+        elif adata.n_obs > 100000:  # Large dataset  
+            n_features_to_select = min(features.shape[1], 5000)
+            print(f"         Medium-large dataset ({adata.n_obs:,} cells) - using {n_features_to_select} features")
+        else:
+            n_features_to_select = min(features.shape[1], 10000)
         
         # Temporarily suppress SnapATAC2 logs during feature selection
         old_level = logging.getLogger().level
@@ -1018,14 +1027,38 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         snap.pp.select_features(adata, n_features=n_features_to_select)
         logging.getLogger().setLevel(old_level)
         
-        # Step 2: Spectral embedding (dimensionality reduction)
+        # Step 2: Spectral embedding (dimensionality reduction) with large dataset parameters
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
+        print(f"         Dataset size: {adata.n_obs:,} cells, Selected features: {n_features_to_select}")
         
-        snap.tl.spectral(
-            adata, 
-            n_comps=n_components,
-            random_state=42
-        )
+        try:
+            # For large datasets, use specific parameters to avoid ARPACK issues
+            if adata.n_obs > 100000:
+                print(f"         Using large dataset mode for spectral embedding...")
+                snap.tl.spectral(
+                    adata, 
+                    n_comps=n_components,
+                    random_state=42,
+                    # Large dataset specific parameters
+                    n_iterations=10,  # Reduce iterations for stability
+                    eigen_solver='lobpcg'  # More stable for large datasets
+                )
+            else:
+                snap.tl.spectral(
+                    adata, 
+                    n_comps=n_components,
+                    random_state=42
+                )
+        except Exception as e:
+            if "eigen_solver" in str(e) or "lobpcg" in str(e):
+                print(f"         LOBPCG failed, trying with default parameters...")
+                snap.tl.spectral(
+                    adata, 
+                    n_comps=n_components,
+                    random_state=42
+                )
+            else:
+                raise e
         
         # Detect if GPU was used based on data location
         if use_gpu and GPU_AVAILABLE:
