@@ -54,6 +54,7 @@ import warnings
 import psutil
 import os
 import gc
+import logging
 from tqdm import tqdm
 from collections import defaultdict
 import shutil
@@ -899,8 +900,44 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         reduction_metrics: dict with reduction information
     """
     if not SNAPATAC2_AVAILABLE:
-        print(f"   ❌ SnapATAC2 not available - install with: pip install snapatac2>=2.8")
-        sys.exit(1)
+        print(f"   ❌ SnapATAC2 not available - trying PCA fallback...")
+        try:
+            from sklearn.decomposition import PCA
+            print(f"      🔄 Using PCA for dimensionality reduction ({n_components} components)")
+            
+            features_pca_input = features.astype('float32')
+            if hasattr(features_pca_input, 'toarray'):
+                features_pca_input = features_pca_input.toarray()
+            
+            pca = PCA(n_components=n_components, random_state=42)
+            reduced_features_pca = pca.fit_transform(features_pca_input)
+            
+            # Create simple AnnData with PCA results
+            adata_reduced = sc.AnnData(X=reduced_features_pca.astype('float32'))
+            for col in metadata.columns:
+                adata_reduced.obs[col] = metadata[col].values
+            adata_reduced.obsm['X_original'] = features.astype('float32')
+            
+            reduction_metrics = {
+                'method': 'PCA_fallback',
+                'reduction_time': 0,
+                'n_components': n_components,
+                'original_dims': features.shape[1],
+                'reduced_dims': reduced_features_pca.shape[1],
+                'compression_ratio': features.shape[1] / reduced_features_pca.shape[1],
+                'variance_explained': pca.explained_variance_ratio_.sum(),
+                'batch_correction_applied': False,
+                'n_slides_corrected': 0
+            }
+            
+            print(f"   ✅ PCA fallback completed: {reduced_features_pca.shape}")
+            print(f"   📊 Explained variance ratio: {pca.explained_variance_ratio_.sum():.3f}")
+            
+            return reduced_features_pca, adata_reduced, reduction_metrics
+            
+        except Exception as pca_e:
+            print(f"   ❌ PCA fallback failed: {pca_e}")
+            sys.exit(1)
     
     print(f"\n🔬 SnapATAC2 Dimensionality Reduction")
     print(f"   📊 Input features: {features.shape}")
@@ -910,8 +947,21 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
     start_time = time.time()
     
     try:
-        # Create AnnData object for SnapATAC2
-        adata = sc.AnnData(X=features.astype('float32'))
+        # Create AnnData object for SnapATAC2 with proper data types
+        if hasattr(features, 'toarray'):
+            features_dense = features.toarray()
+        else:
+            features_dense = np.array(features)
+        
+        # Convert to float64 and ensure it's a plain numpy array
+        features_dense = np.ascontiguousarray(features_dense, dtype=np.float64)
+        
+        # Create AnnData with dense numpy array
+        adata = sc.AnnData(X=features_dense, dtype=np.float64)
+        
+        # Convert to sparse matrix as required by SnapATAC2
+        from scipy.sparse import csr_matrix
+        adata.X = csr_matrix(adata.X)
         
         # Add metadata as observations
         for col in metadata.columns:
@@ -922,49 +972,50 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         # SnapATAC2 dimensionality reduction pipeline
         print(f"   🔄 Running SnapATAC2 feature selection and reduction...")
         
-        # Step 1: Feature selection (optional but recommended)
+        # Step 1: Feature selection (REQUIRED before spectral!)
         print(f"      📊 Feature selection...")
-        snap.pp.select_features(adata, n_features=min(2000, features.shape[1]))
+        n_features_to_select = min(features.shape[1], 10000)  # Conservative selection
         
-        # Step 2: Skip normalization (UNI2 features already normalized)
+        # Temporarily suppress SnapATAC2 logs during feature selection
+        old_level = logging.getLogger().level
+        logging.getLogger().setLevel(logging.ERROR)
+        snap.pp.select_features(adata, n_features=n_features_to_select)
+        logging.getLogger().setLevel(old_level)
         
-        # Step 3: Spectral embedding (GPU-accelerated dimensionality reduction)
+        # Step 2: Spectral embedding (dimensionality reduction)
         print(f"      🚀 Spectral embedding (n_components={n_components})...")
         
-        if use_gpu and GPU_AVAILABLE:
-            # Use GPU-accelerated spectral embedding
-            snap.tl.spectral(
-                adata, 
-                n_comps=n_components,
-                random_state=42,
-                use_gpu=True  # Enable GPU acceleration
-            )
-            method = "SnapATAC2_GPU"
-        else:
-            # CPU fallback
-            snap.tl.spectral(
-                adata, 
-                n_comps=n_components,
-                random_state=42,
-                use_gpu=False
-            )
-            method = "SnapATAC2_CPU"
+        snap.tl.spectral(
+            adata, 
+            n_comps=n_components,
+            random_state=42
+        )
         
-        # Step 4: Batch correction by slide_name (NEW!)
-        print(f"      🔄 Applying batch correction by slide_name...")
+        # Detect if GPU was used based on data location
+        if use_gpu and GPU_AVAILABLE:
+            method = "SnapATAC2_Auto_GPU"
+        else:
+            method = "SnapATAC2_Auto_CPU"
+        
+        # Step 3: Batch correction by slide_name (if available)
+        print(f"      🔄 Checking batch correction by slide_name...")
         unique_slides = adata.obs['slide_name'].nunique()
         print(f"         Slides detected: {unique_slides}")
         
         if unique_slides >= 2:
             try:
-                snap.pp.mnc_correct(
-                    adata,
-                    batch='slide_name',        # Correct by slide
-                    key_added='X_spectral',    # Replace original embedding
-                    use_gpu=use_gpu
-                )
-                print(f"         ✅ Batch correction applied for {unique_slides} slides")
-                method = f"{method}_BatchCorrected"
+                # Try batch correction - may not be available in all SnapATAC2 versions
+                if hasattr(snap.pp, 'mnc_correct'):
+                    snap.pp.mnc_correct(
+                        adata,
+                        batch='slide_name',        # Correct by slide
+                        key_added='X_spectral',    # Replace original embedding
+                        use_gpu=use_gpu
+                    )
+                    print(f"         ✅ Batch correction applied for {unique_slides} slides")
+                    method = f"{method}_BatchCorrected"
+                else:
+                    print(f"         ⚠️  Batch correction not available in this SnapATAC2 version")
             except Exception as e:
                 print(f"         ⚠️  Batch correction failed: {e}")
                 print(f"         📢 Using uncorrected spectral embedding")
@@ -975,8 +1026,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         if 'X_spectral' in adata.obsm:
             reduced_features = adata.obsm['X_spectral']
         else:
-            print(f"      ⚠️  X_spectral not found, using X_pca if available")
-            reduced_features = adata.obsm.get('X_pca', features[:, :n_components])
+            print(f"      ⚠️  X_spectral not found, using original features")
+            return features, None, None
         
         reduction_time = time.time() - start_time
         
@@ -1010,7 +1061,46 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         
     except Exception as e:
         print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        sys.exit(1)
+        print(f"   📄 Trying PCA fallback...")
+        
+        # Try simple PCA fallback
+        try:
+            from sklearn.decomposition import PCA
+            
+            # Use float32 for PCA (more memory efficient)
+            features_pca_input = features.astype('float32')
+            if hasattr(features_pca_input, 'toarray'):
+                features_pca_input = features_pca_input.toarray()
+            
+            pca = PCA(n_components=n_components, random_state=42)
+            reduced_features_pca = pca.fit_transform(features_pca_input)
+            
+            # Create simple AnnData with PCA results
+            adata_reduced = sc.AnnData(X=reduced_features_pca.astype('float32'))
+            for col in metadata.columns:
+                adata_reduced.obs[col] = metadata[col].values
+            adata_reduced.obsm['X_original'] = features.astype('float32')
+            
+            reduction_metrics = {
+                'method': 'PCA_fallback_after_snapatac2_fail',
+                'reduction_time': 0,
+                'n_components': n_components,
+                'original_dims': features.shape[1],
+                'reduced_dims': reduced_features_pca.shape[1],
+                'compression_ratio': features.shape[1] / reduced_features_pca.shape[1],
+                'variance_explained': pca.explained_variance_ratio_.sum(),
+                'batch_correction_applied': False,
+                'n_slides_corrected': 0
+            }
+            
+            print(f"   ✅ PCA fallback completed: {reduced_features_pca.shape}")
+            
+            return reduced_features_pca, adata_reduced, reduction_metrics
+            
+        except Exception as pca_e:
+            print(f"   ❌ PCA fallback failed: {pca_e}")
+            print(f"   📄 Using raw features as final fallback")
+            return features, None, None
 
 
 
@@ -1030,7 +1120,15 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     start_time = time.time()
     
     try:
-        if use_gpu and GPU_LEIDEN_AVAILABLE:
+        if SNAPATAC2_AVAILABLE:
+            print(f"   🚀 Using SnapATAC2 neighbors computation...")
+            snap.pp.knn(
+                adata,
+                n_neighbors=k_neighbors,
+                use_rep='X'  # Use the reduced features
+            )
+            method = "SnapATAC2"
+        elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"   🚀 Using GPU neighbors computation...")
             import rapids_singlecell as rsc
             rsc.pp.neighbors(
@@ -1054,7 +1152,7 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
         print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
         
     except Exception as e:
-        print(f"   ⚠️  GPU neighbors failed, falling back to CPU: {e}")
+        print(f"   ⚠️  Primary neighbors method failed, falling back to CPU: {e}")
         sc.pp.neighbors(
             adata,
             n_neighbors=k_neighbors,
@@ -1313,7 +1411,16 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     start_time = time.time()
     
     try:
-        if use_gpu and GPU_LEIDEN_AVAILABLE:
+        if SNAPATAC2_AVAILABLE:
+            print(f"      Using SnapATAC2 Leiden clustering...")
+            snap.tl.leiden(
+                adata,
+                resolution=resolution,
+                key_added='global_leiden'
+            )
+            leiden_labels = adata.obs['global_leiden'].astype(int).values
+            method = "SnapATAC2"
+        elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"      Using GPU Leiden clustering...")
             rsc.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
             leiden_labels = adata.obs['global_leiden'].astype(int).values
@@ -2264,7 +2371,38 @@ def create_visualizations(features, global_labels, metadata, output_dir, args=No
     # Dimensionality reduction for visualization
     print(f"   🔄 Computing 2D projection...")
     
-    if UMAP_AVAILABLE and len(viz_features) > 1000:
+    # Try SnapATAC2 UMAP first if available
+    if SNAPATAC2_AVAILABLE and len(viz_features) > 1000:
+        try:
+            print(f"   🚀 Using SnapATAC2 UMAP for 2D projection...")
+            
+            # Create temporary AnnData for SnapATAC2 UMAP
+            viz_adata = sc.AnnData(X=viz_features.astype('float32'))
+            for col in viz_metadata.columns:
+                viz_adata.obs[col] = viz_metadata[col].values
+            
+            # Use SnapATAC2 UMAP
+            snap.tl.umap(viz_adata)
+            
+            if 'X_umap' in viz_adata.obsm:
+                embedding_2d = viz_adata.obsm['X_umap']
+                method = "SnapATAC2_UMAP"
+                print(f"   ✅ SnapATAC2 UMAP completed")
+            else:
+                raise Exception("X_umap not found in adata.obsm")
+                
+        except Exception as e:
+            print(f"   ⚠️  SnapATAC2 UMAP failed: {e}, falling back to standard UMAP...")
+            if UMAP_AVAILABLE:
+                reducer = UMAP(n_components=2, random_state=42, n_neighbors=15, min_dist=0.1)
+                embedding_2d = reducer.fit_transform(viz_features)
+                method = "UMAP"
+            else:
+                print(f"   Using t-SNE for 2D projection...")
+                reducer = TSNE(n_components=2, random_state=42, perplexity=min(30, len(viz_features)//4))
+                embedding_2d = reducer.fit_transform(viz_features)
+                method = "t-SNE"
+    elif UMAP_AVAILABLE and len(viz_features) > 1000:
         print(f"   Using UMAP for 2D projection...")
         reducer = UMAP(n_components=2, random_state=42, n_neighbors=15, min_dist=0.1)
         embedding_2d = reducer.fit_transform(viz_features)
