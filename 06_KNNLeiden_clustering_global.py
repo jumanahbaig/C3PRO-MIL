@@ -1488,76 +1488,164 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
     print(f"   🔗 Computing global neighbors graph (K={k_neighbors}) on reduced features...")
     start_time = time.time()
     
+    # Get the reduced features for neighbor computation
+    if 'X_spectral' in adata.obsm:
+        spectral_features = adata.obsm['X_spectral']
+        print(f"       📊 Using X_spectral features: {spectral_features.shape}")
+    else:
+        # Fallback to reduced_features from function return
+        spectral_features = reduced_features
+        print(f"       📊 Using returned reduced features: {spectral_features.shape}")
+    
+    # Ensure we have valid reduced features
+    if spectral_features.shape[1] > 100:
+        print(f"       ⚠️  Features seem unreduced ({spectral_features.shape[1]} dims), using first 50 components")
+        spectral_features = spectral_features[:, :50]
+    
+    print(f"       📊 Final features for neighbors: {spectral_features.shape}")
+    print(f"       📊 Data type: {spectral_features.dtype}")
+    
     try:
         if SNAPATAC2_AVAILABLE:
-            print(f"   🚀 Using SnapATAC2 neighbors computation...")
-            # SnapATAC2 knn needs the reduced features in .X
-            if 'X_spectral' in adata.obsm:
-                # Create a temporary AnnData with correct .X for SnapATAC2
-                spectral_features = adata.obsm['X_spectral']
-                print(f"       📊 Spectral features shape: {spectral_features.shape}")
-                print(f"       📊 Data type: {spectral_features.dtype}")
-                
-                # Create temporary AnnData with reduced features as .X
-                adata_temp = sc.AnnData(X=spectral_features.astype('float32'))
-                # Copy obs data
-                adata_temp.obs = adata.obs.copy()
-                
-                snap.pp.knn(
-                    adata_temp,
-                    n_neighbors=k_neighbors
-                )
-                
-                # Copy back the connectivities and distances to original adata
-                adata.uns.update(adata_temp.uns)
-                adata.obsp.update(adata_temp.obsp)
-                print(f"       ✅ SnapATAC2 knn completed and copied back")
-            else:
-                print(f"       ⚠️  X_spectral not found in adata.obsm, using current .X")
-                snap.pp.knn(
-                    adata,
-                    n_neighbors=k_neighbors
-                )
+            print(f"       🚀 Using SnapATAC2 neighbors computation...")
+            
+            # Create a clean AnnData object with reduced features as .X
+            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
+            # Copy essential obs data
+            for col in ['slide_name']:
+                if col in adata.obs.columns:
+                    adata_for_neighbors.obs[col] = adata.obs[col].values
+            
+            print(f"       📊 Clean AnnData for neighbors: {adata_for_neighbors.shape}")
+            
+            # Compute neighbors with SnapATAC2
+            snap.pp.knn(
+                adata_for_neighbors,
+                n_neighbors=k_neighbors
+            )
+            
+            # Transfer neighbor information back to main adata
+            # Copy the computed graph structures
+            if 'neighbors' in adata_for_neighbors.uns:
+                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
+            
+            # Copy connectivity and distance matrices
+            for key in ['connectivities', 'distances']:
+                if key in adata_for_neighbors.obsp:
+                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
+            
+            # Ensure the reduced features are stored as the representation used for neighbors
+            adata.obsm['X_spectral'] = spectral_features.astype('float32')
+            
+            print(f"       ✅ SnapATAC2 neighbors computed and transferred")
             method = "SnapATAC2"
+            
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"   🚀 Using GPU neighbors computation...")
+            print(f"       🚀 Using GPU neighbors computation...")
+            
+            # Create AnnData with reduced features in .X
+            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
+            for col in ['slide_name']:
+                if col in adata.obs.columns:
+                    adata_for_neighbors.obs[col] = adata.obs[col].values
+            
             import rapids_singlecell as rsc
             rsc.pp.neighbors(
-                adata,
+                adata_for_neighbors,
                 n_neighbors=k_neighbors,
                 metric='euclidean'
             )
+            
+            # Transfer back to main adata
+            if 'neighbors' in adata_for_neighbors.uns:
+                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
+            for key in ['connectivities', 'distances']:
+                if key in adata_for_neighbors.obsp:
+                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
+            
+            adata.obsm['X_spectral'] = spectral_features.astype('float32')
             method = "GPU"
+            
         else:
-            print(f"   💾 Using CPU neighbors computation...")
+            print(f"       💾 Using CPU neighbors computation...")
+            
+            # Create AnnData with reduced features in .X for scanpy
+            adata_for_neighbors = sc.AnnData(X=spectral_features.astype('float32'))
+            for col in ['slide_name']:
+                if col in adata.obs.columns:
+                    adata_for_neighbors.obs[col] = adata.obs[col].values
+            
+            # Use scanpy neighbors on reduced features
             sc.pp.neighbors(
-                adata,
+                adata_for_neighbors,
                 n_neighbors=k_neighbors,
-                method='umap',
+                use_rep='X',  # Explicitly use .X (our reduced features)
                 metric='euclidean',
                 copy=False
             )
+            
+            # Transfer back to main adata
+            if 'neighbors' in adata_for_neighbors.uns:
+                adata.uns['neighbors'] = adata_for_neighbors.uns['neighbors'].copy()
+            for key in ['connectivities', 'distances']:
+                if key in adata_for_neighbors.obsp:
+                    adata.obsp[key] = adata_for_neighbors.obsp[key].copy()
+            
+            adata.obsm['X_spectral'] = spectral_features.astype('float32')
             method = "CPU"
         
         neighbors_time = time.time() - start_time
         print(f"   ✅ Global neighbors computed in {neighbors_time:.1f}s ({method})")
         
     except Exception as e:
-        print(f"   ⚠️  Primary neighbors method failed, falling back to CPU: {e}")
-        sc.pp.neighbors(
-            adata,
-            n_neighbors=k_neighbors,
-            method='umap',
-            metric='euclidean',
-            copy=False
-        )
-        neighbors_time = time.time() - start_time
-        print(f"   ✅ CPU neighbors computed in {neighbors_time:.1f}s")
+        print(f"   ❌ All neighbor methods failed: {e}")
+        print(f"   🔄 Using minimal fallback approach...")
+        
+        # Minimal fallback: basic scanpy neighbors on a small subset of features
+        try:
+            # Use just the first 30 components to ensure it works
+            minimal_features = spectral_features[:, :min(30, spectral_features.shape[1])]
+            adata_minimal = sc.AnnData(X=minimal_features.astype('float32'))
+            
+            # Basic scanpy neighbors without any special parameters
+            sc.pp.neighbors(
+                adata_minimal,
+                n_neighbors=min(k_neighbors, 15),  # Reduce k_neighbors if necessary
+                use_rep='X',
+                copy=False
+            )
+            
+            # Transfer minimal results back
+            if 'neighbors' in adata_minimal.uns:
+                adata.uns['neighbors'] = adata_minimal.uns['neighbors'].copy()
+            for key in ['connectivities', 'distances']:
+                if key in adata_minimal.obsp:
+                    adata.obsp[key] = adata_minimal.obsp[key].copy()
+            
+            adata.obsm['X_spectral'] = spectral_features.astype('float32')
+            method = "Minimal_CPU_Fallback"
+            neighbors_time = time.time() - start_time
+            print(f"   ✅ Minimal fallback neighbors computed in {neighbors_time:.1f}s")
+            
+        except Exception as fallback_e:
+            print(f"   ❌ Even fallback failed: {fallback_e}")
+            print(f"   🛑 Cannot proceed without neighbor graph")
+            raise fallback_e
     
     # Store reduction metrics in adata
     adata.uns['reduction_metrics'] = reduction_metrics
     adata.uns['neighbors_time'] = neighbors_time
     adata.uns['neighbors_method'] = method
+    
+    # Verify the final adata has what we need
+    print(f"   🔍 Final adata verification:")
+    print(f"       Shape: {adata.shape}")
+    print(f"       .X shape: {adata.X.shape}")
+    if 'X_spectral' in adata.obsm:
+        print(f"       .obsm['X_spectral'] shape: {adata.obsm['X_spectral'].shape}")
+    print(f"       Neighbors computed: {'neighbors' in adata.uns}")
+    if 'connectivities' in adata.obsp:
+        print(f"       Connectivity matrix: {adata.obsp['connectivities'].shape}")
     
     return adata
 
@@ -1809,11 +1897,24 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
     print(f"   Global Leiden Clustering (resolution={resolution})")
     print(f"   Processing {adata.n_obs:,} tiles")
     
+    # Verify that neighbors have been computed
+    if 'neighbors' not in adata.uns:
+        print(f"      ❌ No neighbor graph found in adata.uns")
+        raise ValueError("Neighbor graph must be computed before clustering")
+    
+    if 'connectivities' not in adata.obsp:
+        print(f"      ❌ No connectivity matrix found in adata.obsp")
+        raise ValueError("Connectivity matrix must be computed before clustering")
+    
+    print(f"      ✅ Neighbor graph verified: {adata.obsp['connectivities'].shape}")
+    
     start_time = time.time()
     
     try:
         if SNAPATAC2_AVAILABLE:
-            print(f"      Using SnapATAC2 Leiden clustering...")
+            print(f"      🚀 Using SnapATAC2 Leiden clustering...")
+            
+            # Ensure the graph is available for SnapATAC2
             snap.tl.leiden(
                 adata,
                 resolution=resolution,
@@ -1821,13 +1922,20 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
             )
             leiden_labels = adata.obs['global_leiden'].astype(int).values
             method = "SnapATAC2"
+            
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
-            print(f"      Using GPU Leiden clustering...")
+            print(f"      🚀 Using GPU Leiden clustering...")
+            
+            # Use rapids for GPU clustering
+            import rapids_singlecell as rsc
             rsc.tl.leiden(adata, resolution=resolution, key_added='global_leiden')
             leiden_labels = adata.obs['global_leiden'].astype(int).values
             method = "GPU"
+            
         else:
-            print(f"      Using CPU Leiden clustering...")
+            print(f"      💾 Using CPU Leiden clustering...")
+            
+            # Standard scanpy leiden
             sc.tl.leiden(
                 adata,
                 resolution=resolution,
@@ -1843,11 +1951,11 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         unique_clusters, counts = np.unique(leiden_labels, return_counts=True)
         n_clusters = len(unique_clusters)
         
-        print(f"      Global Leiden clustering completed in {clustering_time:.1f}s ({method})")
-        print(f"      Global clusters found: {n_clusters}")
-        print(f"      Largest cluster: {max(counts):,} tiles")
-        print(f"      Smallest cluster: {min(counts):,} tiles")
-        print(f"      Average cluster size: {np.mean(counts):.1f} tiles")
+        print(f"      ✅ Global Leiden clustering completed in {clustering_time:.1f}s ({method})")
+        print(f"      📊 Global clusters found: {n_clusters}")
+        print(f"      📊 Largest cluster: {max(counts):,} tiles")
+        print(f"      📊 Smallest cluster: {min(counts):,} tiles")
+        print(f"      📊 Average cluster size: {np.mean(counts):.1f} tiles")
         
         # Display real-time quality metrics
         display_realtime_clustering_metrics(leiden_labels, adata.obs, f"Global Leiden (res={resolution})")
@@ -1878,6 +1986,13 @@ def perform_global_leiden_clustering(adata, resolution=1.0, use_gpu=True):
         
     except Exception as e:
         print(f"   ❌ Global Leiden clustering failed: {e}")
+        print(f"   🔍 Debug info:")
+        print(f"      adata.shape: {adata.shape}")
+        print(f"      adata.X.shape: {adata.X.shape}")
+        print(f"      'neighbors' in uns: {'neighbors' in adata.uns}")
+        print(f"      'connectivities' in obsp: {'connectivities' in adata.obsp}")
+        if 'X_spectral' in adata.obsm:
+            print(f"      X_spectral.shape: {adata.obsm['X_spectral'].shape}")
         raise
 
 def create_cluster_mapping(metadata, global_labels, slide_cluster_mapping):
