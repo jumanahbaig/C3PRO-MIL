@@ -1117,15 +1117,15 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         # Step 1: Feature selection (REQUIRED before spectral!)
         print(f"      📊 Feature selection...")
         
-        # Force aggressive feature selection for numerical stability
+        # Use all available features since diagnostic shows they're not the problem
         if adata.n_obs > 500000:  # Very large dataset
-            n_features_to_select = 1000  # Force selection regardless of input size
-            print(f"         Mega dataset detected ({adata.n_obs:,} cells) - FORCING {n_features_to_select} features for stability")
+            n_features_to_select = features.shape[1]  # Use all 1536 features
+            print(f"         Mega dataset detected ({adata.n_obs:,} cells) - using all {n_features_to_select} features")
         elif adata.n_obs > 100000:  # Large dataset  
-            n_features_to_select = 1000  # Force selection regardless of input size
-            print(f"         Large dataset ({adata.n_obs:,} cells) - FORCING {n_features_to_select} features for stability")
+            n_features_to_select = features.shape[1]  # Use all 1536 features
+            print(f"         Large dataset ({adata.n_obs:,} cells) - using all {n_features_to_select} features")
         else:
-            n_features_to_select = min(features.shape[1], 2000)
+            n_features_to_select = min(features.shape[1], 5000)
         
         # Temporarily suppress SnapATAC2 logs during feature selection
         old_level = logging.getLogger().level
@@ -1202,8 +1202,18 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         for _ in range(3):
                             gc.collect()
                         
-                        # Memory status update every 5 batches
+                        # Clear SnapATAC2 internal state every 5 batches to prevent cumulative issues
                         if (batch_idx + 1) % 5 == 0:
+                            print(f"         🔄 Clearing SnapATAC2 internal state after batch {batch_idx + 1}...")
+                            
+                            # Force reimport SnapATAC2 to reset internal state
+                            import importlib
+                            try:
+                                importlib.reload(snap)
+                                print(f"         ✅ SnapATAC2 state cleared")
+                            except:
+                                print(f"         ⚠️  SnapATAC2 reload failed, continuing...")
+                            
                             import psutil
                             memory_percent = psutil.virtual_memory().percent
                             print(f"         📊 Memory usage after batch {batch_idx + 1}: {memory_percent:.1f}%")
