@@ -1078,25 +1078,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                         
                     except Exception as batch_e:
                         print(f"         ❌ Batch {batch_idx + 1} failed: {batch_e}")
-                        print(f"         🔄 Trying with smaller batch size...")
-                        
-                        # Try splitting this batch further
-                        mini_batch_size = batch_size // 2
-                        batch_spectral_parts = []
-                        
-                        for mini_start in range(start_idx, end_idx, mini_batch_size):
-                            mini_end = min(mini_start + mini_batch_size, end_idx)
-                            
-                            adata_mini = adata[mini_start:mini_end, :].copy()
-                            snap.tl.spectral(adata_mini, n_comps=n_components, random_state=42)
-                            batch_spectral_parts.append(adata_mini.obsm['X_spectral'])
-                            del adata_mini
-                            gc.collect()
-                        
-                        # Concatenate mini-batch results
-                        batch_spectral = np.vstack(batch_spectral_parts)
-                        all_spectral_embeddings.append(batch_spectral)
-                        print(f"         ✅ Batch {batch_idx + 1} completed with mini-batches: {batch_spectral.shape}")
+                        print(f"         🛑 NO MINI-BATCH FALLBACK - Stopping for diagnosis")
+                        print(f"         📊 Successfully processed {batch_idx} batches before failure")
+                        raise batch_e  # Force failure, no mini-batch fallback
                 
                 # Concatenate all batch results
                 print(f"         🔗 Concatenating results from {len(all_spectral_embeddings)} batches...")
@@ -1135,19 +1119,9 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     random_state=42
                 )
         except Exception as e:
-            print(f"         Spectral embedding failed with large dataset mode: {e}")
-            print(f"         Trying with even fewer features...")
-            
-            # Try with minimal features
-            if adata.n_obs > 100000:
-                # Re-select with very conservative features
-                snap.pp.select_features(adata, n_features=1000)
-                try:
-                    snap.tl.spectral(adata, n_comps=min(n_components, 20), random_state=42)
-                except:
-                    raise e  # If this fails too, let it fall back to PCA
-            else:
-                raise e
+            print(f"         ❌ SnapATAC2 spectral embedding failed: {e}")
+            print(f"         🛑 NO FALLBACKS - Stopping to diagnose the issue")
+            raise e  # Force failure, no fallbacks
         
         # Detect if GPU was used based on data location
         if use_gpu and GPU_AVAILABLE:
@@ -1219,46 +1193,8 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         
     except Exception as e:
         print(f"   ❌ SnapATAC2 reduction failed: {e}")
-        print(f"   📄 Trying PCA fallback...")
-        
-        # Try simple PCA fallback
-        try:
-            from sklearn.decomposition import PCA
-            
-            # Use float32 for PCA (more memory efficient)
-            features_pca_input = features.astype('float32')
-            if hasattr(features_pca_input, 'toarray'):
-                features_pca_input = features_pca_input.toarray()
-            
-            pca = PCA(n_components=n_components, random_state=42)
-            reduced_features_pca = pca.fit_transform(features_pca_input)
-            
-            # Create simple AnnData with PCA results
-            adata_reduced = sc.AnnData(X=reduced_features_pca.astype('float32'))
-            for col in metadata.columns:
-                adata_reduced.obs[col] = metadata[col].values
-            adata_reduced.obsm['X_original'] = features.astype('float32')
-            
-            reduction_metrics = {
-                'method': 'PCA_fallback_after_snapatac2_fail',
-                'reduction_time': 0,
-                'n_components': n_components,
-                'original_dims': features.shape[1],
-                'reduced_dims': reduced_features_pca.shape[1],
-                'compression_ratio': features.shape[1] / reduced_features_pca.shape[1],
-                'variance_explained': pca.explained_variance_ratio_.sum(),
-                'batch_correction_applied': False,
-                'n_slides_corrected': 0
-            }
-            
-            print(f"   ✅ PCA fallback completed: {reduced_features_pca.shape}")
-            
-            return reduced_features_pca, adata_reduced, reduction_metrics
-            
-        except Exception as pca_e:
-            print(f"   ❌ PCA fallback failed: {pca_e}")
-            print(f"   📄 Using raw features as final fallback")
-            return features, None, None
+        print(f"   🛑 NO PCA FALLBACK - Script will exit for diagnosis")
+        raise e  # Force complete failure
 
 
 
