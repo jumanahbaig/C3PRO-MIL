@@ -353,6 +353,16 @@ except ImportError:
     GPU_AVAILABLE = False
     print("GPU libraries not available - using CPU fallback")
 
+# Harmony for GPU-accelerated batch correction
+try:
+    import torch
+    from harmony import run_harmony
+    HARMONY_AVAILABLE = True
+    print("Harmony-pytorch available for GPU-accelerated batch correction")
+except ImportError:
+    HARMONY_AVAILABLE = False
+    print("Harmony-pytorch not available - install with: pip install harmony-pytorch")
+
 # Rapids-singlecell for GPU Leiden (optional)
 try:
     import rapids_singlecell as rsc
@@ -1330,33 +1340,51 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             else:
                 method = "SnapATAC2_Auto_CPU"
         
-        # Step 3: Batch correction by slide_name (if available)
+        # Step 3: GPU-accelerated batch correction with Harmony
         print(f"      🔄 Checking batch correction by slide_name...")
         unique_slides = adata.obs['slide_name'].nunique()
         print(f"         Slides detected: {unique_slides}")
         
         if unique_slides >= 2:
-            try:
-                # Try batch correction - may not be available in all SnapATAC2 versions
-                if hasattr(snap.pp, 'mnc_correct'):
-                    print(f"         🔄 Applying batch correction for {unique_slides} slides...")
-                    # Note: use_gpu parameter not supported in this SnapATAC2 version
-                    snap.pp.mnc_correct(
-                        adata,
-                        batch='slide_name',        # Correct by slide
-                        use_rep='X_spectral',      # Use our spectral/PCA features
-                        key_added='X_mnc'          # Store corrected features
+            if HARMONY_AVAILABLE:
+                try:
+                    print(f"         🚀 Applying GPU-accelerated Harmony batch correction for {unique_slides} slides...")
+                    
+                    # Get the reduced features (PCA or spectral)
+                    if 'X_spectral' in adata.obsm:
+                        embedding_data = adata.obsm['X_spectral']
+                    else:
+                        embedding_data = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
+                    
+                    # Get batch metadata
+                    batch_metadata = adata.obs['slide_name']
+                    
+                    print(f"         📊 Input shape: {embedding_data.shape}")
+                    print(f"         📊 Batch categories: {batch_metadata.nunique()} slides")
+                    
+                    # Run Harmony with GPU acceleration
+                    harmony_embedding = run_harmony(
+                        embedding_data, 
+                        batch_metadata, 
+                        batch_key='slide_name',
+                        use_gpu=use_gpu and torch.cuda.is_available()
                     )
-                    # Update adata to use batch-corrected features
-                    if 'X_mnc' in adata.obsm:
-                        adata.obsm['X_spectral'] = adata.obsm['X_mnc']
-                    print(f"         ✅ Batch correction applied for {unique_slides} slides")
-                    method = f"{method}_BatchCorrected"
-                else:
-                    print(f"         ⚠️  Batch correction not available in this SnapATAC2 version")
-            except Exception as e:
-                print(f"         ⚠️  Batch correction failed: {e}")
-                print(f"         📢 Using uncorrected spectral embedding")
+                    
+                    # Store corrected features
+                    adata.obsm['X_harmony'] = harmony_embedding
+                    adata.obsm['X_spectral'] = harmony_embedding  # Update main reduced features
+                    
+                    gpu_status = "GPU" if use_gpu and torch.cuda.is_available() else "CPU"
+                    print(f"         ✅ Harmony batch correction completed ({gpu_status})")
+                    print(f"         📊 Output shape: {harmony_embedding.shape}")
+                    method = f"{method}_HarmonyBatchCorrected"
+                    
+                except Exception as e:
+                    print(f"         ⚠️  Harmony batch correction failed: {e}")
+                    print(f"         📢 Using uncorrected embedding")
+            else:
+                print(f"         ⚠️  Harmony not available - install with: pip install harmony-pytorch")
+                print(f"         📢 Using uncorrected embedding")
         else:
             print(f"         ⚠️  Only {unique_slides} slide(s), skipping batch correction")
         

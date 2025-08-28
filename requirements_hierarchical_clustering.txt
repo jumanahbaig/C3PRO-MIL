@@ -24,6 +24,7 @@ tqdm>=4.64.0
 # cuml>=22.0.0              # GPU KNN via cuML
 # cupy>=11.0.0              # GPU array operations
 # rapids-singlecell>=1.2.0  # GPU Leiden clustering
+# harmony-pytorch>=0.1.0    # GPU batch correction with Harmony
 
 # Alternative GPU installation commands:
 # conda install -c rapidsai -c conda-forge cuml=23.12 cupy rapids-singlecell
