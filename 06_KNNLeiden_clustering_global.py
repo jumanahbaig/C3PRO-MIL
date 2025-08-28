@@ -1032,10 +1032,84 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
         print(f"         Dataset size: {adata.n_obs:,} cells, Selected features: {n_features_to_select}")
         
         try:
-            # For large datasets, use simpler approach - just use fewer components initially
-            if adata.n_obs > 100000:
-                print(f"         Using large dataset mode for spectral embedding...")
-                # Start with fewer components for stability, then use all requested
+            # For mega datasets, use batch processing approach
+            if adata.n_obs > 200000:
+                print(f"         Mega dataset: using batch processing for spectral embedding...")
+                
+                # Determine batch size based on available memory
+                if adata.n_obs > 500000:
+                    batch_size = 50000  # Very conservative for 500K+ cells
+                elif adata.n_obs > 300000:
+                    batch_size = 75000  # Conservative for 300K+ cells
+                else:
+                    batch_size = 100000  # For 200K-300K cells
+                
+                print(f"         Processing {adata.n_obs:,} cells in batches of {batch_size:,}")
+                
+                # Calculate number of batches
+                n_batches = (adata.n_obs + batch_size - 1) // batch_size
+                print(f"         Total batches: {n_batches}")
+                
+                # Process each batch and collect results
+                all_spectral_embeddings = []
+                
+                for batch_idx in range(n_batches):
+                    start_idx = batch_idx * batch_size
+                    end_idx = min((batch_idx + 1) * batch_size, adata.n_obs)
+                    
+                    print(f"         Processing batch {batch_idx + 1}/{n_batches}: cells {start_idx:,}-{end_idx:,}")
+                    
+                    # Create batch AnnData
+                    adata_batch = adata[start_idx:end_idx, :].copy()
+                    
+                    # Run spectral embedding on this batch
+                    try:
+                        snap.tl.spectral(adata_batch, n_comps=n_components, random_state=42)
+                        
+                        # Extract spectral embedding
+                        batch_spectral = adata_batch.obsm['X_spectral']
+                        all_spectral_embeddings.append(batch_spectral)
+                        
+                        print(f"         ✅ Batch {batch_idx + 1} completed: {batch_spectral.shape}")
+                        
+                        # Clean up batch to free memory
+                        del adata_batch
+                        gc.collect()
+                        
+                    except Exception as batch_e:
+                        print(f"         ❌ Batch {batch_idx + 1} failed: {batch_e}")
+                        print(f"         🔄 Trying with smaller batch size...")
+                        
+                        # Try splitting this batch further
+                        mini_batch_size = batch_size // 2
+                        batch_spectral_parts = []
+                        
+                        for mini_start in range(start_idx, end_idx, mini_batch_size):
+                            mini_end = min(mini_start + mini_batch_size, end_idx)
+                            
+                            adata_mini = adata[mini_start:mini_end, :].copy()
+                            snap.tl.spectral(adata_mini, n_comps=n_components, random_state=42)
+                            batch_spectral_parts.append(adata_mini.obsm['X_spectral'])
+                            del adata_mini
+                            gc.collect()
+                        
+                        # Concatenate mini-batch results
+                        batch_spectral = np.vstack(batch_spectral_parts)
+                        all_spectral_embeddings.append(batch_spectral)
+                        print(f"         ✅ Batch {batch_idx + 1} completed with mini-batches: {batch_spectral.shape}")
+                
+                # Concatenate all batch results
+                print(f"         🔗 Concatenating results from {len(all_spectral_embeddings)} batches...")
+                spectral_full = np.vstack(all_spectral_embeddings)
+                
+                # Store in main adata
+                adata.obsm['X_spectral'] = spectral_full
+                print(f"         ✅ Batch processing completed: {spectral_full.shape}")
+                print(f"         📊 Successfully processed {adata.n_obs:,} cells with SnapATAC2 spectral embedding")
+                
+            elif adata.n_obs > 100000:
+                print(f"         Large dataset: using progressive component approach...")
+                # Start with fewer components for stability
                 initial_comps = min(n_components, 30)  # Start conservative
                 snap.tl.spectral(
                     adata, 
