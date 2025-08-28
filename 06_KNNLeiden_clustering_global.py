@@ -1493,21 +1493,31 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
             print(f"   🚀 Using SnapATAC2 neighbors computation...")
             # SnapATAC2 knn needs the reduced features in .X
             if 'X_spectral' in adata.obsm:
-                # Copy spectral features to main .X for knn computation  
+                # Create a temporary AnnData with correct .X for SnapATAC2
                 spectral_features = adata.obsm['X_spectral']
                 print(f"       📊 Spectral features shape: {spectral_features.shape}")
                 print(f"       📊 Data type: {spectral_features.dtype}")
                 
-                # Ensure proper format for SnapATAC2
-                adata.X = spectral_features.astype('float32')
-                print(f"       ✅ Features copied to .X for SnapATAC2 knn")
+                # Create temporary AnnData with reduced features as .X
+                adata_temp = sc.AnnData(X=spectral_features.astype('float32'))
+                # Copy obs data
+                adata_temp.obs = adata.obs.copy()
+                
+                snap.pp.knn(
+                    adata_temp,
+                    n_neighbors=k_neighbors
+                )
+                
+                # Copy back the connectivities and distances to original adata
+                adata.uns.update(adata_temp.uns)
+                adata.obsp.update(adata_temp.obsp)
+                print(f"       ✅ SnapATAC2 knn completed and copied back")
             else:
                 print(f"       ⚠️  X_spectral not found in adata.obsm, using current .X")
-            
-            snap.pp.knn(
-                adata,
-                n_neighbors=k_neighbors
-            )
+                snap.pp.knn(
+                    adata,
+                    n_neighbors=k_neighbors
+                )
             method = "SnapATAC2"
         elif use_gpu and GPU_LEIDEN_AVAILABLE:
             print(f"   🚀 Using GPU neighbors computation...")
