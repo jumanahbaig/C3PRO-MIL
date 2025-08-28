@@ -186,25 +186,108 @@ def gpu_accelerated_data_cleaning(adata, use_gpu=True):
         print(f"         📄 Proceeding without cleaning (may cause numerical issues)")
         return adata
 
-def generate_umap_visualization_for_resolution(adata, resolution, output_dir, method_name="optimization"):
+def generate_umap_visualization_for_resolution(adata, resolution, output_dir, method_name="optimization", use_gpu=True):
     """
-    Generate UMAP visualization for a specific resolution during optimization
+    Generate GPU-accelerated UMAP visualization for a specific resolution during optimization
     """
-    if not SNAPATAC2_AVAILABLE:
-        print(f"      ⚠️  SnapATAC2 not available for UMAP generation")
-        return None
-    
     try:
         print(f"      🎨 Generating UMAP for resolution {resolution}...")
         
-        # Create a copy of adata for UMAP (to avoid modifying original)
-        adata_viz = adata.copy()
+        # Get the reduced features for UMAP
+        if 'X_spectral' in adata.obsm:
+            features_for_umap = adata.obsm['X_spectral']
+            print(f"         📊 Using X_spectral features: {features_for_umap.shape}")
+        else:
+            # Fallback to adata.X if it's already reduced
+            features_for_umap = adata.X.toarray() if hasattr(adata.X, 'toarray') else adata.X
+            print(f"         📊 Using adata.X features: {features_for_umap.shape}")
+            
+        # Check if features need sampling for UMAP (too many points can be slow)
+        n_samples = len(features_for_umap)
+        if n_samples > 100000:
+            print(f"         ⚠️  Large dataset ({n_samples:,} points), UMAP may be slow")
         
-        # Generate UMAP embedding
-        snap.tl.umap(adata_viz)
+        # Try GPU-accelerated UMAP first
+        if use_gpu and GPU_UMAP_AVAILABLE:
+            print(f"         🚀 Using GPU-accelerated UMAP (cuML)...")
+            try:
+                # Move data to GPU
+                features_gpu = cp.asarray(features_for_umap.astype('float32'))
+                
+                # Create GPU UMAP
+                umap_gpu = cuUMAP(
+                    n_components=2,
+                    n_neighbors=15,
+                    min_dist=0.1,
+                    random_state=42,
+                    verbose=False
+                )
+                
+                # Fit and transform
+                umap_coords_gpu = umap_gpu.fit_transform(features_gpu)
+                
+                # Move back to CPU
+                umap_coords = cp.asnumpy(umap_coords_gpu)
+                
+                # Cleanup GPU memory
+                del features_gpu, umap_coords_gpu
+                GPUMemoryManager.cleanup_gpu_memory()
+                
+                print(f"         ✅ GPU UMAP completed: {umap_coords.shape}")
+                method_used = "GPU_cuML"
+                
+            except Exception as gpu_e:
+                print(f"         ⚠️  GPU UMAP failed: {gpu_e}, trying SnapATAC2...")
+                umap_coords = None
+                method_used = None
+        else:
+            umap_coords = None
+            method_used = None
         
-        if 'X_umap' not in adata_viz.obsm:
-            print(f"      ❌ UMAP generation failed for resolution {resolution}")
+        # Fallback to SnapATAC2 UMAP if GPU failed or not available
+        if umap_coords is None and SNAPATAC2_AVAILABLE:
+            print(f"         🔄 Using SnapATAC2 UMAP...")
+            try:
+                # Create a copy of adata for UMAP (to avoid modifying original)
+                adata_viz = adata.copy()
+                
+                # Generate UMAP embedding with SnapATAC2
+                snap.tl.umap(adata_viz)
+                
+                if 'X_umap' in adata_viz.obsm:
+                    umap_coords = adata_viz.obsm['X_umap']
+                    method_used = "SnapATAC2"
+                    print(f"         ✅ SnapATAC2 UMAP completed: {umap_coords.shape}")
+                else:
+                    print(f"         ❌ SnapATAC2 UMAP failed - X_umap not found")
+                    umap_coords = None
+                    
+            except Exception as snap_e:
+                print(f"         ⚠️  SnapATAC2 UMAP failed: {snap_e}, trying CPU UMAP...")
+                umap_coords = None
+        
+        # Final fallback to standard UMAP
+        if umap_coords is None and UMAP_AVAILABLE:
+            print(f"         💾 Using CPU UMAP (standard)...")
+            try:
+                from umap import UMAP
+                reducer = UMAP(
+                    n_components=2, 
+                    n_neighbors=15, 
+                    min_dist=0.1, 
+                    random_state=42,
+                    verbose=False
+                )
+                umap_coords = reducer.fit_transform(features_for_umap)
+                method_used = "CPU_standard"
+                print(f"         ✅ CPU UMAP completed: {umap_coords.shape}")
+                
+            except Exception as cpu_e:
+                print(f"         ❌ CPU UMAP failed: {cpu_e}")
+                return None
+        
+        if umap_coords is None:
+            print(f"      ❌ All UMAP methods failed for resolution {resolution}")
             return None
         
         # Create plot
@@ -346,12 +429,24 @@ try:
     from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
     from cuml.preprocessing import StandardScaler as cuStandardScaler
     from cuml.decomposition import PCA as cuPCA
+    from cuml.manifold import UMAP as cuUMAP  # GPU-accelerated UMAP
     import cupy as cp
     GPU_AVAILABLE = True
-    print("GPU libraries (cuML) loaded successfully")
+    GPU_UMAP_AVAILABLE = True
+    print("GPU libraries (cuML + GPU UMAP) loaded successfully")
 except ImportError:
-    GPU_AVAILABLE = False
-    print("GPU libraries not available - using CPU fallback")
+    try:
+        from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
+        from cuml.preprocessing import StandardScaler as cuStandardScaler
+        from cuml.decomposition import PCA as cuPCA
+        import cupy as cp
+        GPU_AVAILABLE = True
+        GPU_UMAP_AVAILABLE = False
+        print("GPU libraries (cuML) loaded successfully - no GPU UMAP")
+    except ImportError:
+        GPU_AVAILABLE = False
+        GPU_UMAP_AVAILABLE = False
+        print("GPU libraries not available - using CPU fallback")
 
 # Harmony for batch correction (try multiple implementations)
 HARMONY_AVAILABLE = False
@@ -1601,17 +1696,18 @@ def create_global_scanpy_object_with_reduction(features, metadata, k_neighbors, 
         print(f"   ❌ All neighbor methods failed: {e}")
         print(f"   🔄 Using minimal fallback approach...")
         
-        # Minimal fallback: basic scanpy neighbors on a small subset of features
+        # Minimal fallback: basic scanpy neighbors with full parameters
         try:
-            # Use just the first 30 components to ensure it works
-            minimal_features = spectral_features[:, :min(30, spectral_features.shape[1])]
-            adata_minimal = sc.AnnData(X=minimal_features.astype('float32'))
+            # Use all available reduced features (should be 50, not 30)
+            print(f"       🔄 Minimal fallback: using all {spectral_features.shape[1]} reduced features")
+            adata_minimal = sc.AnnData(X=spectral_features.astype('float32'))
             
-            # Basic scanpy neighbors without any special parameters
+            # Basic scanpy neighbors with FULL parameters (equivalent to normal)
             sc.pp.neighbors(
                 adata_minimal,
-                n_neighbors=min(k_neighbors, 15),  # Reduce k_neighbors if necessary
+                n_neighbors=k_neighbors,  # Use FULL k_neighbors (not reduced)
                 use_rep='X',
+                metric='euclidean',
                 copy=False
             )
             
@@ -1735,7 +1831,7 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
         output_dir.mkdir(exist_ok=True)
         
         umap_plot_path = generate_umap_visualization_for_resolution(
-            adata, resolution, output_dir, method_name="iLISI_optimization"
+            adata, resolution, output_dir, method_name="iLISI_optimization", use_gpu=use_gpu
         )
         
         # Compute iLISI scores (batch effect aware)
@@ -3441,7 +3537,7 @@ def main():
         # Generate UMAP for the fixed resolution
         adata.obs['global_leiden'] = final_labels.astype(str)
         umap_plot_path = generate_umap_visualization_for_resolution(
-            adata, fixed_resolution, output_dir, method_name="fixed_resolution"
+            adata, fixed_resolution, output_dir, method_name="fixed_resolution", use_gpu=args.gpu_mode
         )
         
         optimal_crude_resolution = fixed_resolution
