@@ -214,8 +214,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         # Get UMAP coordinates and cluster labels
         umap_coords = adata_viz.obsm['X_umap']
         cluster_labels = adata_viz.obs['global_leiden'].astype(int)
-        
-        # Create scatter plot
+            
+            # Create scatter plot
         unique_clusters = np.unique(cluster_labels)
         colors = plt.cm.tab20(np.linspace(0, 1, len(unique_clusters)))
         
@@ -258,8 +258,8 @@ def generate_umap_visualization_for_resolution(adata, resolution, output_dir, me
         
         print(f"      ✅ UMAP saved: {plot_filename}")
         return plot_path
-        
-    except Exception as e:
+            
+        except Exception as e:
         print(f"      ❌ UMAP generation failed: {e}")
         return None
 
@@ -452,13 +452,13 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
             # Use ilisi_graph for graph-based computation
             try:
                 ilisi_score = ilisi_graph(
-                    adata=adata,
-                    batch_key=batch_key,
-                    label_key=label_key,
-                    k=k_neighbors,
-                    use_rep='X',  # Use the main expression matrix
-                    verbose=False
-                )
+                adata=adata,
+                batch_key=batch_key,
+                label_key=label_key,
+                k=k_neighbors,
+                use_rep='X',  # Use the main expression matrix
+                verbose=False
+            )
             except Exception as e:
                 print(f"      ⚠️  ilisi_graph failed: {e}, trying lisi...")
                 ilisi_score = lisi(
@@ -483,13 +483,13 @@ def compute_ilisi_score_gpu(adata, batch_key='slide_name', label_key='cluster', 
             except Exception as e:
                 print(f"      ⚠️  lisi failed: {e}, trying ilisi_graph...")
                 ilisi_score = ilisi_graph(
-                    adata=adata,
-                    batch_key=batch_key,
-                    label_key=label_key,
-                    k=k_neighbors,
-                    use_rep='X',
-                    verbose=False
-                )
+                adata=adata,
+                batch_key=batch_key,
+                label_key=label_key,
+                k=k_neighbors,
+                use_rep='X',
+                verbose=False
+            )
         
         computation_time = time.time() - start_time
         
@@ -778,9 +778,9 @@ def load_phase1_results(phase1_dir):
     
     if metadata_file.exists():
         try:
-            with open(metadata_file, 'r') as f:
-                phase1_metadata = json.load(f)
-            print(f"   ✅ Phase 1 metadata loaded")
+        with open(metadata_file, 'r') as f:
+            phase1_metadata = json.load(f)
+        print(f"   ✅ Phase 1 metadata loaded")
             print(f"   📊 Processed slides: {phase1_metadata.get('results_summary', {}).get('successful_slides', 'Unknown')}")
             print(f"   📊 Total clusters found: {phase1_metadata.get('results_summary', {}).get('total_clusters_found', 'Unknown')}")
             print(f"   📊 Sampled tiles: {phase1_metadata.get('results_summary', {}).get('total_sampled_tiles', 'Unknown')}")
@@ -1339,13 +1339,18 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
             try:
                 # Try batch correction - may not be available in all SnapATAC2 versions
                 if hasattr(snap.pp, 'mnc_correct'):
+                    print(f"         🔄 Applying GPU-accelerated batch correction for {unique_slides} slides...")
                     snap.pp.mnc_correct(
                         adata,
                         batch='slide_name',        # Correct by slide
-                        key_added='X_spectral'     # Replace original embedding
-                        # Note: use_gpu parameter not supported in this version
+                        use_rep='X_spectral',      # Use our spectral/PCA features
+                        key_added='X_mnc',         # Store corrected features
+                        use_gpu=use_gpu            # Enable GPU acceleration
                     )
-                    print(f"         ✅ Batch correction applied for {unique_slides} slides")
+                    # Update adata to use batch-corrected features
+                    if 'X_mnc' in adata.obsm:
+                        adata.obsm['X_spectral'] = adata.obsm['X_mnc']
+                    print(f"         ✅ GPU batch correction applied for {unique_slides} slides")
                     method = f"{method}_BatchCorrected"
                 else:
                     print(f"         ⚠️  Batch correction not available in this SnapATAC2 version")
