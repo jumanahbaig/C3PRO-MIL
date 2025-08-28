@@ -1656,10 +1656,44 @@ def perform_global_crude_clustering_optimization_ilisi(adata, crude_resolutions,
     Returns:
         optimal_resolution, best_crude_labels, optimization_results
     """
-    print(f"\n🧪 Global Crude Clustering Optimization with iLISI")
+    print(f"\n🧪 Global Crude Clustering")
     print(f"   Testing resolutions: {crude_resolutions}")
     print(f"   Processing {adata.n_obs:,} tiles from {adata.obs[batch_key].nunique()} slides")
-    print(f"   Using iLISI (batch effect aware) with K={k_neighbors}")
+    
+    # Check if optimization is needed
+    if len(crude_resolutions) == 1:
+        print(f"   📌 Single resolution mode - skipping iLISI optimization")
+        single_resolution = crude_resolutions[0]
+        
+        # Just run clustering with the single resolution
+        print(f"      🚀 Running clustering with resolution {single_resolution:.1f}...")
+        leiden_labels, clustering_metrics = perform_global_leiden_clustering(
+            adata, resolution=single_resolution, use_gpu=use_gpu
+        )
+        
+        # Generate UMAP visualization
+        adata.obs['global_leiden'] = leiden_labels.astype(str)
+        if output_dir is not None:
+            output_dir = Path(output_dir)
+            output_dir.mkdir(exist_ok=True)
+            
+            umap_plot_path = generate_umap_visualization_for_resolution(
+                adata, single_resolution, output_dir, method_name="single_resolution", use_gpu=use_gpu
+            )
+        
+        optimization_results = [{
+            'resolution': single_resolution,
+            'n_clusters': clustering_metrics['n_clusters'],
+            'ilisi_score': None,  # Not computed in single resolution mode
+            'clustering_metrics': clustering_metrics,
+            'single_resolution_mode': True
+        }]
+        
+        print(f"   ✅ Single resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
+        return single_resolution, leiden_labels, optimization_results
+    
+    # Multi-resolution optimization with iLISI
+    print(f"   🧪 Multi-resolution optimization with iLISI (K={k_neighbors})")
     
     if not SCIB_ILISI_AVAILABLE:
         print(f"   ⚠️  scib.metrics not available, falling back to legacy optimization")
@@ -3395,9 +3429,10 @@ def main():
         features, metadata, args.k_neighbors, n_components=args.n_components, use_gpu=args.gpu_mode
     )
     
-    # Step 3: Global crude clustering with iLISI optimization (batch effect aware)
-    if args.skip_lisi_optimization:
-        print(f"\nStep 3: Global Crude Clustering (No iLISI - Using Fixed Resolution)")
+    # Step 3: Global crude clustering (with or without iLISI optimization)
+    if args.skip_lisi_optimization or len(args.crude_resolutions) == 1:
+        mode_reason = "skip flag" if args.skip_lisi_optimization else "single resolution"
+        print(f"\nStep 3: Global Crude Clustering (No iLISI - {mode_reason})")
         fixed_resolution = args.crude_resolutions[0]  # Use first resolution
         print(f"   Using fixed resolution: {fixed_resolution}")
         
@@ -3409,7 +3444,7 @@ def main():
         # Generate UMAP for the fixed resolution
         adata.obs['global_leiden'] = final_labels.astype(str)
         umap_plot_path = generate_umap_visualization_for_resolution(
-            adata, fixed_resolution, output_dir, method_name="fixed_resolution", use_gpu=args.gpu_mode
+            adata, fixed_resolution, output_dir, method_name="single_resolution", use_gpu=args.gpu_mode
         )
         
         optimal_crude_resolution = fixed_resolution
@@ -3418,10 +3453,11 @@ def main():
             'n_clusters': clustering_metrics['n_clusters'],
             'ilisi_score': None,
             'clustering_metrics': clustering_metrics,
-            'ilisi_skipped': True
+            'ilisi_skipped': True,
+            'skip_reason': mode_reason
         }]
         
-        print(f"   ✅ Fixed resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
+        print(f"   ✅ Single resolution clustering completed: {clustering_metrics['n_clusters']} clusters")
     else:
         print(f"\nStep 3: Global Crude Clustering with iLISI Optimization (Batch Effect Aware)")
         optimal_crude_resolution, final_labels, crude_optimization = perform_global_crude_clustering_optimization_ilisi(
