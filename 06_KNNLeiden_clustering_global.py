@@ -356,7 +356,8 @@ except ImportError:
 # Harmony for GPU-accelerated batch correction
 try:
     import torch
-    from harmony import run_harmony
+    import harmony_pytorch
+    from harmony_pytorch.harmony import harmonize
     HARMONY_AVAILABLE = True
     print("Harmony-pytorch available for GPU-accelerated batch correction")
 except ImportError:
@@ -1364,11 +1365,13 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     print(f"         📊 Batch categories: {batch_metadata.nunique()} slides")
                     
                     # Run Harmony with GPU acceleration
-                    harmony_embedding = run_harmony(
+                    print(f"         📊 Running Harmony...")
+                    harmony_embedding = harmonize(
                         embedding_data, 
                         batch_metadata, 
                         batch_key='slide_name',
-                        use_gpu=use_gpu and torch.cuda.is_available()
+                        use_gpu=use_gpu and torch.cuda.is_available(),
+                        verbose=True
                     )
                     
                     # Store corrected features
