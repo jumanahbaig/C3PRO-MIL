@@ -353,16 +353,27 @@ except ImportError:
     GPU_AVAILABLE = False
     print("GPU libraries not available - using CPU fallback")
 
-# Harmony for GPU-accelerated batch correction
+# Harmony for batch correction (try multiple implementations)
+HARMONY_AVAILABLE = False
+HARMONY_METHOD = None
+
+# Try harmony-pytorch first (GPU-accelerated)
 try:
     import torch
-    import harmony_pytorch
-    from harmony_pytorch.harmony import harmonize
+    from harmony import harmonize
     HARMONY_AVAILABLE = True
+    HARMONY_METHOD = "harmony-pytorch"
     print("Harmony-pytorch available for GPU-accelerated batch correction")
 except ImportError:
-    HARMONY_AVAILABLE = False
-    print("Harmony-pytorch not available - install with: pip install harmony-pytorch")
+    # Try scanpy harmonypy (CPU but still fast)
+    try:
+        import harmonypy as hm
+        HARMONY_AVAILABLE = True
+        HARMONY_METHOD = "harmonypy"
+        print("Harmonypy available for batch correction (CPU)")
+    except ImportError:
+        HARMONY_AVAILABLE = False
+        print("No Harmony available - install with: pip install harmony-pytorch OR pip install harmonypy")
 
 # Rapids-singlecell for GPU Leiden (optional)
 try:
@@ -1364,15 +1375,30 @@ def perform_snapatac2_dimensionality_reduction(features, metadata, n_components=
                     print(f"         📊 Input shape: {embedding_data.shape}")
                     print(f"         📊 Batch categories: {batch_metadata.nunique()} slides")
                     
-                    # Run Harmony with GPU acceleration
-                    print(f"         📊 Running Harmony...")
-                    harmony_embedding = harmonize(
-                        embedding_data, 
-                        batch_metadata, 
-                        batch_key='slide_name',
-                        use_gpu=use_gpu and torch.cuda.is_available(),
-                        verbose=True
-                    )
+                    # Run Harmony (method depends on what's available)
+                    print(f"         📊 Running Harmony ({HARMONY_METHOD})...")
+                    
+                    if HARMONY_METHOD == "harmony-pytorch":
+                        # GPU-accelerated version
+                        harmony_embedding = harmonize(
+                            embedding_data, 
+                            batch_metadata, 
+                            batch_key='slide_name',
+                            use_gpu=use_gpu and torch.cuda.is_available(),
+                            verbose=True
+                        )
+                    elif HARMONY_METHOD == "harmonypy":
+                        # CPU version (still fast)
+                        import pandas as pd
+                        # Convert to DataFrame for harmonypy
+                        meta_df = pd.DataFrame({'batch': batch_metadata})
+                        harmony_result = hm.run_harmony(
+                            embedding_data.T,  # harmonypy expects features x cells
+                            meta_df,
+                            vars_use=['batch'],
+                            verbose=True
+                        )
+                        harmony_embedding = harmony_result.Z_corr.T  # transpose back to cells x features
                     
                     # Store corrected features
                     adata.obsm['X_harmony'] = harmony_embedding
