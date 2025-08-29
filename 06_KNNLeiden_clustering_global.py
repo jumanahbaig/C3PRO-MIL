@@ -997,7 +997,7 @@ def main():
     
     # Step 2: Apply Harmony batch correction (optional)
     if args.harmony:
-        features = apply_harmony_correction(features, metadata, use_gpu=args.gpu_mode)
+        features = apply_harmony_correction(features, metadata)
     
     # Step 3: Create global scanpy object and perform clustering
     adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
