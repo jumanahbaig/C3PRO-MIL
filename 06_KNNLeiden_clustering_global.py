@@ -748,6 +748,51 @@ def create_diagnostic_visualization(umap_coords, global_labels, metadata_with_gl
             
             print("Diagnostic visualization saved")
 
+def analyze_slide_diversity(metadata_with_global, global_labels):
+    """Simple slide diversity analysis to detect batch effects"""
+    
+    print("Analyzing slide diversity within clusters...")
+    
+    unique_clusters = np.unique(global_labels)
+    diversity_results = []
+    
+    for cluster_id in unique_clusters:
+        cluster_mask = global_labels == cluster_id
+        cluster_slides = metadata_with_global[cluster_mask]['slide_name']
+        
+        total_tiles = len(cluster_slides)
+        unique_slides = cluster_slides.nunique()
+        slide_counts = cluster_slides.value_counts()
+        
+        # Simple metrics
+        dominant_slide_prop = slide_counts.iloc[0] / total_tiles if len(slide_counts) > 0 else 0
+        is_mono_slide = unique_slides == 1
+        is_dominated = dominant_slide_prop > 0.8
+        
+        diversity_results.append({
+            'cluster_id': int(cluster_id),
+            'total_tiles': int(total_tiles),
+            'unique_slides': int(unique_slides),
+            'dominant_slide_prop': float(dominant_slide_prop),
+            'mono_slide': bool(is_mono_slide),
+            'dominated': bool(is_dominated),
+            'batch_effect_risk': bool(is_mono_slide or is_dominated)
+        })
+    
+    diversity_df = pd.DataFrame(diversity_results)
+    
+    # Summary
+    mono_clusters = diversity_df['mono_slide'].sum()
+    dominated_clusters = diversity_df['dominated'].sum()
+    batch_risk_clusters = diversity_df['batch_effect_risk'].sum()
+    
+    print(f"Slide diversity results:")
+    print(f"  • Mono-slide clusters: {mono_clusters}/{len(diversity_df)} ({mono_clusters/len(diversity_df)*100:.1f}%)")
+    print(f"  • Dominated clusters (>80%): {dominated_clusters}/{len(diversity_df)} ({dominated_clusters/len(diversity_df)*100:.1f}%)")
+    print(f"  • Batch effect risk: {batch_risk_clusters}/{len(diversity_df)} ({batch_risk_clusters/len(diversity_df)*100:.1f}%)")
+    
+    return diversity_df
+
 def create_cluster_mapping(metadata_with_global):
     """Create local → global cluster mapping"""
     
@@ -788,7 +833,7 @@ def create_cluster_mapping(metadata_with_global):
     return mapping_df
 
 def save_global_results(features, metadata_with_global, global_labels, clustering_metrics, 
-                       mapping_df, test_results, args, total_time, output_dir):
+                       mapping_df, test_results, diversity_df, args, total_time, output_dir):
     """Save global clustering results"""
     
     print("Saving global results...")
@@ -823,6 +868,10 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
     if test_results is not None:
         test_results.to_csv(output_path / 'diagnostic_associations.csv', index=False)
     
+    # Slide diversity results
+    if diversity_df is not None:
+        diversity_df.to_csv(output_path / 'slide_diversity.csv', index=False)
+    
     # Comprehensive metadata
     metadata = {
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -852,6 +901,7 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
     print(f"  • cluster_statistics.csv - Cluster sizes and stats")
     print(f"  • umap_coordinates.csv - UMAP coordinates")
     print(f"  • diagnostic_associations.csv - Statistical analysis")
+    print(f"  • slide_diversity.csv - Batch effect analysis")
 
 def main():
     parser = argparse.ArgumentParser(description="Simple Global KNN-Leiden Clustering")
@@ -899,14 +949,17 @@ def main():
     # Step 5: Create diagnostic visualization
     create_diagnostic_visualization(umap_coords, global_labels, metadata_with_global, test_results, output_dir)
     
-    # Step 6: Create cluster mapping
+    # Step 6: Analyze slide diversity (batch effects)
+    diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
+    
+    # Step 7: Create cluster mapping
     mapping_df = create_cluster_mapping(metadata_with_global)
     
-    # Step 7: Save results
+    # Step 8: Save results
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, global_labels, clustering_metrics,
-        mapping_df, test_results, args, total_time, output_dir
+        mapping_df, test_results, diversity_df, args, total_time, output_dir
     )
     
     print("\nGlobal clustering completed!")
