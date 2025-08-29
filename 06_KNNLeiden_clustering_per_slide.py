@@ -472,6 +472,12 @@ def create_umap_visualization(adata, slide_name, output_dir):
         return
     
     try:
+        # Check if connectivities exist and are properly formatted for UMAP
+        if 'connectivities' not in adata.obsp or adata.obsp['connectivities'] is None:
+            # Recompute neighbors with standard scanpy method for UMAP compatibility
+            print(f"Recomputing neighbors for UMAP visualization...")
+            sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
+        
         sc.tl.umap(adata)
         
         fig, ax = plt.subplots(1, 1, figsize=(10, 8))
