@@ -20,6 +20,12 @@ Usage:
         --phase1-dir phase1_results \
         --test-mode \
         --output-dir test_clustering_results
+    
+    # With Harmony batch correction
+    python 06_KNNLeiden_clustering_global.py \
+        --phase1-dir phase1_results \
+        --harmony \
+        --gpu-mode
 """
 
 import numpy as np
@@ -70,6 +76,14 @@ try:
 except ImportError:
     GPU_LEIDEN_AVAILABLE = False
 
+# Harmony for batch correction (optional)
+try:
+    import torch
+    from harmony import run_harmony
+    HARMONY_AVAILABLE = True
+except ImportError:
+    HARMONY_AVAILABLE = False
+
 # Statistical analysis
 try:
     from scipy.stats import fisher_exact
@@ -88,6 +102,53 @@ class GPUMemoryManager:
                 gc.collect()
             except:
                 pass
+
+def apply_harmony_correction(features, metadata, use_gpu=True):
+    """Apply Harmony batch correction to features"""
+    
+    if not HARMONY_AVAILABLE:
+        print("Warning: Harmony not available - skipping batch correction")
+        return features
+    
+    print("Applying Harmony batch correction...")
+    
+    # Check GPU availability
+    if use_gpu and torch.cuda.is_available():
+        device = 'cuda'
+        print("Using GPU for Harmony correction")
+    else:
+        device = 'cpu'
+        print("Using CPU for Harmony correction")
+    
+    try:
+        # Convert features to tensor
+        features_tensor = torch.from_numpy(features.astype(np.float32)).to(device)
+        
+        # Apply Harmony correction using slide_name as batch variable
+        print(f"Correcting {features_tensor.shape[0]} tiles across {metadata['slide_name'].nunique()} slides...")
+        features_corrected_tensor = run_harmony(
+            features_tensor,
+            metadata,
+            ['slide_name'],
+            use_gpu=(device == 'cuda'),
+            max_iter_harmony=20
+        )
+        
+        # Convert back to numpy
+        features_corrected = features_corrected_tensor.cpu().numpy()
+        
+        # Cleanup GPU memory
+        del features_tensor, features_corrected_tensor
+        if device == 'cuda':
+            torch.cuda.empty_cache()
+        
+        print("Harmony correction completed")
+        return features_corrected
+        
+    except Exception as e:
+        print(f"Harmony correction failed: {e}")
+        print("Continuing with original features")
+        return features
 
 def get_slide_diagnostic_from_data(phase1_path, slide_name):
     """Extract diagnostic info from a single slide's data"""
@@ -912,6 +973,7 @@ def main():
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
     parser.add_argument('--test-mode', action='store_true', help='Test mode: process only 10 slides (5 cancer + 5 no-cancer)')
+    parser.add_argument('--harmony', action='store_true', help='Apply Harmony batch correction')
     
     args = parser.parse_args()
     
@@ -922,6 +984,7 @@ def main():
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Test mode: {args.test_mode}")
+    print(f"Harmony correction: {args.harmony}")
     
     total_start_time = time.time()
     
@@ -932,7 +995,11 @@ def main():
     # Step 1: Load Phase 1 results
     features, metadata = load_phase1_results(args.phase1_dir, test_mode=args.test_mode)
     
-    # Step 2: Create global scanpy object and perform clustering
+    # Step 2: Apply Harmony batch correction (optional)
+    if args.harmony:
+        features = apply_harmony_correction(features, metadata, use_gpu=args.gpu_mode)
+    
+    # Step 3: Create global scanpy object and perform clustering
     adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
     global_labels, clustering_metrics = perform_global_leiden_clustering(adata, args.resolution, use_gpu=args.gpu_mode)
     
@@ -940,22 +1007,22 @@ def main():
     metadata_with_global = metadata.copy()
     metadata_with_global['global_cluster_id'] = global_labels
     
-    # Step 3: Create UMAP visualization
+    # Step 4: Create UMAP visualization
     umap_coords = create_umap_visualization(adata, global_labels, output_dir)
     
-    # Step 4: Perform diagnostic analysis
+    # Step 5: Perform diagnostic analysis
     test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
     
-    # Step 5: Create diagnostic visualization
+    # Step 6: Create diagnostic visualization
     create_diagnostic_visualization(umap_coords, global_labels, metadata_with_global, test_results, output_dir)
     
-    # Step 6: Analyze slide diversity (batch effects)
+    # Step 7: Analyze slide diversity (batch effects)
     diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
     
-    # Step 7: Create cluster mapping
+    # Step 8: Create cluster mapping
     mapping_df = create_cluster_mapping(metadata_with_global)
     
-    # Step 8: Save results
+    # Step 9: Save results
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, global_labels, clustering_metrics,
