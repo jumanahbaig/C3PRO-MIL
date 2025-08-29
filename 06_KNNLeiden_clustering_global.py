@@ -134,7 +134,8 @@ def apply_harmony_correction(features, metadata):
         features_corrected = harmonize(
             features,               # L'array NumPy (cells, features)
             metadata,               # Le DataFrame des métadonnées
-            batch_key='slide_name'  # La colonne contenant l'identifiant du lot
+            batch_key='slide_name',
+            theta = 4  # La colonne contenant l'identifiant du lot
         )
         
         print("Correction Harmony terminée.")
