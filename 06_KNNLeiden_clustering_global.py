@@ -134,31 +134,38 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         print(f"Features shape: {features_tensor.shape}")
         print(f"Batch DataFrame shape: {harmony_df.shape}")
         
-        # Try different Harmony function calls based on available functions
-        if hasattr(harmony, 'harmonize'):
-            print("Using harmony.harmonize...")
+        # Prepare batch labels as categorical codes for efficiency
+        batch_labels = pd.Categorical(metadata['slide_name'])
+        batch_codes = batch_labels.codes
+        
+        print(f"Unique slides: {len(batch_labels.categories)}")
+        print(f"Batch codes range: {batch_codes.min()} to {batch_codes.max()}")
+        
+        # Try Harmony with different approaches
+        if device == 'cuda':
+            print("Trying GPU Harmony correction...")
+            batch_tensor = torch.from_numpy(batch_codes.astype(np.int32)).to(device)
+            
+            # Try with transposed features (features x cells format)
             features_corrected_tensor = harmony.harmonize(
-                features_tensor,
-                harmony_df,
-                batch_key='slide_name',
-                use_gpu=(device == 'cuda'),
+                features_tensor.T,  # Transpose to features x cells
+                batch_tensor,
                 max_iter_harmony=20
             )
-        elif hasattr(harmony, 'harmony'):
-            print("Using harmony.harmony...")
-            features_corrected_tensor = harmony.harmony(
-                features_tensor,
-                harmony_df,
-                batch_key='slide_name'
-            )
+            features_corrected = features_corrected_tensor.T.cpu().numpy()  # Back to cells x features
+            
+            del batch_tensor, features_corrected_tensor
         else:
-            raise Exception("No compatible Harmony function found")
-        
-        # Convert back to numpy
-        features_corrected = features_corrected_tensor.cpu().numpy()
+            print("Trying CPU Harmony correction...")
+            # Use numpy directly
+            features_corrected = harmony.harmonize(
+                features.T.astype(np.float32),  # Transpose to features x cells
+                batch_codes,
+                max_iter_harmony=20
+            ).T  # Back to cells x features
         
         # Cleanup GPU memory
-        del features_tensor, features_corrected_tensor
+        del features_tensor
         if device == 'cuda':
             torch.cuda.empty_cache()
         
