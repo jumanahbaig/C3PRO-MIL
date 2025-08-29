@@ -150,6 +150,7 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
             features_corrected_tensor = harmony.harmonize(
                 features_tensor.T,  # Transpose to features x cells
                 batch_tensor,
+                batch_key='slide_name',
                 max_iter_harmony=20
             )
             features_corrected = features_corrected_tensor.T.cpu().numpy()  # Back to cells x features
@@ -161,6 +162,7 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
             features_corrected = harmony.harmonize(
                 features.T.astype(np.float32),  # Transpose to features x cells
                 batch_codes,
+                batch_key='slide_name',
                 max_iter_harmony=20
             ).T  # Back to cells x features
         
