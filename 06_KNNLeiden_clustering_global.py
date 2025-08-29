@@ -80,7 +80,7 @@ except ImportError:
 # Harmony for batch correction (optional)
 try:
     import torch
-    from harmony import run_harmony
+    from harmony_pytorch import run_harmony
     HARMONY_AVAILABLE = True
 except ImportError:
     HARMONY_AVAILABLE = False
