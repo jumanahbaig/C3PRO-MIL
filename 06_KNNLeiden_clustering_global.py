@@ -135,7 +135,8 @@ def apply_harmony_correction(features, metadata):
             features,               # L'array NumPy (cells, features)
             metadata,               # Le DataFrame des métadonnées
             batch_key='slide_name',
-            theta = 4  # La colonne contenant l'identifiant du lot
+            theta = 5,              # <-- Augmenter la force de l'intégration
+            max_iter_harmony = 20
         )
         
         print("Correction Harmony terminée.")
