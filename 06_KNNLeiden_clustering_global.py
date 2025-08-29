@@ -3,8 +3,8 @@
 Simple Global KNN-Leiden Clustering
 
 Aggregates Phase 1 results and performs simple global clustering:
-- Load all Phase 1 sampled tiles
-- KNN + Leiden clustering (fixed parameters)
+- Load all Phase 1 sampled tiles (or subset in test mode)
+- KNN + Leiden clustering (configurable parameters)
 - UMAP visualization and statistical analysis
 - GPU accelerated processing
 
@@ -14,6 +14,12 @@ Usage:
         --k-neighbors 40 \
         --resolution 0.3 \
         --gpu-mode
+    
+    # Test mode (10 slides: 5 cancer + 5 no-cancer)
+    python 06_KNNLeiden_clustering_global.py \
+        --phase1-dir phase1_results \
+        --test-mode \
+        --output-dir test_clustering_results
 """
 
 import numpy as np
@@ -83,9 +89,70 @@ class GPUMemoryManager:
             except:
                 pass
 
-def load_phase1_results(phase1_dir):
+def select_test_slides(phase1_dir, target_cancer=5, target_no_cancer=5):
+    """Select balanced subset of slides for test mode"""
+    print(f"Test mode: selecting {target_cancer} cancer + {target_no_cancer} no-cancer slides")
+    
+    phase1_path = Path(phase1_dir)
+    
+    # Check for global index
+    global_index_file = phase1_path / 'sampled_tiles_index.csv'
+    if global_index_file.exists():
+        global_tiles_df = pd.read_csv(global_index_file)
+        available_slides = global_tiles_df['slide_name'].unique()
+    else:
+        # Scan directory structure
+        available_slides = [d.name for d in phase1_path.iterdir() if d.is_dir()]
+    
+    print(f"Found {len(available_slides)} available slides")
+    
+    # Categorize slides by diagnostic
+    cancer_slides = []
+    no_cancer_slides = []
+    unknown_slides = []
+    
+    for slide_name in available_slides:
+        slide_lower = slide_name.lower()
+        if 'cancer' in slide_lower and 'no' not in slide_lower:
+            cancer_slides.append(slide_name)
+        elif 'nocancer' in slide_lower or ('no' in slide_lower and 'cancer' in slide_lower):
+            no_cancer_slides.append(slide_name)
+        else:
+            unknown_slides.append(slide_name)
+    
+    print(f"Slide categories: {len(cancer_slides)} cancer, {len(no_cancer_slides)} no-cancer, {len(unknown_slides)} unknown")
+    
+    # Select slides
+    selected_cancer = cancer_slides[:target_cancer] if len(cancer_slides) >= target_cancer else cancer_slides
+    selected_no_cancer = no_cancer_slides[:target_no_cancer] if len(no_cancer_slides) >= target_no_cancer else no_cancer_slides
+    
+    # Fill from unknown if needed
+    needed_total = target_cancer + target_no_cancer
+    selected_total = len(selected_cancer) + len(selected_no_cancer)
+    if selected_total < needed_total and unknown_slides:
+        additional_needed = min(needed_total - selected_total, len(unknown_slides))
+        selected_unknown = unknown_slides[:additional_needed]
+    else:
+        selected_unknown = []
+    
+    selected_slides = selected_cancer + selected_no_cancer + selected_unknown
+    
+    print(f"Selected slides ({len(selected_slides)} total):")
+    print(f"  Cancer: {selected_cancer}")
+    print(f"  No-cancer: {selected_no_cancer}")
+    if selected_unknown:
+        print(f"  Unknown: {selected_unknown}")
+    
+    return selected_slides
+
+def load_phase1_results(phase1_dir, test_mode=False):
     """Load and aggregate all Phase 1 results"""
-    print(f"Loading Phase 1 results from {phase1_dir}")
+    if test_mode:
+        selected_slides = select_test_slides(phase1_dir)
+        print(f"Test mode: Loading Phase 1 results for {len(selected_slides)} selected slides")
+    else:
+        selected_slides = None
+        print(f"Loading all Phase 1 results from {phase1_dir}")
     
     phase1_path = Path(phase1_dir)
     if not phase1_path.exists():
@@ -98,11 +165,14 @@ def load_phase1_results(phase1_dir):
     global_index_file = phase1_path / 'sampled_tiles_index.csv'
     if global_index_file.exists():
         global_tiles_df = pd.read_csv(global_index_file)
+        if test_mode:
+            # Filter to selected slides
+            global_tiles_df = global_tiles_df[global_tiles_df['slide_name'].isin(selected_slides)]
         print(f"Global index found: {len(global_tiles_df):,} tiles")
         return load_tiles_from_index(phase1_path, global_tiles_df)
     else:
         # Fallback: scan directory structure
-        return load_tiles_from_directory(phase1_path)
+        return load_tiles_from_directory(phase1_path, selected_slides)
 
 def load_tiles_from_index(phase1_path, global_tiles_df):
     """Load tile features using the global index"""
@@ -158,7 +228,7 @@ def load_tiles_from_index(phase1_path, global_tiles_df):
         print(f"Error: No valid features loaded")
         sys.exit(1)
 
-def load_tiles_from_directory(phase1_path):
+def load_tiles_from_directory(phase1_path, selected_slides=None):
     """Fallback: scan directory structure for tiles"""
     
     all_features = []
@@ -166,7 +236,13 @@ def load_tiles_from_directory(phase1_path):
     
     # Find all slide directories
     slide_dirs = [d for d in phase1_path.iterdir() if d.is_dir()]
-    print(f"Found {len(slide_dirs)} slide directories")
+    
+    # Filter to selected slides if test mode
+    if selected_slides is not None:
+        slide_dirs = [d for d in slide_dirs if d.name in selected_slides]
+        print(f"Test mode: Processing {len(slide_dirs)} selected slide directories")
+    else:
+        print(f"Found {len(slide_dirs)} slide directories")
     
     for slide_idx, slide_dir in enumerate(slide_dirs, 1):
         slide_name = slide_dir.name
@@ -658,6 +734,7 @@ def main():
     parser.add_argument('--resolution', type=float, default=0.3, help='Leiden resolution (default: 0.3)')
     parser.add_argument('--output-dir', default='global_clustering_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
+    parser.add_argument('--test-mode', action='store_true', help='Test mode: process only 10 slides (5 cancer + 5 no-cancer)')
     
     args = parser.parse_args()
     
@@ -667,6 +744,7 @@ def main():
     print(f"Resolution: {args.resolution}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
+    print(f"Test mode: {args.test_mode}")
     
     total_start_time = time.time()
     
@@ -675,7 +753,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     
     # Step 1: Load Phase 1 results
-    features, metadata = load_phase1_results(args.phase1_dir)
+    features, metadata = load_phase1_results(args.phase1_dir, test_mode=args.test_mode)
     
     # Step 2: Create global scanpy object and perform clustering
     adata = create_global_scanpy_object(features, metadata, args.k_neighbors, use_gpu=args.gpu_mode)
