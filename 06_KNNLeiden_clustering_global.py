@@ -79,7 +79,7 @@ except ImportError:
 # Harmony for batch correction (optional)
 try:
     import torch
-    from harmony import harmonize
+    import harmony
     HARMONY_AVAILABLE = True
 except ImportError:
     HARMONY_AVAILABLE = False
@@ -124,12 +124,14 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         # Convert features to tensor
         features_tensor = torch.from_numpy(features.astype(np.float32)).to(device)
         
+        # Prepare batch labels
+        batch_labels = metadata['slide_name'].values
+        
         # Apply Harmony correction using slide_name as batch variable
         print(f"Correcting {features_tensor.shape[0]} tiles across {metadata['slide_name'].nunique()} slides...")
-        features_corrected_tensor = harmonize(
+        features_corrected_tensor = harmony.harmonize(
             features_tensor,
-            metadata,
-            ['slide_name'],
+            batch_labels,
             use_gpu=(device == 'cuda'),
             max_iter_harmony=20
         )
@@ -414,7 +416,7 @@ def load_tiles_from_directory(phase1_path, selected_slides=None):
         slide_dirs = [d for d in slide_dirs if d.name in selected_slides]
         print(f"Test mode: Processing {len(slide_dirs)} selected slide directories")
     else:
-    print(f"Found {len(slide_dirs)} slide directories")
+        print(f"Found {len(slide_dirs)} slide directories")
     
     for slide_idx, slide_dir in enumerate(slide_dirs, 1):
         slide_name = slide_dir.name
@@ -615,7 +617,7 @@ def extract_diagnostic_from_metadata(metadata):
             diag_str = str(diagnostic).lower()
             if 'cancer' in diag_str:
                 if any(pattern in diag_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
-                return 'no_cancer'
+                    return 'no_cancer'
                 else:
                     return 'cancer'
             else:
