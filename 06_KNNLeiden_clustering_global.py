@@ -89,6 +89,73 @@ class GPUMemoryManager:
             except:
                 pass
 
+def get_slide_diagnostic_from_data(phase1_path, slide_name):
+    """Extract diagnostic info from a single slide's data"""
+    slide_dir = phase1_path / slide_name
+    if not slide_dir.exists():
+        return 'unknown'
+    
+    # Look for cluster data files
+    cluster_dirs = [d for d in slide_dir.iterdir() if d.is_dir() and d.name.startswith('cluster_')]
+    
+    for cluster_dir in cluster_dirs[:1]:  # Just check first cluster for diagnostic info
+        cluster_npz = cluster_dir / 'cluster_data.npz'
+        if cluster_npz.exists():
+            try:
+                cluster_data = np.load(cluster_npz, allow_pickle=True)
+                cluster_info_raw = cluster_data['sample_info']
+                
+                if isinstance(cluster_info_raw, np.ndarray):
+                    cluster_info = pd.DataFrame(cluster_info_raw.tolist() if cluster_info_raw.ndim > 0 else cluster_info_raw.item())
+                else:
+                    cluster_info = pd.DataFrame(cluster_info_raw)
+                
+                # Look for diagnostic information - prioritize 'diagnostic' column
+                if 'diagnostic' in cluster_info.columns:
+                    diagnostic_values = cluster_info['diagnostic'].dropna()
+                    if len(diagnostic_values) > 0:
+                        diagnostic_str = str(diagnostic_values.iloc[0]).lower()
+                        print(f"Debug: Found diagnostic '{diagnostic_str}' in {slide_name}")
+                        
+                        # Check for cancer patterns
+                        if 'cancer' in diagnostic_str:
+                            if any(pattern in diagnostic_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
+                                return 'no_cancer'
+                            else:
+                                return 'cancer'
+                
+                # Fallback: check diagnostic_category column
+                if 'diagnostic_category' in cluster_info.columns:
+                    diagnostic_values = cluster_info['diagnostic_category'].dropna()
+                    if len(diagnostic_values) > 0:
+                        diagnostic_str = str(diagnostic_values.iloc[0]).lower()
+                        print(f"Debug: Found diagnostic_category '{diagnostic_str}' in {slide_name}")
+                        
+                        if 'cancer' in diagnostic_str:
+                            if any(pattern in diagnostic_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
+                                return 'no_cancer'
+                            else:
+                                return 'cancer'
+                
+                # Additional fallback: check other columns that might contain diagnostic info
+                for col in cluster_info.columns:
+                    col_lower = col.lower()
+                    if any(keyword in col_lower for keyword in ['diag', 'label', 'class', 'category']):
+                        values = cluster_info[col].dropna()
+                        if len(values) > 0:
+                            val_str = str(values.iloc[0]).lower()
+                            if 'cancer' in val_str:
+                                if any(pattern in val_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
+                                    return 'no_cancer'
+                                else:
+                                    return 'cancer'
+                
+            except Exception as e:
+                print(f"Warning: Could not read diagnostic info from {slide_name}: {e}")
+                continue
+    
+    return 'unknown'
+
 def select_test_slides(phase1_dir, target_cancer=5, target_no_cancer=5):
     """Select balanced subset of slides for test mode"""
     print(f"Test mode: selecting {target_cancer} cancer + {target_no_cancer} no-cancer slides")
@@ -100,9 +167,30 @@ def select_test_slides(phase1_dir, target_cancer=5, target_no_cancer=5):
     if global_index_file.exists():
         global_tiles_df = pd.read_csv(global_index_file)
         available_slides = global_tiles_df['slide_name'].unique()
+        
+        # Try to get diagnostic info from global index first
+        print("Checking diagnostic info from global index...")
+        slide_diagnostics = {}
+        
+        # Extract diagnostic categories from global index
+        diagnostic_categories = extract_diagnostic_from_metadata(global_tiles_df)
+        slide_diag_summary = global_tiles_df.groupby('slide_name').apply(
+            lambda x: diagnostic_categories[x.index].mode().iloc[0] if len(diagnostic_categories[x.index].mode()) > 0 else 'unknown'
+        )
+        
+        for slide_name in available_slides:
+            if slide_name in slide_diag_summary:
+                slide_diagnostics[slide_name] = slide_diag_summary[slide_name]
+            else:
+                slide_diagnostics[slide_name] = 'unknown'
     else:
-        # Scan directory structure
+        # Scan directory structure and read diagnostic info
         available_slides = [d.name for d in phase1_path.iterdir() if d.is_dir()]
+        print("Scanning slides for diagnostic information...")
+        slide_diagnostics = {}
+        
+        for slide_name in available_slides[:20]:  # Sample first 20 to avoid long scan
+            slide_diagnostics[slide_name] = get_slide_diagnostic_from_data(phase1_path, slide_name)
     
     print(f"Found {len(available_slides)} available slides")
     
@@ -112,15 +200,38 @@ def select_test_slides(phase1_dir, target_cancer=5, target_no_cancer=5):
     unknown_slides = []
     
     for slide_name in available_slides:
-        slide_lower = slide_name.lower()
-        if 'cancer' in slide_lower and 'no' not in slide_lower:
+        diagnostic = slide_diagnostics.get(slide_name, 'unknown')
+        if diagnostic == 'cancer':
             cancer_slides.append(slide_name)
-        elif 'nocancer' in slide_lower or ('no' in slide_lower and 'cancer' in slide_lower):
+        elif diagnostic == 'no_cancer':
             no_cancer_slides.append(slide_name)
         else:
             unknown_slides.append(slide_name)
     
     print(f"Slide categories: {len(cancer_slides)} cancer, {len(no_cancer_slides)} no-cancer, {len(unknown_slides)} unknown")
+    
+    # If we still don't have enough cancer/no-cancer slides, scan more unknown slides
+    if len(cancer_slides) < target_cancer or len(no_cancer_slides) < target_no_cancer:
+        print("Insufficient categorized slides, scanning more unknown slides...")
+        
+        additional_slides_to_scan = unknown_slides[:min(50, len(unknown_slides))]
+        for slide_name in additional_slides_to_scan:
+            if slide_name not in slide_diagnostics:
+                diagnostic = get_slide_diagnostic_from_data(phase1_path, slide_name)
+                slide_diagnostics[slide_name] = diagnostic
+                
+                if diagnostic == 'cancer' and len(cancer_slides) < target_cancer:
+                    cancer_slides.append(slide_name)
+                    unknown_slides.remove(slide_name)
+                elif diagnostic == 'no_cancer' and len(no_cancer_slides) < target_no_cancer:
+                    no_cancer_slides.append(slide_name)
+                    unknown_slides.remove(slide_name)
+                
+                # Stop if we have enough
+                if len(cancer_slides) >= target_cancer and len(no_cancer_slides) >= target_no_cancer:
+                    break
+    
+    print(f"Final slide categories: {len(cancer_slides)} cancer, {len(no_cancer_slides)} no-cancer, {len(unknown_slides)} unknown")
     
     # Select slides
     selected_cancer = cancer_slides[:target_cancer] if len(cancer_slides) >= target_cancer else cancer_slides
@@ -435,20 +546,36 @@ def create_umap_visualization(adata, global_labels, output_dir):
 def extract_diagnostic_from_metadata(metadata):
     """Extract diagnostic category from metadata"""
     
-    if 'diagnostic_category' in metadata.columns:
-        return metadata['diagnostic_category']
-    elif 'diagnostic' in metadata.columns:
+    # First try 'diagnostic' column as it's the primary source
+    if 'diagnostic' in metadata.columns:
         def extract_category(diagnostic):
             if pd.isna(diagnostic):
                 return 'unknown'
             diag_str = str(diagnostic).lower()
-            if diag_str.startswith('cancer'):
-                return 'cancer'
-            elif diag_str.startswith('nocancer'):
-                return 'no_cancer'
+            if 'cancer' in diag_str:
+                if any(pattern in diag_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
+                    return 'no_cancer'
+                else:
+                    return 'cancer'
             else:
                 return 'unknown'
         return metadata['diagnostic'].apply(extract_category)
+    
+    # Fallback to diagnostic_category
+    elif 'diagnostic_category' in metadata.columns:
+        def extract_category(diagnostic):
+            if pd.isna(diagnostic):
+                return 'unknown'
+            diag_str = str(diagnostic).lower()
+            if 'cancer' in diag_str:
+                if any(pattern in diag_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
+                    return 'no_cancer'
+                else:
+                    return 'cancer'
+            else:
+                return 'unknown'
+        return metadata['diagnostic_category'].apply(extract_category)
+    
     else:
         return pd.Series(['unknown'] * len(metadata), index=metadata.index)
 
