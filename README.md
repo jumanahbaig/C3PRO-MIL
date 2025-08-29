@@ -206,120 +206,61 @@ python 03_uni2_feature_extraction_NEW2.py \
 
 ### Step 4: Clustering Analysis
 
-#### 🧬 Crude + High Resolution Clustering (ADVANCED - RECOMMENDED)
+#### Simple KNN-Leiden Clustering
 
-**🎯 For Scientific-Grade Biological Discovery**
+**Fixed Parameters for Optimal Performance with UNI2 Embeddings**
 
-Traditional single-resolution clustering often loses rare cellular subtypes and lacks reproducibility validation. Our **crude + high resolution approach** with LISI optimization and seedCluster validation provides scientifically robust clustering following best practices.
-
-**🚀 New Implementation (2024)**:
-- **Two-stage clustering**: Crude (low resolution) → High resolution on subsets
-- **K neighbors optimization**: Tests multiple K values alongside resolution optimization
-- **LISI score optimization**: Automatic K neighbors and resolution parameter selection
-- **seedCluster validation**: Reproducibility assessment (>90% target)
-- **Multiple method testing**: euclidean, pearson, spearman distance metrics
-- **Scientific robustness**: Follows published best practices for single-cell clustering
+Simple and efficient clustering with KNN(K=30) + Leiden(R=0.6), specifically optimized for UNI2 embeddings without dimensionality reduction.
 
 ##### Features:
-- **300-500 clusters** vs 40 with K-means
-- **Preserves rare cell types** through per-slide fine clustering
-- **Biological hierarchy**: Slide context → global consolidation
-- **Complete traceability**: slide → local cluster → global cluster
-- **GPU accelerated** with CPU fallback
+- **Fixed parameters**: K=30, Resolution=0.6 - no optimization needed
+- **GPU accelerated**: Automatic GPU detection with CPU fallback
+- **UMAP visualization**: Per-slide UMAP plots for cluster visualization
+- **Adjacent tile sampling**: Spatial diversity in tile sampling
+- **Streaming processing**: Memory-efficient per-slide processing
 
-##### Quick Start:
+##### Usage:
 ```bash
-# 1. Install hierarchical pipeline
-bash install_hierarchical_pipeline.sh --gpu --test
-
-# 2. Test your setup
-python test_hierarchical_pipeline.py --npz-file your_features.npz --test-slides 2
-
-# 3. Run complete hierarchical pipeline
-bash run_hierarchical_pipeline.sh --npz-file combined_features.npz --gpu
-```
-
-##### Phase 1: Per-Slide Crude + High Resolution Clustering
-```bash
-# Basic usage with K neighbors and resolution optimization
+# Basic usage
 python 06_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
-    --k-neighbors 30,40,50 \
-    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
-    --high-resolution-factor 2.0 \
     --gpu-mode
 
-# Skip high resolution for better validation scores
+# With specific diagnostics
 python 06_KNNLeiden_clustering_per_slide.py \
     --features-dir ./output/features/ \
-    --k-neighbors 30,40,50 \
-    --crude-resolutions 0.2,0.3,0.4 \
-    --skip-high-resolution \
+    --diagnostics Cancer100 NoCancer200 \
     --gpu-mode
 
-# Legacy NPZ mode (still supported)
+# Custom output and sampling
 python 06_KNNLeiden_clustering_per_slide.py \
-    --npz-file combined_features.npz \
-    --k-neighbors 30,40,50 \
-    --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
-    --high-resolution-factor 2.0 \
+    --features-dir ./output/features/ \
+    --output-dir ./clustering_results \
+    --samples-per-cluster 100 \
     --gpu-mode
 ```
 
-##### Phase 2: Global Clustering with SnapATAC2 + iLISI (NEW 2024)
+##### Output Structure:
+```
+clustering_results/
+├── [slide_name]/
+│   ├── cluster_000/
+│   │   ├── cluster_data.npz       # Features + metadata
+│   │   └── cluster_metadata.csv   # Cluster info
+│   ├── slide_metadata.json        # Slide clustering metrics
+│   └── sampled_tiles_index.csv    # Sampled tiles
+├── results_metadata.json          # Global results summary
+├── sampled_tiles_index.csv        # Global tile index
+└── [slide_name]_umap.png          # UMAP visualization per slide
+```
+
+**Prerequisites**:
 ```bash
-# GPU-accelerated global clustering with dimensionality reduction
-python 06_KNNLeiden_clustering_global.py \
-    --phase1-dir phase1_results \
-    --n-components 50 \
-    --ilisi-k-neighbors 90 \
-    --crude-resolutions 0.1,0.2,0.3 \
-    --batch-key slide_name \
-    --gpu-mode
+# Core requirements
+pip install scanpy igraph-python leidenalg
+pip install umap-learn matplotlib
 
-# Basic clustering without dimensionality reduction (legacy mode)
-python 06_KNNLeiden_clustering_global.py \
-    --phase1-dir phase1_results \
-    --skip-dimensionality-reduction \
-    --crude-resolutions 0.2 \
-    --skip-lisi-optimization \
-    --gpu-mode
-
-# With seedCluster validation for reproducibility assessment
-python 06_KNNLeiden_clustering_global.py \
-    --phase1-dir phase1_results \
-    --n-components 50 \
-    --ilisi-k-neighbors 90 \
-    --seed-cluster-validation \
-    --gpu-mode
-```
-
-##### Output: Enhanced Biological Discovery
-```
-global_clustering_results/
-├── final_clusters.csv              # 🎯 MAIN RESULT: All tiles with hierarchical clusters
-├── cluster_mapping.csv             # Local → global cluster mapping
-├── global_cluster_centers.csv      # Cluster centroids and sizes  
-├── map_structure.json              # David Knapp integration API
-└── visualizations/                 # Comprehensive analysis plots
-```
-
-**Expected discoveries with 300-500 clusters:**
-- **Immune subtypes**: CD8+ T cell activation states
-- **Cancer heterogeneity**: Proliferative vs invasive phenotypes
-- **Stromal diversity**: CAF subtypes, endothelial variants
-- **Spatial patterns**: Tumor edge vs core differences
-- **Treatment resistance**: Sensitive vs resistant populations
-
-**Prerequisites**: Standard dependencies plus:
-```bash
-# SnapATAC2 for dimensionality reduction
-pip install snapatac2>=2.8
-
-# scib.metrics for batch effect evaluation
-pip install scib
-
-# GPU acceleration (recommended)
+# GPU acceleration (optional)
 conda install -c rapidsai cuml rapids-singlecell
 ```
 
