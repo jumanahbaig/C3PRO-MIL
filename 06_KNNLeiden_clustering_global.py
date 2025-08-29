@@ -37,6 +37,7 @@ import argparse
 from pathlib import Path
 import matplotlib.pyplot as plt
 import warnings
+import traceback
 import os
 import gc
 from collections import defaultdict
@@ -175,9 +176,14 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         return features_corrected
         
     except Exception as e:
-        print(f"Harmony correction failed: {e}")
-        print("Continuing with original features")
-        return features
+        print(f"Harmony correction failed with an exception:")
+        print(f"Error Type: {type(e).__name__}")
+        print(f"Error Message: {e}")
+        print("Full traceback below:")
+        traceback.print_exc() # Affiche la pile d'appel complète de l'erreur
+        
+        print("\nContinuing with original features")
+    return features
 
 def get_slide_diagnostic_from_data(phase1_path, slide_name):
     """Extract diagnostic info from a single slide's data"""
