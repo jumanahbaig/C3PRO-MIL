@@ -132,6 +132,7 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         features_corrected_tensor = harmony.harmonize(
             features_tensor,
             batch_labels,
+            'slide_name',
             use_gpu=(device == 'cuda'),
             max_iter_harmony=20
         )
