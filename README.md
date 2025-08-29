@@ -1012,13 +1012,11 @@ For questions and support:
        --crude-resolutions 0.1,0.2,0.3,0.4,0.5 \
        --gpu-mode
    
-   # Phase 2: Global clustering with SnapATAC2 + iLISI
+   # Phase 2: Simple global clustering with KNN + Leiden
    python 06_KNNLeiden_clustering_global.py \
        --phase1-dir phase1_results \
-       --n-components 50 \
-       --ilisi-k-neighbors 90 \
-       --crude-resolutions 0.1,0.2,0.3 \
-       --batch-key slide_name \
+       --k-neighbors 40 \
+       --resolution 0.3 \
        --gpu-mode
    ```
 4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
