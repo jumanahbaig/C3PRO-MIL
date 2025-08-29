@@ -80,7 +80,7 @@ except ImportError:
 # Harmony for batch correction (optional)
 try:
     import torch
-    from harmony_pytorch import run_harmony
+    from harmony import harmonize
     HARMONY_AVAILABLE = True
 except ImportError:
     HARMONY_AVAILABLE = False
@@ -104,65 +104,50 @@ class GPUMemoryManager:
             except:
                 pass
 
-def apply_harmony_correction(features, metadata, use_gpu=True):
-    """Apply Harmony batch correction to features using the robust run_harmony wrapper"""
-    
+def apply_harmony_correction(features, metadata):
+    """
+    Applique la correction d'effet de lot Harmony en suivant la documentation officielle.
+    La fonction attend un array NumPy et gère le transfert GPU automatiquement.
+    """
+    try:
+        from harmony import harmonize
+        HARMONY_AVAILABLE = True
+    except ImportError:
+        HARMONY_AVAILABLE = False
+
     if not HARMONY_AVAILABLE:
-        print("Warning: Harmony not available - skipping batch correction")
+        print("Warning: harmony-pytorch non trouvé - la correction d'effet de lot est ignorée.")
         return features
     
-    print("Applying Harmony batch correction...")
-    
-    # Check GPU availability
-    if use_gpu and torch.cuda.is_available():
-        print("Using GPU for Harmony correction")
-    else:
-        print("Using CPU for Harmony correction")
-        use_gpu = False  # Force variable for run_harmony function
+    print("Application de la correction d'effet de lot Harmony...")
     
     try:
-        # Convert features to PyTorch tensor
-        # run_harmony expects data in (cells, features) format, so no transposition needed
-        features_tensor = torch.from_numpy(features.astype(np.float32))
-        
-        # Ensure slide_name column is present
+        # 1. Préparer les données (aucune conversion en tenseur nécessaire)
+        # La fonction attend un array NumPy (cells, features)
         if 'slide_name' not in metadata.columns:
-            raise ValueError("Column 'slide_name' required in metadata for Harmony")
+            raise ValueError("La colonne 'slide_name' est requise dans les métadonnées pour Harmony.")
         
-        print(f"Correcting {features_tensor.shape[0]} tiles across {metadata['slide_name'].nunique()} slides...")
-        
-        # Launch run_harmony - this function handles all complexity for us
-        features_corrected_tensor = run_harmony(
-            features_tensor,        # Tensor (cells, features)
-            metadata,               # DataFrame with metadata
-            ['slide_name'],         # List of batch variables to correct
-            use_gpu=use_gpu,        # True if GPU available, False otherwise
-            max_iter_harmony=20     # Increase for better convergence
+        print(f"Correction de {features.shape[0]} tuiles sur {metadata['slide_name'].nunique()} lames...")
+
+        # 2. Lancer la correction
+        # On passe directement l'array NumPy. La librairie gère le GPU.
+        features_corrected = harmonize(
+            features,               # L'array NumPy (cells, features)
+            metadata,               # Le DataFrame des métadonnées
+            batch_key='slide_name'  # La colonne contenant l'identifiant du lot
         )
         
-        print("Harmony correction completed")
-        
-        # Get corrected data in NumPy format
-        if isinstance(features_corrected_tensor, torch.Tensor):
-            features_corrected = features_corrected_tensor.cpu().numpy()
-        else:
-            features_corrected = features_corrected_tensor
-        
-        # Free memory
-        del features_tensor, features_corrected_tensor
-        if use_gpu:
-            torch.cuda.empty_cache()
-        
+        print("Correction Harmony terminée.")
         return features_corrected
-        
+
     except Exception as e:
-        print(f"Harmony correction failed with an exception:")
-        print(f"Error Type: {type(e).__name__}")
-        print(f"Error Message: {e}")
-        print("Full traceback below:")
+        import traceback
+        print(f"La correction Harmony a échoué avec une exception :")
+        print(f"Type d'erreur : {type(e).__name__}")
+        print(f"Message d'erreur : {e}")
+        print("Traceback complet ci-dessous :")
         traceback.print_exc()
-        
-        print("\nContinuing with original features")
+        print("\nReprise de l'analyse avec les données originales non corrigées.")
         return features
 
 def get_slide_diagnostic_from_data(phase1_path, slide_name):
