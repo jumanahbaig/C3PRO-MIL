@@ -485,6 +485,20 @@ def create_umap_visualization(adata, slide_name, output_dir):
     except Exception as e:
         print(f"UMAP visualization failed: {e}")
 
+def convert_numpy_types(obj):
+    """Convert numpy types to native Python types for JSON serialization"""
+    if isinstance(obj, np.integer):
+        return int(obj)
+    elif isinstance(obj, np.floating):
+        return float(obj)
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, dict):
+        return {key: convert_numpy_types(value) for key, value in obj.items()}
+    elif isinstance(obj, list):
+        return [convert_numpy_types(item) for item in obj]
+    return obj
+
 def save_slide_results(slide_name, sampled_data, slide_metrics, args):
     """Save results for a single slide"""
     
@@ -544,8 +558,11 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, args):
             **diagnostic_metadata
         }
     
+    # Convert numpy types to JSON-serializable types
+    slide_metadata_json = convert_numpy_types(slide_metadata)
+    
     with open(slide_dir / 'slide_metadata.json', 'w') as f:
-        json.dump(slide_metadata, f, indent=2)
+        json.dump(slide_metadata_json, f, indent=2)
     
     if all_sampled_tiles:
         slide_tiles_df = pd.concat(all_sampled_tiles, ignore_index=True)
@@ -685,8 +702,11 @@ def save_global_results(all_results, args, total_time):
         }
     }
     
+    # Convert numpy types to JSON-serializable types
+    metadata_json = convert_numpy_types(metadata)
+    
     with open(output_dir / 'results_metadata.json', 'w') as f:
-        json.dump(metadata, f, indent=2)
+        json.dump(metadata_json, f, indent=2)
     
     print(f"\nResults: {len(successful_slides)}/{len(all_results)} slides successful")
     print(f"Total tiles: {len(global_tiles_df):,}")
