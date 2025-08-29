@@ -121,21 +121,38 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         print("Using CPU for Harmony correction")
     
     try:
-        # Convert features to tensor
+        # Convert features to tensor  
         features_tensor = torch.from_numpy(features.astype(np.float32)).to(device)
         
-        # Prepare batch labels
-        batch_labels = metadata['slide_name'].values
+        # Create a simple DataFrame for Harmony
+        import pandas as pd
+        harmony_df = pd.DataFrame({
+            'slide_name': metadata['slide_name'].values
+        })
         
-        # Apply Harmony correction using slide_name as batch variable
         print(f"Correcting {features_tensor.shape[0]} tiles across {metadata['slide_name'].nunique()} slides...")
-        features_corrected_tensor = harmony.harmonize(
-            features_tensor,
-            batch_labels,
-            'slide_name',
-            use_gpu=(device == 'cuda'),
-            max_iter_harmony=20
-        )
+        print(f"Features shape: {features_tensor.shape}")
+        print(f"Batch DataFrame shape: {harmony_df.shape}")
+        
+        # Try different Harmony function calls based on available functions
+        if hasattr(harmony, 'harmonize'):
+            print("Using harmony.harmonize...")
+            features_corrected_tensor = harmony.harmonize(
+                features_tensor,
+                harmony_df,
+                batch_key='slide_name',
+                use_gpu=(device == 'cuda'),
+                max_iter_harmony=20
+            )
+        elif hasattr(harmony, 'harmony'):
+            print("Using harmony.harmony...")
+            features_corrected_tensor = harmony.harmony(
+                features_tensor,
+                harmony_df,
+                batch_key='slide_name'
+            )
+        else:
+            raise Exception("No compatible Harmony function found")
         
         # Convert back to numpy
         features_corrected = features_corrected_tensor.cpu().numpy()
