@@ -80,7 +80,7 @@ except ImportError:
 # Harmony for batch correction (optional)
 try:
     import torch
-    import harmony
+    from harmony import run_harmony
     HARMONY_AVAILABLE = True
 except ImportError:
     HARMONY_AVAILABLE = False
@@ -105,7 +105,7 @@ class GPUMemoryManager:
                 pass
 
 def apply_harmony_correction(features, metadata, use_gpu=True):
-    """Apply Harmony batch correction to features"""
+    """Apply Harmony batch correction to features using the robust run_harmony wrapper"""
     
     if not HARMONY_AVAILABLE:
         print("Warning: Harmony not available - skipping batch correction")
@@ -115,64 +115,44 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
     
     # Check GPU availability
     if use_gpu and torch.cuda.is_available():
-        device = 'cuda'
         print("Using GPU for Harmony correction")
     else:
-        device = 'cpu'
         print("Using CPU for Harmony correction")
+        use_gpu = False  # Force variable for run_harmony function
     
     try:
-        # Convert features to tensor  
-        features_tensor = torch.from_numpy(features.astype(np.float32)).to(device)
+        # Convert features to PyTorch tensor
+        # run_harmony expects data in (cells, features) format, so no transposition needed
+        features_tensor = torch.from_numpy(features.astype(np.float32))
         
-        # Create a simple DataFrame for Harmony
-        import pandas as pd
-        harmony_df = pd.DataFrame({
-            'slide_name': metadata['slide_name'].values
-        })
+        # Ensure slide_name column is present
+        if 'slide_name' not in metadata.columns:
+            raise ValueError("Column 'slide_name' required in metadata for Harmony")
         
         print(f"Correcting {features_tensor.shape[0]} tiles across {metadata['slide_name'].nunique()} slides...")
-        print(f"Features shape: {features_tensor.shape}")
-        print(f"Batch DataFrame shape: {harmony_df.shape}")
         
-        # Prepare batch labels as categorical codes for efficiency
-        batch_labels = pd.Categorical(metadata['slide_name'])
-        batch_codes = batch_labels.codes
-        
-        print(f"Unique slides: {len(batch_labels.categories)}")
-        print(f"Batch codes range: {batch_codes.min()} to {batch_codes.max()}")
-        
-        # Try Harmony with different approaches
-        if device == 'cuda':
-            print("Trying GPU Harmony correction...")
-            batch_tensor = torch.from_numpy(batch_codes.astype(np.int32)).to(device)
-            
-            # Try with transposed features (features x cells format)
-            features_corrected_tensor = harmony.harmonize(
-                features_tensor.T,  # Transpose to features x cells
-                batch_tensor,
-                batch_key='slide_name',
-                max_iter_harmony=20
-            )
-            features_corrected = features_corrected_tensor.T.cpu().numpy()  # Back to cells x features
-            
-            del batch_tensor, features_corrected_tensor
-        else:
-            print("Trying CPU Harmony correction...")
-            # Use numpy directly
-            features_corrected = harmony.harmonize(
-                features.T.astype(np.float32),  # Transpose to features x cells
-                batch_codes,
-                batch_key='slide_name',
-                max_iter_harmony=20
-            ).T  # Back to cells x features
-        
-        # Cleanup GPU memory
-        del features_tensor
-        if device == 'cuda':
-            torch.cuda.empty_cache()
+        # Launch run_harmony - this function handles all complexity for us
+        features_corrected_tensor = run_harmony(
+            features_tensor,        # Tensor (cells, features)
+            metadata,               # DataFrame with metadata
+            ['slide_name'],         # List of batch variables to correct
+            use_gpu=use_gpu,        # True if GPU available, False otherwise
+            max_iter_harmony=20     # Increase for better convergence
+        )
         
         print("Harmony correction completed")
+        
+        # Get corrected data in NumPy format
+        if isinstance(features_corrected_tensor, torch.Tensor):
+            features_corrected = features_corrected_tensor.cpu().numpy()
+        else:
+            features_corrected = features_corrected_tensor
+        
+        # Free memory
+        del features_tensor, features_corrected_tensor
+        if use_gpu:
+            torch.cuda.empty_cache()
+        
         return features_corrected
         
     except Exception as e:
@@ -180,10 +160,10 @@ def apply_harmony_correction(features, metadata, use_gpu=True):
         print(f"Error Type: {type(e).__name__}")
         print(f"Error Message: {e}")
         print("Full traceback below:")
-        traceback.print_exc() # Affiche la pile d'appel complète de l'erreur
+        traceback.print_exc()
         
         print("\nContinuing with original features")
-    return features
+        return features
 
 def get_slide_diagnostic_from_data(phase1_path, slide_name):
     """Extract diagnostic info from a single slide's data"""
