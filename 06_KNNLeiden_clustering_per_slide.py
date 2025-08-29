@@ -231,7 +231,7 @@ def load_single_slide_csv(csv_info):
     except Exception as e:
         return None, None
 
-def create_scanpy_object(features, sample_info, k_neighbors=30, use_gpu=True):
+def create_scanpy_object(features, sample_info, k_neighbors, use_gpu=True):
     """Create scanpy AnnData object with KNN neighbors"""
     
     adata = sc.AnnData(X=features.astype('float32'))
@@ -251,7 +251,7 @@ def create_scanpy_object(features, sample_info, k_neighbors=30, use_gpu=True):
     
     return adata
 
-def perform_leiden_clustering(adata, resolution=0.6, use_gpu=True):
+def perform_leiden_clustering(adata, resolution, use_gpu=True):
     """Perform Leiden clustering"""
     
     start_time = time.time()
@@ -485,10 +485,10 @@ def create_umap_visualization(adata, slide_name, output_dir):
     except Exception as e:
         print(f"UMAP visualization failed: {e}")
 
-def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
+def save_slide_results(slide_name, sampled_data, slide_metrics, args):
     """Save results for a single slide"""
     
-    slide_dir = Path(output_dir) / slide_name
+    slide_dir = Path(args.output_dir) / slide_name
     slide_dir.mkdir(parents=True, exist_ok=True)
     
     all_sampled_tiles = []
@@ -532,17 +532,17 @@ def save_slide_results(slide_name, sampled_data, slide_metrics, output_dir):
                 'diagnostic_subtype': first_tile_info['diagnostic_subtype'].iloc[0]
             }
     
-    slide_metadata = {
-        'slide_name': slide_name,
-        'total_cells': slide_metrics['total_cells'],
-        'n_clusters': slide_metrics['n_clusters'],
-        'clustering_time': slide_metrics['clustering_time'],
-        'k_neighbors': 30,
-        'resolution': 0.6,
-        'clusters': cluster_summaries,
-        'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-        **diagnostic_metadata
-    }
+            slide_metadata = {
+            'slide_name': slide_name,
+            'total_cells': slide_metrics['total_cells'],
+            'n_clusters': slide_metrics['n_clusters'],
+            'clustering_time': slide_metrics['clustering_time'],
+            'k_neighbors': args.k_neighbors,
+            'resolution': args.resolution,
+            'clusters': cluster_summaries,
+            'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+            **diagnostic_metadata
+        }
     
     with open(slide_dir / 'slide_metadata.json', 'w') as f:
         json.dump(slide_metadata, f, indent=2)
@@ -560,9 +560,9 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
     slide_start_time = time.time()
     
     try:
-        # Fixed parameters: K=30, Resolution=0.6
-        adata = create_scanpy_object(features_slide, sample_info_slide, k_neighbors=30, use_gpu=args.gpu_mode)
-        leiden_labels, clustering_metrics = perform_leiden_clustering(adata, resolution=0.6, use_gpu=args.gpu_mode)
+        # Configurable parameters with defaults: K=30, Resolution=0.6
+        adata = create_scanpy_object(features_slide, sample_info_slide, k_neighbors=args.k_neighbors, use_gpu=args.gpu_mode)
+        leiden_labels, clustering_metrics = perform_leiden_clustering(adata, resolution=args.resolution, use_gpu=args.gpu_mode)
         
         # Sample tiles
         sampled_data, cluster_adjacency_stats = sample_tiles_per_cluster(
@@ -580,7 +580,7 @@ def process_single_slide(slide_name, features_slide, sample_info_slide, args, sl
             'clustering_time': slide_time
         }
         
-        slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args.output_dir)
+        slide_tiles_df = save_slide_results(slide_name, sampled_data, slide_metrics, args)
         
         print(f"Completed: {slide_metrics['n_clusters']} clusters, {len(slide_tiles_df):,} tiles, {slide_time:.1f}s")
         
@@ -670,8 +670,8 @@ def save_global_results(all_results, args, total_time):
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
         'total_processing_time': total_time,
         'parameters': {
-            'k_neighbors': 30,
-            'resolution': 0.6,
+            'k_neighbors': args.k_neighbors,
+            'resolution': args.resolution,
             'samples_per_cluster': args.samples_per_cluster,
             'gpu_mode': args.gpu_mode
         },
@@ -700,13 +700,15 @@ def main():
     parser.add_argument('--features-dir', required=True, help='Directory with CSV files')
     parser.add_argument('--diagnostics', nargs='+', help='Filter diagnostics')
     parser.add_argument('--slides-subset', nargs='+', help='Filter slides')
+    parser.add_argument('--k-neighbors', type=int, default=30, help='KNN neighbors (default: 30)')
+    parser.add_argument('--resolution', type=float, default=0.6, help='Leiden resolution (default: 0.6)')
     parser.add_argument('--samples-per-cluster', type=int, default=200, help='Tiles per cluster (default: 200)')
     parser.add_argument('--output-dir', default='clustering_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
     
     args = parser.parse_args()
     
-    print("KNN-Leiden Clustering (K=30, Resolution=0.6)")
+    print(f"KNN-Leiden Clustering (K={args.k_neighbors}, Resolution={args.resolution})")
     print(f"Features: {args.features_dir}")
     print(f"Output: {args.output_dir}")
     print(f"GPU: {args.gpu_mode}")
