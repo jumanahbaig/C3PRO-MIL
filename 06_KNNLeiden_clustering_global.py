@@ -527,64 +527,31 @@ def perform_global_leiden_clustering(adata, resolution, use_gpu=True):
         raise
 
 def create_umap_visualization(adata, global_labels, output_dir):
-    """Create UMAP visualization"""
-    
-    if not UMAP_AVAILABLE:
-        print("UMAP not available - skipping visualization")
-        return None
+    """Create UMAP visualization using scanpy method"""
     
     print("Computing UMAP embedding...")
     start_time = time.time()
     
     try:
-        # Try GPU UMAP if available
-        if GPU_AVAILABLE:
-            try:
-                from cuml.manifold import UMAP as cuUMAP
-                
-                features_gpu = cp.asarray(adata.X.astype('float32'))
-                umap_gpu = cuUMAP(n_components=2, n_neighbors=15, min_dist=0.1, random_state=42)
-                umap_coords_gpu = umap_gpu.fit_transform(features_gpu)
-                umap_coords = cp.asnumpy(umap_coords_gpu)
-                
-                # Cleanup GPU memory
-                del features_gpu, umap_coords_gpu
-                GPUMemoryManager.cleanup_gpu_memory()
-                
-                method = "GPU"
-                
-            except Exception as e:
-                print(f"GPU UMAP failed: {e}, using CPU")
-                reducer = UMAP(n_components=2, n_neighbors=15, min_dist=0.1, random_state=42)
-                umap_coords = reducer.fit_transform(adata.X)
-                method = "CPU"
-        else:
-            reducer = UMAP(n_components=2, n_neighbors=15, min_dist=0.1, random_state=42)
-            umap_coords = reducer.fit_transform(adata.X)
-            method = "CPU"
+        # Check if connectivities exist and are properly formatted for UMAP
+        if 'connectivities' not in adata.obsp or adata.obsp['connectivities'] is None:
+            # Recompute neighbors with standard scanpy method for UMAP compatibility
+            print(f"Recomputing neighbors for UMAP visualization...")
+            sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
+        
+        # Use scanpy's UMAP implementation which leverages the neighbor graph
+        sc.tl.umap(adata)
         
         umap_time = time.time() - start_time
-        print(f"UMAP completed in {umap_time:.1f}s ({method})")
+        print(f"UMAP completed in {umap_time:.1f}s (scanpy)")
         
-        # Create plot
-        plt.figure(figsize=(12, 8))
-        unique_clusters = np.unique(global_labels)
-        colors = plt.cm.tab20(np.linspace(0, 1, len(unique_clusters)))
+        # Extract UMAP coordinates
+        umap_coords = adata.obsm['X_umap']
         
-        for i, cluster_id in enumerate(unique_clusters):
-            mask = global_labels == cluster_id
-            count = np.sum(mask)
-            plt.scatter(umap_coords[mask, 0], umap_coords[mask, 1], 
-                       c=[colors[i % len(colors)]], s=2, alpha=0.7, 
-                       label=f'Cluster {cluster_id} ({count:,})')
-        
-        plt.title(f'Global Clustering UMAP\n{len(unique_clusters)} clusters, {len(global_labels):,} tiles')
-        plt.xlabel('UMAP 1')
-        plt.ylabel('UMAP 2')
-        
-        # Limited legend
-        if len(unique_clusters) <= 20:
-            plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=8)
+        # Create plot using scanpy's plotting function
+        fig, ax = plt.subplots(1, 1, figsize=(12, 8))
+        sc.pl.umap(adata, color='global_leiden', ax=ax, show=False, frameon=False)
+        ax.set_title(f'Global Clustering UMAP\n{len(np.unique(global_labels))} clusters, {len(global_labels):,} tiles')
         
         plt.tight_layout()
         plot_path = Path(output_dir) / 'global_clustering_umap.png'
@@ -604,6 +571,7 @@ def create_umap_visualization(adata, global_labels, output_dir):
         
     except Exception as e:
         print(f"UMAP visualization failed: {e}")
+        print("Note: Make sure UMAP is installed: pip install umap-learn")
         return None
 
 def extract_diagnostic_from_metadata(metadata):
