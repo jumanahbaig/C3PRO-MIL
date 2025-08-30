@@ -693,11 +693,11 @@ def perform_diagnostic_analysis(metadata_with_global, global_labels):
         print("No valid statistical tests performed")
         return None
 
-def create_diagnostic_visualization(umap_coords, global_labels, metadata_with_global, test_results, output_dir):
-    """Create diagnostic distribution visualization"""
+def create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir):
+    """Create diagnostic distribution visualization using scanpy method"""
     
-    if umap_coords is None:
-        print("No UMAP coordinates - skipping diagnostic visualization")
+    if 'X_umap' not in adata.obsm:
+        print("No UMAP coordinates in adata - skipping diagnostic visualization")
         return
     
     print("Creating diagnostic visualization...")
@@ -705,35 +705,43 @@ def create_diagnostic_visualization(umap_coords, global_labels, metadata_with_gl
     # Extract diagnostic categories
     diagnostic_categories = extract_diagnostic_from_metadata(metadata_with_global)
     
-    plt.figure(figsize=(12, 8))
+    # Add diagnostic information to adata
+    adata.obs['diagnostic_category'] = diagnostic_categories.values
     
-    # Plot each diagnostic category
-    for diagnostic in diagnostic_categories.unique():
-        if pd.notna(diagnostic) and diagnostic != 'unknown':
-            diagnostic_mask = diagnostic_categories == diagnostic
-            if diagnostic_mask.any():
-                if 'cancer' in diagnostic.lower() and 'no' not in diagnostic.lower():
-                    color = '#d62728'  # Red for cancer
-                    label = 'Cancer'
-                elif 'no' in diagnostic.lower() and 'cancer' in diagnostic.lower():
-                    color = '#1f77b4'  # Blue for no cancer
-                    label = 'No Cancer'
-                else:
-                    color = '#808080'  # Gray for unknown
-                    label = diagnostic.replace('_', ' ').title()
-                
-                count = diagnostic_mask.sum()
-                plt.scatter(umap_coords[diagnostic_mask, 0], umap_coords[diagnostic_mask, 1], 
-                           c=color, label=f'{label} ({count:,})', s=2, alpha=0.7)
+    # Create a numeric representation for heatmap visualization
+    # 0 = unknown, 1 = no_cancer, 2 = cancer
+    diagnostic_numeric = diagnostic_categories.map({
+        'unknown': 0,
+        'no_cancer': 1, 
+        'cancer': 2
+    }).fillna(0)
+    adata.obs['diagnostic_numeric'] = diagnostic_numeric.values
     
-    plt.title('Global Clustering: Diagnostic Distribution')
-    plt.xlabel('UMAP 1')
-    plt.ylabel('UMAP 2')
-    plt.legend()
-    plt.grid(True, alpha=0.3)
+    # Create the main diagnostic visualization using scanpy
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 8))
+    
+    # Left plot: Categorical coloring (like the standard UMAP)
+    sc.pl.umap(adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
+               size=1, alpha=0.7, palette=['#808080', '#1f77b4', '#d62728'])
+    ax1.set_title('Global Clustering: Diagnostic Categories', fontsize=14)
+    
+    # Right plot: Heatmap intensity (blue to red gradient)
+    sc.pl.umap(adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
+               size=1, alpha=0.8, cmap='coolwarm', vmin=0, vmax=2)
+    ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer)', fontsize=14)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_distribution.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Also create a high-resolution version with even smaller points
+    fig, ax = plt.subplots(1, 1, figsize=(12, 10))
+    sc.pl.umap(adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
+               size=0.5, alpha=0.9, cmap='RdBu_r', vmin=0, vmax=2)
+    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Red = Cancer)', fontsize=16)
+    
+    plt.tight_layout()
+    plt.savefig(Path(output_dir) / 'diagnostic_heatmap_highres.png', dpi=300, bbox_inches='tight')
     plt.close()
     
     # Volcano plot if statistical results available
@@ -984,7 +992,7 @@ def main():
     test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
     
     # Step 6: Create diagnostic visualization
-    create_diagnostic_visualization(umap_coords, global_labels, metadata_with_global, test_results, output_dir)
+    create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir)
     
     # Step 7: Analyze slide diversity (batch effects)
     diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
