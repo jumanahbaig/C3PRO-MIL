@@ -548,9 +548,27 @@ def create_umap_visualization(adata, global_labels, output_dir):
         # Extract UMAP coordinates
         umap_coords = adata.obsm['X_umap']
         
+        # Debug: Check if global_leiden column exists and is properly formatted
+        print("Debug UMAP visualization:")
+        if 'global_leiden' in adata.obs.columns:
+            print(f"global_leiden column exists with {adata.obs['global_leiden'].nunique()} unique values")
+            print(f"global_leiden dtype: {adata.obs['global_leiden'].dtype}")
+            print(f"Sample values: {adata.obs['global_leiden'].head()}")
+        else:
+            print("global_leiden column missing! Adding it from global_labels...")
+            adata.obs['global_leiden'] = global_labels.astype(str)
+        
+        # Ensure the cluster labels are categorical for proper coloring
+        if 'global_leiden' not in adata.obs.columns or adata.obs['global_leiden'].isna().all():
+            print("Adding global_leiden column from provided labels...")
+            adata.obs['global_leiden'] = global_labels.astype(str)
+        
+        # Convert to categorical for scanpy
+        adata.obs['global_leiden'] = adata.obs['global_leiden'].astype('category')
+        
         # Create plot using scanpy's plotting function
         fig, ax = plt.subplots(1, 1, figsize=(12, 8))
-        sc.pl.umap(adata, color='global_leiden', ax=ax, show=False, frameon=False)
+        sc.pl.umap(adata, color='global_leiden', ax=ax, show=False, frameon=False, size=2)
         ax.set_title(f'Global Clustering UMAP\n{len(np.unique(global_labels))} clusters, {len(global_labels):,} tiles')
         
         plt.tight_layout()
