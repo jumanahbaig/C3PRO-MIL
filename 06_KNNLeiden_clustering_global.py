@@ -705,6 +705,11 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     # Extract diagnostic categories
     diagnostic_categories = extract_diagnostic_from_metadata(metadata_with_global)
     
+    # Debug: Print diagnostic distribution
+    print("Diagnostic distribution:")
+    print(diagnostic_categories.value_counts())
+    print(f"Unique values: {diagnostic_categories.unique()}")
+    
     # Add diagnostic information to adata
     adata.obs['diagnostic_category'] = diagnostic_categories.values
     
@@ -717,17 +722,40 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     }).fillna(0)
     adata.obs['diagnostic_numeric'] = diagnostic_numeric.values
     
+    # Debug: Print numeric distribution
+    print("Numeric diagnostic distribution:")
+    print(pd.Series(diagnostic_numeric).value_counts().sort_index())
+    
+    # Create custom color palette for categories (cancer=red, no_cancer=blue, unknown=gray)
+    # Note: scanpy orders categories alphabetically, so we need to match that order
+    unique_categories = sorted(diagnostic_categories.unique())
+    print(f"Category order (alphabetical): {unique_categories}")
+    
+    category_colors = {}
+    palette_colors = []
+    for cat in unique_categories:
+        if cat == 'cancer':
+            category_colors[cat] = '#d62728'  # Red
+            palette_colors.append('#d62728')
+        elif cat == 'no_cancer':
+            category_colors[cat] = '#1f77b4'  # Blue  
+            palette_colors.append('#1f77b4')
+        else:  # unknown
+            category_colors[cat] = '#808080'  # Gray
+            palette_colors.append('#808080')
+    
     # Create the main diagnostic visualization using scanpy
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 8))
     
-    # Left plot: Categorical coloring (like the standard UMAP)
+    # Left plot: Categorical coloring (cancer=red, no_cancer=blue)
     sc.pl.umap(adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
-               size=1, alpha=0.7, palette=['#808080', '#1f77b4', '#d62728'])
+               size=1, alpha=0.7, palette=palette_colors)
     ax1.set_title('Global Clustering: Diagnostic Categories', fontsize=14)
     
     # Right plot: Heatmap intensity (blue to red gradient)
+    # Use a custom colormap that clearly shows the gradient
     sc.pl.umap(adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
-               size=1, alpha=0.8, cmap='coolwarm', vmin=0, vmax=2)
+               size=1, alpha=0.8, cmap='RdYlBu_r', vmin=0, vmax=2)
     ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer)', fontsize=14)
     
     plt.tight_layout()
@@ -737,8 +765,8 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     # Also create a high-resolution version with even smaller points
     fig, ax = plt.subplots(1, 1, figsize=(12, 10))
     sc.pl.umap(adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
-               size=0.5, alpha=0.9, cmap='RdBu_r', vmin=0, vmax=2)
-    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Red = Cancer)', fontsize=16)
+               size=0.5, alpha=0.9, cmap='RdYlBu_r', vmin=0, vmax=2)
+    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Yellow = Unknown, Red = Cancer)', fontsize=16)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_heatmap_highres.png', dpi=300, bbox_inches='tight')
