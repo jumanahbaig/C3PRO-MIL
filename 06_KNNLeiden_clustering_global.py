@@ -907,11 +907,6 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
     
     print(f"Sampling {n_samples} tiles per cluster for visualization...")
     
-    # Debug: Print current working directory and paths
-    print(f"Debug: Current working directory: {os.getcwd()}")
-    print(f"Debug: Phase1 dir: {phase1_dir}")
-    print(f"Debug: Output dir: {output_dir}")
-    
     phase1_path = Path(phase1_dir)
     output_path = Path(output_dir)
     cluster_samples = {}
@@ -943,8 +938,13 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
         for tile_idx, (_, row) in enumerate(sampled_metadata.iterrows()):
             slide_name = row['slide_name']
             
-            # Look for tiles in the Cancer/NoCancer directories
+            # Look for tiles using the same logic as per-slide clustering
             source_tile_path = None
+            
+            # Try to match with tile_filename from metadata if available
+            tile_filename = None
+            if 'tile_filename' in row:
+                tile_filename = row['tile_filename']
             
             # Check in tiles_Cancer* and tiles_NoCancer* directories
             tiles_dirs = [
@@ -957,16 +957,15 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
             
             for tiles_base_dir in tiles_dirs:
                 slide_tile_dir = Path(tiles_base_dir) / slide_name
-                
-                # Debug for first tile of first cluster only
-                if tile_idx == 0 and cluster_id == unique_clusters[0]:
-                    print(f"Debug: Checking {slide_tile_dir} - exists: {slide_tile_dir.exists()}")
-                    if slide_tile_dir.exists():
-                        possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
-                        print(f"Debug: Found {len(possible_files)} image files in {slide_tile_dir}")
-                
                 if slide_tile_dir.exists():
-                    # Look for any image file that might correspond to this tile
+                    # First try to find the specific tile by filename if available
+                    if tile_filename:
+                        specific_tile = slide_tile_dir / tile_filename
+                        if specific_tile.exists():
+                            source_tile_path = specific_tile
+                            break
+                    
+                    # Fallback: look for any image file
                     possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
                     if possible_files:
                         # Take a tile from this slide for this sample
@@ -999,16 +998,10 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
                     local_tile_paths.append(relative_path)
                     total_copied += 1
                     
-                    # Debug for first successful copy
-                    if total_copied == 1:
-                        print(f"Debug: First successful copy from {source_tile_path} to {local_tile_path}")
-                    
                 except Exception as e:
                     print(f"Warning: Could not copy tile {source_tile_path}: {e}")
                     local_tile_paths.append(None)
             else:
-                if tile_idx == 0 and cluster_id == unique_clusters[0]:
-                    print(f"Debug: No source tile found for {slide_name}")
                 local_tile_paths.append(None)
             
             tile_paths.append(str(source_tile_path) if source_tile_path else None)
@@ -1108,126 +1101,65 @@ def create_cluster_mapping(metadata_with_global):
     
     return mapping_df
 
-def create_interactive_html_visualization(adata, global_labels, metadata_with_global, 
-                                        test_results, diversity_df, cluster_samples, output_dir):
-    """Create interactive HTML visualization with Plotly UMAP and tile gallery"""
+def create_global_umap_with_galleries(adata, global_labels, metadata_with_global, 
+                                    test_results, diversity_df, cluster_samples, output_dir):
+    """Create HTML page with global UMAP image and tile galleries"""
     
-    if not PLOTLY_AVAILABLE:
-        print("Warning: Plotly not available - skipping interactive HTML generation")
-        return
+    print("Creating global UMAP visualization with tile galleries...")
     
-    if 'X_umap' not in adata.obsm:
-        print("Warning: No UMAP coordinates available - skipping interactive HTML generation")
-        return
+    output_path = Path(output_dir)
     
-    print("Creating interactive HTML visualization...")
+    # Create cluster statistics
+    unique_clusters = np.unique(global_labels)
+    cluster_stats = []
     
-    # Filter out mono-slide and dominated clusters if diversity data is available
-    valid_cluster_mask = np.ones(len(global_labels), dtype=bool)
-    if diversity_df is not None:
-        problematic_clusters = diversity_df[
-            (diversity_df['mono_slide'] == True) | 
-            (diversity_df['dominated'] == True)
-        ]['cluster_id'].values
+    for cluster_id in unique_clusters:
+        cluster_mask = global_labels == cluster_id
+        cluster_size = np.sum(cluster_mask)
         
-        if len(problematic_clusters) > 0:
-            print(f"Filtering out {len(problematic_clusters)} mono-slide/dominated clusters from interactive visualization")
-            valid_cluster_mask = ~np.isin(global_labels, problematic_clusters)
-    
-    # Apply filter to data
-    filtered_labels = global_labels[valid_cluster_mask]
-    filtered_metadata = metadata_with_global[valid_cluster_mask]
-    
-    # Extract UMAP coordinates (filtered)
-    umap_coords = adata.obsm['X_umap'][valid_cluster_mask]
-    
-    # Intelligent subsampling for performance
-    max_points = 100000  # Limit for responsive visualization
-    if len(umap_coords) > max_points:
-        print(f"Subsampling from {len(umap_coords)} to {max_points} points for performance")
-        # Stratified sampling to keep cluster representation
-        subsample_indices = []
-        unique_clusters = np.unique(filtered_labels)
-        points_per_cluster = max(1, max_points // len(unique_clusters))
+        # Get statistical info if available
+        stats_info = {}
+        if test_results is not None:
+            cluster_test = test_results[test_results['global_cluster_id'] == cluster_id]
+            if len(cluster_test) > 0:
+                row = cluster_test.iloc[0]
+                stats_info = {
+                    'p_fisher': f"{row['p_fisher']:.2e}" if pd.notna(row['p_fisher']) else 'N/A',
+                    'odds_ratio': f"{row['odds_ratio']:.2f}" if pd.notna(row['odds_ratio']) else 'N/A',
+                    'enriched_in': row['enriched_in'] if pd.notna(row['enriched_in']) else 'N/A',
+                    'significant_bonferroni': row['significant_bonferroni'] if 'significant_bonferroni' in row else False
+                }
         
-        for cluster_id in unique_clusters:
-            cluster_mask = filtered_labels == cluster_id
-            cluster_indices = np.where(cluster_mask)[0]
-            
-            if len(cluster_indices) <= points_per_cluster:
-                subsample_indices.extend(cluster_indices)
-            else:
-                sampled = np.random.choice(cluster_indices, points_per_cluster, replace=False)
-                subsample_indices.extend(sampled)
+        # Get diversity info if available
+        diversity_info = {}
+        if diversity_df is not None:
+            cluster_diversity = diversity_df[diversity_df['cluster_id'] == cluster_id]
+            if len(cluster_diversity) > 0:
+                div_row = cluster_diversity.iloc[0]
+                diversity_info = {
+                    'mono_slide': div_row['mono_slide'],
+                    'dominated': div_row['dominated'],
+                    'unique_slides': div_row['unique_slides'],
+                    'dominant_slide_prop': f"{div_row['dominant_slide_prop']:.1%}"
+                }
         
-        subsample_indices = np.array(subsample_indices)
-        umap_coords = umap_coords[subsample_indices]
-        filtered_labels = filtered_labels[subsample_indices]
-        filtered_metadata = filtered_metadata.iloc[subsample_indices].reset_index(drop=True)
+        cluster_stats.append({
+            'cluster_id': int(cluster_id),
+            'size': int(cluster_size),
+            'percentage': float(cluster_size / len(global_labels) * 100),
+            **stats_info,
+            **diversity_info
+        })
     
-    # Extract diagnostic categories
-    diagnostic_categories = extract_diagnostic_from_metadata(filtered_metadata)
+    # Sort by cluster size
+    cluster_stats.sort(key=lambda x: x['size'], reverse=True)
     
-    # Prepare data for Plotly
-    plot_data = pd.DataFrame({
-        'umap_x': umap_coords[:, 0],
-        'umap_y': umap_coords[:, 1],
-        'cluster_id': filtered_labels,
-        'diagnostic': diagnostic_categories.values,
-        'slide_name': filtered_metadata['slide_name'].values
-    })
-    
-    # Add statistical information to each point
-    if test_results is not None:
-        test_dict = test_results.set_index('global_cluster_id').to_dict('index')
-        plot_data['p_fisher'] = plot_data['cluster_id'].map(lambda x: test_dict.get(x, {}).get('p_fisher', 'N/A'))
-        plot_data['odds_ratio'] = plot_data['cluster_id'].map(lambda x: test_dict.get(x, {}).get('odds_ratio', 'N/A'))
-        plot_data['enriched_in'] = plot_data['cluster_id'].map(lambda x: test_dict.get(x, {}).get('enriched_in', 'N/A'))
-        plot_data['significant_bonferroni'] = plot_data['cluster_id'].map(lambda x: test_dict.get(x, {}).get('significant_bonferroni', False))
-    else:
-        plot_data['p_fisher'] = 'N/A'
-        plot_data['odds_ratio'] = 'N/A'
-        plot_data['enriched_in'] = 'N/A'
-        plot_data['significant_bonferroni'] = False
-    
-    # Create color mapping based on diagnostic categories (softer colors)
-    color_map = {'cancer': '#c85450', 'no_cancer': '#5a8fc4', 'unknown': '#999999'}
-    plot_data['color'] = plot_data['diagnostic'].map(color_map)
-    
-    # Prepare data for Canvas visualization (much lighter than Plotly)
-    canvas_data = {
-        'points': [],
-        'bounds': {
-            'min_x': float(plot_data['umap_x'].min()),
-            'max_x': float(plot_data['umap_x'].max()),
-            'min_y': float(plot_data['umap_y'].min()),
-            'max_y': float(plot_data['umap_y'].max())
-        },
-        'colors': color_map
-    }
-    
-    # Convert data to simple format for Canvas
-    for _, row in plot_data.iterrows():
-        point = {
-            'x': float(row['umap_x']),
-            'y': float(row['umap_y']),
-            'cluster_id': int(row['cluster_id']),
-            'diagnostic': str(row['diagnostic']),
-            'color': str(row['color']),
-            'slide_name': str(row['slide_name']),
-            'p_fisher': str(row['p_fisher']),
-            'odds_ratio': str(row['odds_ratio']),
-            'enriched_in': str(row['enriched_in']),
-            'significant_bonferroni': bool(row['significant_bonferroni'])
-        }
-        canvas_data['points'].append(point)
-    
-    # Generate HTML with embedded data and JavaScript
+    # Generate simple HTML with UMAP image and tile galleries
     html_content = f"""
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Interactive Clustering Analysis</title>
+    <title>Global Clustering Analysis</title>
     <style>
         body {{
             font-family: Arial, sans-serif;
@@ -1236,116 +1168,93 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             background-color: #f5f5f5;
         }}
         .container {{
-            max-width: 1400px;
+            max-width: 1200px;
             margin: 0 auto;
             background-color: white;
             border-radius: 10px;
             box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-            padding: 20px;
+            padding: 30px;
         }}
-        .plot-container {{
-            position: relative;
-            width: 100%;
-            height: 700px;
-            margin-bottom: 30px;
+        .umap-section {{
+            text-align: center;
+            margin-bottom: 40px;
+        }}
+        .umap-image {{
+            max-width: 100%;
+            height: auto;
             border: 1px solid #ddd;
-            border-radius: 8px;
-            overflow: hidden;
-        }}
-        #umap-canvas {{
-            cursor: crosshair;
-            display: block;
-        }}
-        .legend {{
-            position: absolute;
-            top: 10px;
-            right: 10px;
-            background: rgba(255,255,255,0.9);
-            border: 1px solid #ddd;
-            border-radius: 5px;
-            padding: 10px;
-            font-size: 12px;
-        }}
-        .legend-item {{
-            display: flex;
-            align-items: center;
-            margin-bottom: 5px;
-        }}
-        .legend-color {{
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-            margin-right: 8px;
-        }}
-        .tooltip {{
-            position: absolute;
-            background: rgba(0,0,0,0.8);
-            color: white;
-            padding: 8px;
-            border-radius: 4px;
-            font-size: 12px;
-            pointer-events: none;
-            z-index: 1000;
-            display: none;
-        }}
-        .info-panel {{
-            display: none;
-            border: 2px solid #ddd;
-            border-radius: 10px;
-            padding: 20px;
-            margin-top: 20px;
-            background-color: #fafafa;
-        }}
-        .cluster-info {{
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-            margin-bottom: 20px;
-        }}
-        .stat-box {{
-            background-color: white;
-            padding: 15px;
             border-radius: 8px;
             box-shadow: 0 2px 4px rgba(0,0,0,0.1);
         }}
-        .stat-title {{
+        .cluster-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-top: 30px;
+        }}
+        .cluster-card {{
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            background-color: #fafafa;
+        }}
+        .cluster-header {{
+            display: flex;
+            justify-content: between;
+            align-items: center;
+            margin-bottom: 15px;
+            border-bottom: 2px solid #eee;
+            padding-bottom: 10px;
+        }}
+        .cluster-title {{
+            font-size: 1.2em;
             font-weight: bold;
             color: #333;
-            margin-bottom: 5px;
+        }}
+        .cluster-size {{
+            background-color: #5a8fc4;
+            color: white;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }}
+        .stats-grid {{
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 15px;
+        }}
+        .stat-item {{
+            background-color: white;
+            padding: 8px;
+            border-radius: 4px;
+            border-left: 3px solid #5a8fc4;
+        }}
+        .stat-label {{
+            font-size: 0.8em;
+            color: #666;
+            margin-bottom: 2px;
         }}
         .stat-value {{
-            font-size: 1.2em;
-            color: #666;
+            font-weight: bold;
+            color: #333;
         }}
         .tiles-gallery {{
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-            gap: 10px;
-            margin-top: 20px;
-        }}
-        .tile-container {{
-            text-align: center;
-            background-color: white;
-            border-radius: 8px;
-            padding: 10px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+            gap: 8px;
+            margin-top: 15px;
         }}
         .tile-image {{
-            width: 100px;
-            height: 100px;
+            width: 80px;
+            height: 80px;
             object-fit: cover;
             border-radius: 4px;
-            background-color: #eee;
             border: 1px solid #ddd;
         }}
-        .tile-info {{
-            font-size: 0.8em;
-            color: #666;
-            margin-top: 5px;
-        }}
         .no-image {{
-            width: 100px;
-            height: 100px;
+            width: 80px;
+            height: 80px;
             background-color: #eee;
             border: 1px solid #ddd;
             border-radius: 4px;
@@ -1353,406 +1262,106 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             align-items: center;
             justify-content: center;
             color: #999;
-            font-size: 0.8em;
+            font-size: 0.7em;
+            text-align: center;
         }}
-        .controls {{
-            margin-bottom: 10px;
-            display: flex;
-            gap: 10px;
-            align-items: center;
+        .significant {{
+            border-left-color: #c85450 !important;
         }}
-        .control-button {{
-            padding: 5px 10px;
-            background: #f0f0f0;
-            border: 1px solid #ddd;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 12px;
+        .enriched-cancer {{
+            color: #c85450;
+            font-weight: bold;
         }}
-        .control-button:hover {{
-            background: #e0e0e0;
-        }}
-        .control-button.active {{
-            background: #5a8fc4;
-            color: white;
+        .enriched-no-cancer {{
+            color: #5a8fc4;
+            font-weight: bold;
         }}
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>Interactive Clustering Analysis</h1>
-        <p>Click on any cluster in the UMAP below to view sample tiles and statistics.</p>
-        <p><em>Note: Sample tiles are included in the 'sample_tiles' directory for offline viewing.</em></p>
+        <h1>Global Clustering Analysis Results</h1>
         
-        <div class="controls">
-            <span>View:</span>
-            <div class="control-button active" onclick="setColorMode('diagnostic')">By Diagnostic</div>
-            <div class="control-button" onclick="setColorMode('cluster')">By Cluster</div>
+        <div class="umap-section">
+            <h2>Global UMAP Visualization</h2>
+            <img src="global_clustering_umap.png" alt="Global UMAP" class="umap-image">
+            <p><em>Filtered mono-slide and dominated clusters (&gt;80% from single slide)</em></p>
         </div>
         
-        <div class="plot-container">
-            <canvas id="umap-canvas" width="1000" height="700"></canvas>
-            <div class="legend" id="legend"></div>
-            <div class="tooltip" id="tooltip"></div>
-        </div>
+        <h2>Cluster Details ({len(cluster_stats)} clusters)</h2>
+        <div class="cluster-grid">
+"""
+    
+    # Add cluster cards
+    for stats in cluster_stats:
+        cluster_id = stats['cluster_id']
         
-        <div class="info-panel" id="cluster-info">
-            <h2 id="cluster-title">Cluster Information</h2>
-            <div class="cluster-info">
-                <div class="stat-box">
-                    <div class="stat-title">Cluster Size</div>
-                    <div class="stat-value" id="cluster-size">-</div>
+        # Get tile samples for this cluster
+        tile_images = ""
+        if cluster_id in cluster_samples and cluster_samples[cluster_id]['local_tile_paths']:
+            for tile_path in cluster_samples[cluster_id]['local_tile_paths'][:12]:  # Show max 12 tiles
+                if tile_path and tile_path != 'None' and tile_path is not None:
+                    tile_images += f'<img src="{tile_path}" class="tile-image" alt="Tile sample">'
+                else:
+                    tile_images += '<div class="no-image">No image</div>'
+        else:
+            tile_images = '<div class="no-image">No tiles available</div>'
+        
+        # Determine if significant
+        significant_class = "significant" if stats.get('significant_bonferroni', False) else ""
+        
+        # Color enrichment
+        enriched_class = ""
+        if stats.get('enriched_in') == 'cancer':
+            enriched_class = "enriched-cancer"
+        elif stats.get('enriched_in') == 'no_cancer':
+            enriched_class = "enriched-no-cancer"
+        
+        html_content += f"""
+            <div class="cluster-card">
+                <div class="cluster-header">
+                    <div class="cluster-title">Cluster {cluster_id}</div>
+                    <div class="cluster-size">{stats['size']} tiles ({stats['percentage']:.1f}%)</div>
                 </div>
-                <div class="stat-box">
-                    <div class="stat-title">Fisher p-value</div>
-                    <div class="stat-value" id="fisher-p">-</div>
+                
+                <div class="stats-grid">
+                    <div class="stat-item {significant_class}">
+                        <div class="stat-label">Fisher p-value</div>
+                        <div class="stat-value">{stats.get('p_fisher', 'N/A')}</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-label">Odds Ratio</div>
+                        <div class="stat-value">{stats.get('odds_ratio', 'N/A')}</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-label">Enriched in</div>
+                        <div class="stat-value {enriched_class}">{stats.get('enriched_in', 'N/A')}</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-label">Unique slides</div>
+                        <div class="stat-value">{stats.get('unique_slides', 'N/A')}</div>
+                    </div>
                 </div>
-                <div class="stat-box">
-                    <div class="stat-title">Odds Ratio</div>
-                    <div class="stat-value" id="odds-ratio">-</div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-title">Enriched in</div>
-                    <div class="stat-value" id="enriched-in">-</div>
+                
+                <div class="tiles-gallery">
+                    {tile_images}
                 </div>
             </div>
-            
-            <h3>Sample Tiles</h3>
-            <div class="tiles-gallery" id="tiles-gallery">
-                <!-- Tiles will be populated by JavaScript -->
-            </div>
+"""
+    
+    html_content += """
         </div>
     </div>
-    
-    <script>
-        // Embedded data
-        const clusterSamples = {json.dumps(cluster_samples, default=str)};
-        const testResults = {json.dumps(test_results.to_dict('records') if test_results is not None else [], default=str)};
-        const canvasData = {json.dumps(canvas_data, default=str)};
-        
-        // Canvas variables
-        let canvas, ctx;
-        let currentColorMode = 'diagnostic';
-        let hoveredPoint = null;
-        let selectedCluster = null;
-        
-        // Initialize canvas
-        function initCanvas() {{
-            canvas = document.getElementById('umap-canvas');
-            ctx = canvas.getContext('2d');
-            
-            // Set up event listeners
-            canvas.addEventListener('mousemove', handleMouseMove);
-            canvas.addEventListener('click', handleClick);
-            canvas.addEventListener('mouseleave', handleMouseLeave);
-            
-            // Initial render
-            renderPlot();
-            updateLegend();
-        }}
-        
-        // Transform coordinates from data space to canvas space
-        function transformCoords(x, y) {{
-            const bounds = canvasData.bounds;
-            const margin = 50;
-            const plotWidth = canvas.width - 2 * margin;
-            const plotHeight = canvas.height - 2 * margin;
-            
-            const canvasX = margin + ((x - bounds.min_x) / (bounds.max_x - bounds.min_x)) * plotWidth;
-            const canvasY = margin + ((bounds.max_y - y) / (bounds.max_y - bounds.min_y)) * plotHeight;
-            
-            return {{x: canvasX, y: canvasY}};
-        }}
-        
-        // Render the UMAP plot
-        function renderPlot() {{
-            // Clear canvas
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            
-            // Draw axes
-            drawAxes();
-            
-            // Draw points
-            canvasData.points.forEach(point => {{
-                const coords = transformCoords(point.x, point.y);
-                let color = point.color;
-                let size = 1.5;  // Reduced from 3 to 1.5
-                
-                // Highlight hovered point
-                if (hoveredPoint === point) {{
-                    size = 4;  // Reduced from 6 to 4
-                    ctx.strokeStyle = '#000';
-                    ctx.lineWidth = 1.5;  // Reduced from 2 to 1.5
-                }} else {{
-                    ctx.lineWidth = 0.3;  // Reduced from 0.5 to 0.3
-                    ctx.strokeStyle = '#333';
-                }}
-                
-                // Highlight selected cluster
-                if (selectedCluster === point.cluster_id) {{
-                    ctx.strokeStyle = '#000';
-                    ctx.lineWidth = 1.5;  // Reduced from 2 to 1.5
-                    size = 2.5;  // Reduced from 4 to 2.5
-                }}
-                
-                ctx.fillStyle = color;
-                ctx.beginPath();
-                ctx.arc(coords.x, coords.y, size, 0, 2 * Math.PI);
-                ctx.fill();
-                if (ctx.lineWidth > 0) ctx.stroke();
-            }});
-        }}
-        
-        // Draw axes and labels
-        function drawAxes() {{
-            ctx.strokeStyle = '#ddd';
-            ctx.lineWidth = 1;
-            ctx.font = '12px Arial';
-            ctx.fillStyle = '#666';
-            
-            const margin = 50;
-            
-            // X axis
-            ctx.beginPath();
-            ctx.moveTo(margin, canvas.height - margin);
-            ctx.lineTo(canvas.width - margin, canvas.height - margin);
-            ctx.stroke();
-            
-            // Y axis
-            ctx.beginPath();
-            ctx.moveTo(margin, margin);
-            ctx.lineTo(margin, canvas.height - margin);
-            ctx.stroke();
-            
-            // Labels
-            ctx.fillText('UMAP 1', canvas.width / 2 - 20, canvas.height - 10);
-            ctx.save();
-            ctx.translate(15, canvas.height / 2);
-            ctx.rotate(-Math.PI / 2);
-            ctx.fillText('UMAP 2', -20, 0);
-            ctx.restore();
-        }}
-        
-        // Find point at mouse position
-        function findPointAtPosition(mouseX, mouseY) {{
-            const threshold = 8; // pixels
-            
-            for (let point of canvasData.points) {{
-                const coords = transformCoords(point.x, point.y);
-                const distance = Math.sqrt(Math.pow(mouseX - coords.x, 2) + Math.pow(mouseY - coords.y, 2));
-                
-                if (distance <= threshold) {{
-                    return point;
-                }}
-            }}
-            return null;
-        }}
-        
-        // Handle mouse move
-        function handleMouseMove(event) {{
-            const rect = canvas.getBoundingClientRect();
-            const mouseX = event.clientX - rect.left;
-            const mouseY = event.clientY - rect.top;
-            
-            const point = findPointAtPosition(mouseX, mouseY);
-            
-            if (point !== hoveredPoint) {{
-                hoveredPoint = point;
-                renderPlot();
-                
-                if (point) {{
-                    showTooltip(event.clientX, event.clientY, point);
-                }} else {{
-                    hideTooltip();
-                }}
-            }}
-        }}
-        
-        // Handle click
-        function handleClick(event) {{
-            const rect = canvas.getBoundingClientRect();
-            const mouseX = event.clientX - rect.left;
-            const mouseY = event.clientY - rect.top;
-            
-            const point = findPointAtPosition(mouseX, mouseY);
-            
-            if (point) {{
-                selectedCluster = point.cluster_id;
-                renderPlot();
-                showClusterInfo(point.cluster_id);
-            }}
-        }}
-        
-        // Handle mouse leave
-        function handleMouseLeave() {{
-            hoveredPoint = null;
-            renderPlot();
-            hideTooltip();
-        }}
-        
-        // Show tooltip
-        function showTooltip(x, y, point) {{
-            const tooltip = document.getElementById('tooltip');
-            tooltip.innerHTML = `
-                <strong>Cluster ${{point.cluster_id}}</strong><br>
-                Slide: ${{point.slide_name}}<br>
-                Diagnostic: ${{point.diagnostic}}<br>
-                Fisher p-value: ${{point.p_fisher}}<br>
-                Odds Ratio: ${{point.odds_ratio}}<br>
-                Enriched in: ${{point.enriched_in}}<br>
-                Bonferroni significant: ${{point.significant_bonferroni}}
-            `;
-            tooltip.style.display = 'block';
-            tooltip.style.left = (x + 10) + 'px';
-            tooltip.style.top = (y - 10) + 'px';
-        }}
-        
-        // Hide tooltip
-        function hideTooltip() {{
-            document.getElementById('tooltip').style.display = 'none';
-        }}
-        
-        // Update legend
-        function updateLegend() {{
-            const legend = document.getElementById('legend');
-            const colors = canvasData.colors;
-            
-            legend.innerHTML = '';
-            for (const [category, color] of Object.entries(colors)) {{
-                const item = document.createElement('div');
-                item.className = 'legend-item';
-                item.innerHTML = `
-                    <div class="legend-color" style="background-color: ${{color}}"></div>
-                    <span>${{category}}</span>
-                `;
-                legend.appendChild(item);
-            }}
-        }}
-        
-        // Set color mode
-        function setColorMode(mode) {{
-            currentColorMode = mode;
-            
-            // Update button states
-            document.querySelectorAll('.control-button').forEach(btn => {{
-                btn.classList.remove('active');
-            }});
-            event.target.classList.add('active');
-            
-            // Update colors (for now just diagnostic mode is implemented)
-            renderPlot();
-        }}
-        
-        // Initialize on page load
-        window.addEventListener('load', initCanvas);
-        
-        function showClusterInfo(clusterId) {{
-            const infoPanel = document.getElementById('cluster-info');
-            const clusterTitle = document.getElementById('cluster-title');
-            const clusterSize = document.getElementById('cluster-size');
-            const fisherP = document.getElementById('fisher-p');
-            const oddsRatio = document.getElementById('odds-ratio');
-            const enrichedIn = document.getElementById('enriched-in');
-            const tilesGallery = document.getElementById('tiles-gallery');
-            
-            // Update title
-            clusterTitle.textContent = `Cluster ${{clusterId}} Information`;
-            
-            // Find statistical information
-            const stats = testResults.find(r => r.global_cluster_id === clusterId);
-            if (stats) {{
-                clusterSize.textContent = stats.cluster_total || 'N/A';
-                fisherP.textContent = stats.p_fisher ? stats.p_fisher.toExponential(3) : 'N/A';
-                oddsRatio.textContent = stats.odds_ratio ? stats.odds_ratio.toFixed(3) : 'N/A';
-                enrichedIn.textContent = stats.enriched_in || 'N/A';
-                
-                // Color code the enriched_in field
-                if (stats.enriched_in === 'cancer') {{
-                    enrichedIn.style.color = '#c85450';
-                    enrichedIn.style.fontWeight = 'bold';
-                }} else if (stats.enriched_in === 'no_cancer') {{
-                    enrichedIn.style.color = '#5a8fc4';
-                    enrichedIn.style.fontWeight = 'bold';
-                }} else {{
-                    enrichedIn.style.color = '#666';
-                    enrichedIn.style.fontWeight = 'normal';
-                }}
-                
-                // Highlight significant results
-                if (stats.significant_bonferroni) {{
-                    fisherP.style.color = '#c85450';
-                    fisherP.style.fontWeight = 'bold';
-                }} else {{
-                    fisherP.style.color = '#666';
-                    fisherP.style.fontWeight = 'normal';
-                }}
-            }} else {{
-                clusterSize.textContent = 'N/A';
-                fisherP.textContent = 'N/A';
-                oddsRatio.textContent = 'N/A';
-                enrichedIn.textContent = 'N/A';
-            }}
-            
-            // Clear and populate tiles gallery
-            tilesGallery.innerHTML = '';
-            
-            const samples = clusterSamples[clusterId];
-            if (samples && samples.local_tile_paths) {{
-                samples.local_tile_paths.forEach((tilePath, index) => {{
-                    const tileContainer = document.createElement('div');
-                    tileContainer.className = 'tile-container';
-                    
-                    if (tilePath && tilePath !== 'None' && tilePath !== null) {{
-                        const img = document.createElement('img');
-                        img.className = 'tile-image';
-                        img.src = tilePath;
-                        img.alt = `Tile ${{index + 1}}`;
-                        img.onerror = function() {{
-                            this.style.display = 'none';
-                            const noImage = document.createElement('div');
-                            noImage.className = 'no-image';
-                            noImage.textContent = 'No image';
-                            tileContainer.appendChild(noImage);
-                        }};
-                        tileContainer.appendChild(img);
-                    }} else {{
-                        const noImage = document.createElement('div');
-                        noImage.className = 'no-image';
-                        noImage.textContent = 'No image';
-                        tileContainer.appendChild(noImage);
-                    }}
-                    
-                    const tileInfo = document.createElement('div');
-                    tileInfo.className = 'tile-info';
-                    tileInfo.textContent = `Tile ${{index + 1}}`;
-                    tileContainer.appendChild(tileInfo);
-                    
-                    tilesGallery.appendChild(tileContainer);
-                }});
-            }} else {{
-                const noTiles = document.createElement('div');
-                noTiles.textContent = 'No tiles available for this cluster';
-                noTiles.style.textAlign = 'center';
-                noTiles.style.color = '#666';
-                noTiles.style.gridColumn = '1 / -1';
-                tilesGallery.appendChild(noTiles);
-            }}
-            
-            // Show the info panel
-            infoPanel.style.display = 'block';
-            infoPanel.scrollIntoView({{ behavior: 'smooth' }});
-        }}
-    </script>
 </body>
 </html>
 """
     
     # Save HTML file
-    html_path = Path(output_dir) / 'interactive_clustering.html'
+    html_path = output_path / 'global_clustering_analysis.html'
     with open(html_path, 'w', encoding='utf-8') as f:
         f.write(html_content)
     
-    print(f"Interactive HTML visualization saved: {html_path}")
+    print(f"Global UMAP analysis with tile galleries saved: {html_path}")
     return str(html_path)
 
 def save_global_results(features, metadata_with_global, global_labels, clustering_metrics, 
@@ -1829,7 +1438,7 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
     print(f"  • umap_coordinates.csv - UMAP coordinates")
     print(f"  • diagnostic_associations.csv - Statistical analysis")
     print(f"  • slide_diversity.csv - Batch effect analysis")
-    print(f"  • interactive_clustering.html - Interactive visualization")
+    print(f"  • global_clustering_analysis.html - UMAP visualization with tile galleries")
     print(f"  • sample_tiles/ - Directory with sample tiles for offline viewing")
 
 def main():
@@ -1896,8 +1505,8 @@ def main():
     # Step 9: Sample tiles for interactive visualization
     cluster_samples = sample_cluster_tiles(args.phase1_dir, metadata_with_global, global_labels, output_dir)
     
-    # Step 10: Create interactive HTML visualization
-    create_interactive_html_visualization(
+    # Step 10: Create global UMAP with tile galleries
+    create_global_umap_with_galleries(
         adata, global_labels, metadata_with_global, test_results, 
         diversity_df, cluster_samples, output_dir
     )
