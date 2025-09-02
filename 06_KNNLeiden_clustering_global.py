@@ -938,42 +938,13 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
         for tile_idx, (_, row) in enumerate(sampled_metadata.iterrows()):
             slide_name = row['slide_name']
             
-            # Look for tiles using the same logic as per-slide clustering
+            # Use tile_filename directly as it contains the full path
             source_tile_path = None
             
-            # Try to match with tile_filename from metadata if available
-            tile_filename = None
-            if 'tile_filename' in row:
-                tile_filename = row['tile_filename']
-            
-            # Check in tiles_Cancer* and tiles_NoCancer* directories
-            tiles_dirs = [
-                'output/tiles_Cancer100',
-                'output/tiles_Cancer200', 
-                'output/tiles_Cancer300',
-                'output/tiles_NoCancer100',
-                'output/tiles_NoCancer200'
-            ]
-            
-            for tiles_base_dir in tiles_dirs:
-                slide_tile_dir = Path(tiles_base_dir) / slide_name
-                if slide_tile_dir.exists():
-                    # First try to find the specific tile by filename if available
-                    if tile_filename:
-                        specific_tile = slide_tile_dir / tile_filename
-                        if specific_tile.exists():
-                            source_tile_path = specific_tile
-                            break
-                    
-                    # Fallback: look for any image file
-                    possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
-                    if possible_files:
-                        # Take a tile from this slide for this sample
-                        if tile_idx < len(possible_files):
-                            source_tile_path = possible_files[tile_idx]
-                        else:
-                            source_tile_path = possible_files[tile_idx % len(possible_files)]
-                        break  # Found tiles, stop searching
+            if 'tile_filename' in row and pd.notna(row['tile_filename']):
+                tile_path = Path(row['tile_filename'])
+                if tile_path.exists():
+                    source_tile_path = tile_path
             
             # Fallback: check if there's tile info in the metadata
             if source_tile_path is None and 'tile_path' in row:
