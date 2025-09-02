@@ -48,6 +48,9 @@ for K in "${K_VALUES[@]}"; do
         # Create output directory for this combination
         OUTPUT_DIR="$OUTPUT_BASE_DIR/k${K}_res${RES}"
         
+        # Create output directory first
+        mkdir -p "$OUTPUT_DIR"
+        
         # Run clustering
         python 06_KNNLeiden_clustering_global.py \
             --phase1-dir "$PHASE1_DIR" \
@@ -57,8 +60,8 @@ for K in "${K_VALUES[@]}"; do
             --test-mode \
             --gpu-mode > "$OUTPUT_DIR/run.log" 2>&1
         
-        # Extract metrics from the log
-        if [ -f "$OUTPUT_DIR/run.log" ]; then
+        # Check if command succeeded
+        if [ $? -eq 0 ] && [ -f "$OUTPUT_DIR/run.log" ]; then
             # Extract optimization metrics from the log
             METRICS_LINE=$(grep "Optimization metrics:" "$OUTPUT_DIR/run.log" | tail -1)
             if [ ! -z "$METRICS_LINE" ]; then
@@ -69,25 +72,36 @@ for K in "${K_VALUES[@]}"; do
                 N_CLUSTERS=$(grep "Global clusters found:" "$OUTPUT_DIR/run.log" | sed -n 's/.*found: \([0-9,]*\).*/\1/p' | tr -d ',')
                 PROC_TIME=$(grep "Processing time:" "$OUTPUT_DIR/run.log" | sed -n 's/.*time: \([0-9.]*\).*/\1/p')
                 
-                # Append to results file
-                echo "$K,$RES,$CSS,$MOR,$N_CLUSTERS,$PROC_TIME" >> "$RESULTS_FILE"
-                
-                # Track best results
-                if (( $(echo "$CSS > $BEST_CSS" | bc -l) )); then
-                    BEST_CSS=$CSS
-                    BEST_K=$K
-                    BEST_RES=$RES
-                    echo "  → New best CSS: $CSS (K=$K, Res=$RES)"
+                # Validate extracted values
+                if [ ! -z "$CSS" ] && [ ! -z "$MOR" ]; then
+                    # Append to results file
+                    echo "$K,$RES,$CSS,$MOR,$N_CLUSTERS,$PROC_TIME" >> "$RESULTS_FILE"
+                    
+                    # Track best results
+                    if (( $(echo "$CSS > $BEST_CSS" | bc -l) )); then
+                        BEST_CSS=$CSS
+                        BEST_K=$K
+                        BEST_RES=$RES
+                        echo "  → New best CSS: $CSS (K=$K, Res=$RES)"
+                    fi
+                    
+                    echo "  CSS=$CSS, MOR=$MOR, Clusters=$N_CLUSTERS, Time=${PROC_TIME}min"
+                else
+                    echo "  ERROR: Invalid metrics extracted"
+                    echo "  Log excerpt: $(tail -5 "$OUTPUT_DIR/run.log")"
+                    echo "$K,$RES,PARSE_ERROR,PARSE_ERROR,PARSE_ERROR,PARSE_ERROR" >> "$RESULTS_FILE"
                 fi
-                
-                echo "  CSS=$CSS, MOR=$MOR, Clusters=$N_CLUSTERS, Time=${PROC_TIME}min"
             else
-                echo "  ERROR: Could not extract metrics"
-                echo "$K,$RES,ERROR,ERROR,ERROR,ERROR" >> "$RESULTS_FILE"
+                echo "  ERROR: Could not find metrics line in log"
+                echo "  Log excerpt: $(tail -5 "$OUTPUT_DIR/run.log")"
+                echo "$K,$RES,NO_METRICS,NO_METRICS,NO_METRICS,NO_METRICS" >> "$RESULTS_FILE"
             fi
         else
-            echo "  ERROR: No log file found"
-            echo "$K,$RES,ERROR,ERROR,ERROR,ERROR" >> "$RESULTS_FILE"
+            echo "  ERROR: Command failed or no log file"
+            if [ -f "$OUTPUT_DIR/run.log" ]; then
+                echo "  Error details: $(tail -3 "$OUTPUT_DIR/run.log")"
+            fi
+            echo "$K,$RES,CMD_FAILED,CMD_FAILED,CMD_FAILED,CMD_FAILED" >> "$RESULTS_FILE"
         fi
         
         echo ""
