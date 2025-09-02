@@ -21,7 +21,7 @@ echo ""
 mkdir -p "$OUTPUT_BASE_DIR"
 
 # Grid search parameters
-K_VALUES=(20 35)
+K_VALUES=(20 25)
 RESOLUTION_VALUES=(0.5)
 
 # Results tracking
@@ -57,6 +57,7 @@ for K in "${K_VALUES[@]}"; do
             --k-neighbors "$K" \
             --resolution "$RES" \
             --harmony \
+            --test-mode \
             --output-dir "$OUTPUT_DIR" \
             --gpu-mode > "$OUTPUT_DIR/run.log" 2>&1
         
