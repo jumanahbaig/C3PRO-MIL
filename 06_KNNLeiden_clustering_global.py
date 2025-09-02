@@ -1422,6 +1422,8 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
             'k_neighbors': args.k_neighbors,
             'resolution': args.resolution,
             'gpu_mode': args.gpu_mode,
+            'harmony_correction': args.harmony,
+            'test_mode': args.test_mode,
             'phase1_dir': args.phase1_dir
         },
         'data_summary': {
