@@ -40,6 +40,7 @@ import warnings
 import traceback
 import os
 import gc
+import shutil
 from collections import defaultdict
 warnings.filterwarnings("ignore")
 
@@ -902,15 +903,21 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
             
             print("Diagnostic visualization saved")
 
-def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, n_samples=20):
-    """Sample representative tiles from each cluster for visualization"""
+def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output_dir, n_samples=20):
+    """Sample representative tiles from each cluster for visualization and copy to local directory"""
     
     print(f"Sampling {n_samples} tiles per cluster for visualization...")
     
     phase1_path = Path(phase1_dir)
+    output_path = Path(output_dir)
     cluster_samples = {}
     
+    # Create tiles directory in output
+    tiles_dir = output_path / 'sample_tiles'
+    tiles_dir.mkdir(exist_ok=True)
+    
     unique_clusters = np.unique(global_labels)
+    total_copied = 0
     
     for cluster_id in unique_clusters:
         cluster_mask = global_labels == cluster_id
@@ -922,13 +929,18 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, n_samp
         else:
             sampled_metadata = cluster_metadata.sample(n=n_samples, random_state=42)
         
-        tile_paths = []
+        # Create cluster directory
+        cluster_dir = tiles_dir / f'cluster_{cluster_id:03d}'
+        cluster_dir.mkdir(exist_ok=True)
         
-        for _, row in sampled_metadata.iterrows():
+        tile_paths = []
+        local_tile_paths = []
+        
+        for tile_idx, (_, row) in enumerate(sampled_metadata.iterrows()):
             slide_name = row['slide_name']
             
             # Try to find the tile image path
-            tile_path = None
+            source_tile_path = None
             
             # Look for tile in the output/tiles directory structure
             slide_tile_dir = Path('output/tiles') / slide_name
@@ -936,25 +948,53 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, n_samp
                 # Look for any image file that might correspond to this tile
                 possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
                 if possible_files:
-                    # For now, just take the first available tile from this slide
+                    # For now, just take a random tile from this slide for this sample
                     # In a more sophisticated version, we could match based on coordinates
-                    tile_path = str(possible_files[0])
+                    if tile_idx < len(possible_files):
+                        source_tile_path = possible_files[tile_idx]
+                    else:
+                        source_tile_path = possible_files[tile_idx % len(possible_files)]
             
             # Fallback: check if there's tile info in the metadata
-            if tile_path is None and 'tile_path' in row:
+            if source_tile_path is None and 'tile_path' in row:
                 potential_path = row['tile_path']
                 if isinstance(potential_path, str) and Path(potential_path).exists():
-                    tile_path = potential_path
+                    source_tile_path = Path(potential_path)
             
-            tile_paths.append(tile_path)
+            # Copy tile to local directory if found
+            local_tile_path = None
+            if source_tile_path and source_tile_path.exists():
+                try:
+                    # Create local filename
+                    extension = source_tile_path.suffix
+                    local_filename = f'tile_{tile_idx:03d}_{slide_name[:20]}{extension}'
+                    local_tile_path = cluster_dir / local_filename
+                    
+                    # Copy the file
+                    shutil.copy2(source_tile_path, local_tile_path)
+                    
+                    # Store relative path for HTML
+                    relative_path = f'sample_tiles/cluster_{cluster_id:03d}/{local_filename}'
+                    local_tile_paths.append(relative_path)
+                    total_copied += 1
+                    
+                except Exception as e:
+                    print(f"Warning: Could not copy tile {source_tile_path}: {e}")
+                    local_tile_paths.append(None)
+            else:
+                local_tile_paths.append(None)
+            
+            tile_paths.append(str(source_tile_path) if source_tile_path else None)
         
         cluster_samples[int(cluster_id)] = {
             'metadata': sampled_metadata.to_dict('records'),
-            'tile_paths': tile_paths,
+            'tile_paths': tile_paths,  # Original paths (for reference)
+            'local_tile_paths': local_tile_paths,  # Local copied paths (for HTML)
             'sample_count': len(sampled_metadata)
         }
     
     print(f"Sampled tiles for {len(cluster_samples)} clusters")
+    print(f"Successfully copied {total_copied} tiles to local directory: {tiles_dir}")
     return cluster_samples
 
 def analyze_slide_diversity(metadata_with_global, global_labels):
@@ -1252,6 +1292,7 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     <div class="container">
         <h1>Interactive Clustering Analysis</h1>
         <p>Click on any cluster in the UMAP below to view sample tiles and statistics.</p>
+        <p><em>Note: Sample tiles are included in the 'sample_tiles' directory for offline viewing.</em></p>
         
         <div class="plot-container" id="umap-plot"></div>
         
@@ -1351,12 +1392,12 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             tilesGallery.innerHTML = '';
             
             const samples = clusterSamples[clusterId];
-            if (samples && samples.tile_paths) {{
-                samples.tile_paths.forEach((tilePath, index) => {{
+            if (samples && samples.local_tile_paths) {{
+                samples.local_tile_paths.forEach((tilePath, index) => {{
                     const tileContainer = document.createElement('div');
                     tileContainer.className = 'tile-container';
                     
-                    if (tilePath && tilePath !== 'None') {{
+                    if (tilePath && tilePath !== 'None' && tilePath !== null) {{
                         const img = document.createElement('img');
                         img.className = 'tile-image';
                         img.src = tilePath;
@@ -1484,6 +1525,7 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
     print(f"  • diagnostic_associations.csv - Statistical analysis")
     print(f"  • slide_diversity.csv - Batch effect analysis")
     print(f"  • interactive_clustering.html - Interactive visualization")
+    print(f"  • sample_tiles/ - Directory with sample tiles for offline viewing")
 
 def main():
     parser = argparse.ArgumentParser(description="Simple Global KNN-Leiden Clustering")
@@ -1547,7 +1589,7 @@ def main():
     mapping_df = create_cluster_mapping(metadata_with_global)
     
     # Step 9: Sample tiles for interactive visualization
-    cluster_samples = sample_cluster_tiles(args.phase1_dir, metadata_with_global, global_labels)
+    cluster_samples = sample_cluster_tiles(args.phase1_dir, metadata_with_global, global_labels, output_dir)
     
     # Step 10: Create interactive HTML visualization
     create_interactive_html_visualization(
