@@ -544,11 +544,10 @@ def create_umap_visualization(adata, global_labels, output_dir):
     start_time = time.time()
     
     try:
-        # Check if connectivities exist and are properly formatted for UMAP
-        if 'connectivities' not in adata.obsp or adata.obsp['connectivities'] is None:
-            # Recompute neighbors with standard scanpy method for UMAP compatibility
-            print(f"Recomputing neighbors for UMAP visualization...")
-            sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
+        # Always recompute neighbors with standard scanpy method for UMAP compatibility
+        # This ensures proper connectivities format for UMAP
+        print(f"Computing neighbors for UMAP visualization...")
+        sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
         
         # Use scanpy's UMAP implementation which leverages the neighbor graph
         sc.tl.umap(adata)
@@ -919,6 +918,11 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
     unique_clusters = np.unique(global_labels)
     total_copied = 0
     
+    # Debug: Print current working directory and phase1 path
+    print(f"Debug: Current working directory: {os.getcwd()}")
+    print(f"Debug: Phase1 path: {phase1_path}")
+    print(f"Debug: Output path: {output_path}")
+    
     for cluster_id in unique_clusters:
         cluster_mask = global_labels == cluster_id
         cluster_metadata = metadata_with_global[cluster_mask]
@@ -942,18 +946,33 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
             # Try to find the tile image path
             source_tile_path = None
             
-            # Look for tile in the output/tiles directory structure
-            slide_tile_dir = Path('output/tiles') / slide_name
-            if slide_tile_dir.exists():
-                # Look for any image file that might correspond to this tile
-                possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
-                if possible_files:
-                    # For now, just take a random tile from this slide for this sample
-                    # In a more sophisticated version, we could match based on coordinates
-                    if tile_idx < len(possible_files):
-                        source_tile_path = possible_files[tile_idx]
-                    else:
-                        source_tile_path = possible_files[tile_idx % len(possible_files)]
+            # Look for tile in multiple possible directory structures
+            possible_tile_dirs = [
+                Path('output/tiles') / slide_name,  # Standard structure
+                Path('output') / 'tiles' / slide_name,  # Alternative
+                phase1_path.parent / 'output' / 'tiles' / slide_name,  # Relative to phase1
+                Path('data/patches') / slide_name,  # Data patches directory
+            ]
+            
+            source_tile_path = None
+            for slide_tile_dir in possible_tile_dirs:
+                if tile_idx == 0 and cluster_id == unique_clusters[0]:  # Debug only for first tile of first cluster
+                    print(f"Debug: Checking directory: {slide_tile_dir} (exists: {slide_tile_dir.exists()})")
+                
+                if slide_tile_dir.exists():
+                    # Look for any image file that might correspond to this tile
+                    possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
+                    if tile_idx == 0 and cluster_id == unique_clusters[0]:
+                        print(f"Debug: Found {len(possible_files)} image files in {slide_tile_dir}")
+                    
+                    if possible_files:
+                        # For now, just take a random tile from this slide for this sample
+                        # In a more sophisticated version, we could match based on coordinates
+                        if tile_idx < len(possible_files):
+                            source_tile_path = possible_files[tile_idx]
+                        else:
+                            source_tile_path = possible_files[tile_idx % len(possible_files)]
+                        break  # Found tiles, stop searching
             
             # Fallback: check if there's tile info in the metadata
             if source_tile_path is None and 'tile_path' in row:
@@ -1449,23 +1468,23 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             canvasData.points.forEach(point => {{
                 const coords = transformCoords(point.x, point.y);
                 let color = point.color;
-                let size = 3;
+                let size = 1.5;  // Reduced from 3 to 1.5
                 
                 // Highlight hovered point
                 if (hoveredPoint === point) {{
-                    size = 6;
+                    size = 4;  // Reduced from 6 to 4
                     ctx.strokeStyle = '#000';
-                    ctx.lineWidth = 2;
+                    ctx.lineWidth = 1.5;  // Reduced from 2 to 1.5
                 }} else {{
-                    ctx.lineWidth = 0.5;
+                    ctx.lineWidth = 0.3;  // Reduced from 0.5 to 0.3
                     ctx.strokeStyle = '#333';
                 }}
                 
                 // Highlight selected cluster
                 if (selectedCluster === point.cluster_id) {{
                     ctx.strokeStyle = '#000';
-                    ctx.lineWidth = 2;
-                    size = 4;
+                    ctx.lineWidth = 1.5;  // Reduced from 2 to 1.5
+                    size = 2.5;  // Reduced from 4 to 2.5
                 }}
                 
                 ctx.fillStyle = color;
