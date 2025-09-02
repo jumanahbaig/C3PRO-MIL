@@ -760,7 +760,7 @@ def perform_diagnostic_analysis(metadata_with_global, global_labels):
         print("No valid statistical tests performed")
         return None
 
-def create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir):
+def create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df=None):
     """Create diagnostic distribution visualization using scanpy method"""
     
     if 'X_umap' not in adata.obsm:
@@ -769,16 +769,36 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     
     print("Creating diagnostic visualization...")
     
+    # Filter out mono-slide and dominated clusters if diversity data is available
+    valid_cluster_mask = np.ones(len(global_labels), dtype=bool)
+    if diversity_df is not None:
+        problematic_clusters = diversity_df[
+            (diversity_df['mono_slide'] == True) | 
+            (diversity_df['dominated'] == True)
+        ]['cluster_id'].values
+        
+        if len(problematic_clusters) > 0:
+            print(f"Filtering out {len(problematic_clusters)} mono-slide/dominated clusters from visualization")
+            valid_cluster_mask = ~np.isin(global_labels, problematic_clusters)
+    
+    # Apply filter to data
+    filtered_labels = global_labels[valid_cluster_mask]
+    filtered_metadata = metadata_with_global[valid_cluster_mask]
+    
+    # Create filtered adata for visualization
+    filtered_adata = adata[valid_cluster_mask].copy()
+    
     # Extract diagnostic categories
-    diagnostic_categories = extract_diagnostic_from_metadata(metadata_with_global)
+    diagnostic_categories = extract_diagnostic_from_metadata(filtered_metadata)
     
     # Debug: Print diagnostic distribution
-    print("Diagnostic distribution:")
+    print("Diagnostic distribution (after filtering):")
     print(diagnostic_categories.value_counts())
     print(f"Unique values: {diagnostic_categories.unique()}")
+    print(f"Total tiles after filtering: {len(filtered_labels)}")
     
-    # Add diagnostic information to adata
-    adata.obs['diagnostic_category'] = diagnostic_categories.values
+    # Add diagnostic information to filtered adata
+    filtered_adata.obs['diagnostic_category'] = diagnostic_categories.values
     
     # Create a numeric representation for heatmap visualization
     # 0 = unknown, 1 = no_cancer, 2 = cancer
@@ -787,13 +807,13 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
         'no_cancer': 1, 
         'cancer': 2
     }).fillna(0)
-    adata.obs['diagnostic_numeric'] = diagnostic_numeric.values
+    filtered_adata.obs['diagnostic_numeric'] = diagnostic_numeric.values
     
     # Debug: Print numeric distribution
     print("Numeric diagnostic distribution:")
     print(pd.Series(diagnostic_numeric).value_counts().sort_index())
     
-    # Create custom color palette for categories (cancer=red, no_cancer=blue, unknown=gray)
+    # Create custom color palette for categories with softer, less intense colors
     # Note: scanpy orders categories alphabetically, so we need to match that order
     unique_categories = sorted(diagnostic_categories.unique())
     print(f"Category order (alphabetical): {unique_categories}")
@@ -802,28 +822,28 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     palette_colors = []
     for cat in unique_categories:
         if cat == 'cancer':
-            category_colors[cat] = '#d62728'  # Red
-            palette_colors.append('#d62728')
+            category_colors[cat] = '#c85450'  # Softer red
+            palette_colors.append('#c85450')
         elif cat == 'no_cancer':
-            category_colors[cat] = '#1f77b4'  # Blue  
-            palette_colors.append('#1f77b4')
+            category_colors[cat] = '#5a8fc4'  # Softer blue  
+            palette_colors.append('#5a8fc4')
         else:  # unknown
-            category_colors[cat] = '#808080'  # Gray
-            palette_colors.append('#808080')
+            category_colors[cat] = '#999999'  # Softer gray
+            palette_colors.append('#999999')
     
     # Create the main diagnostic visualization using scanpy
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 8))
     
     # Left plot: Categorical coloring (cancer=red, no_cancer=blue)
-    sc.pl.umap(adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
+    sc.pl.umap(filtered_adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
                size=1, alpha=0.7, palette=palette_colors)
-    ax1.set_title('Global Clustering: Diagnostic Categories', fontsize=14)
+    ax1.set_title('Global Clustering: Diagnostic Categories\n(Mono-slide and dominated clusters filtered)', fontsize=14)
     
     # Right plot: Heatmap intensity (blue to red gradient)
     # Use a custom colormap that clearly shows the gradient
-    sc.pl.umap(adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
+    sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
                size=1, alpha=0.8, cmap='RdYlBu_r', vmin=0, vmax=2)
-    ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer)', fontsize=14)
+    ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer, filtered)', fontsize=14)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_distribution.png', dpi=150, bbox_inches='tight')
@@ -831,9 +851,9 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     
     # Also create a high-resolution version with even smaller points
     fig, ax = plt.subplots(1, 1, figsize=(12, 10))
-    sc.pl.umap(adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
+    sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
                size=0.5, alpha=0.9, cmap='RdYlBu_r', vmin=0, vmax=2)
-    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Yellow = Unknown, Red = Cancer)', fontsize=16)
+    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Yellow = Unknown, Red = Cancer, filtered)', fontsize=16)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_heatmap_highres.png', dpi=300, bbox_inches='tight')
@@ -853,16 +873,16 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
             x_values = np.log2(valid_data['odds_ratio'])
             y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))
             
-            # Color by significance and enrichment
+            # Color by significance and enrichment (softer colors)
             colors = []
             for _, row in valid_data.iterrows():
                 if row['significant']:
                     if row['enriched_in'] == 'cancer':
-                        colors.append('#d62728')  # Red for cancer enriched
+                        colors.append('#c85450')  # Softer red for cancer enriched
                     else:
-                        colors.append('#1f77b4')  # Blue for no cancer enriched
+                        colors.append('#5a8fc4')  # Softer blue for no cancer enriched
                 else:
-                    colors.append('#808080')  # Gray for non-significant
+                    colors.append('#999999')  # Softer gray for non-significant
             
             plt.scatter(x_values, y_values, c=colors, s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
             
@@ -1035,19 +1055,35 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     
     print("Creating interactive HTML visualization...")
     
-    # Extract UMAP coordinates
-    umap_coords = adata.obsm['X_umap']
+    # Filter out mono-slide and dominated clusters if diversity data is available
+    valid_cluster_mask = np.ones(len(global_labels), dtype=bool)
+    if diversity_df is not None:
+        problematic_clusters = diversity_df[
+            (diversity_df['mono_slide'] == True) | 
+            (diversity_df['dominated'] == True)
+        ]['cluster_id'].values
+        
+        if len(problematic_clusters) > 0:
+            print(f"Filtering out {len(problematic_clusters)} mono-slide/dominated clusters from interactive visualization")
+            valid_cluster_mask = ~np.isin(global_labels, problematic_clusters)
+    
+    # Apply filter to data
+    filtered_labels = global_labels[valid_cluster_mask]
+    filtered_metadata = metadata_with_global[valid_cluster_mask]
+    
+    # Extract UMAP coordinates (filtered)
+    umap_coords = adata.obsm['X_umap'][valid_cluster_mask]
     
     # Extract diagnostic categories
-    diagnostic_categories = extract_diagnostic_from_metadata(metadata_with_global)
+    diagnostic_categories = extract_diagnostic_from_metadata(filtered_metadata)
     
     # Prepare data for Plotly
     plot_data = pd.DataFrame({
         'umap_x': umap_coords[:, 0],
         'umap_y': umap_coords[:, 1],
-        'cluster_id': global_labels,
+        'cluster_id': filtered_labels,
         'diagnostic': diagnostic_categories.values,
-        'slide_name': metadata_with_global['slide_name'].values
+        'slide_name': filtered_metadata['slide_name'].values
     })
     
     # Add statistical information to each point
@@ -1063,8 +1099,8 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
         plot_data['enriched_in'] = 'N/A'
         plot_data['significant_bonferroni'] = False
     
-    # Create color mapping based on diagnostic categories
-    color_map = {'cancer': '#d62728', 'no_cancer': '#1f77b4', 'unknown': '#808080'}
+    # Create color mapping based on diagnostic categories (softer colors)
+    color_map = {'cancer': '#c85450', 'no_cancer': '#5a8fc4', 'unknown': '#999999'}
     plot_data['color'] = plot_data['diagnostic'].map(color_map)
     
     # Create Plotly scatter plot
@@ -1107,7 +1143,7 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     
     # Update layout
     fig.update_layout(
-        title='Interactive Global Clustering UMAP<br><sub>Click on clusters to view tile samples</sub>',
+        title='Interactive Global Clustering UMAP<br><sub>Click on clusters to view tile samples (mono-slide and dominated clusters filtered)</sub>',
         xaxis_title='UMAP 1',
         yaxis_title='UMAP 2',
         width=1000,
@@ -1286,10 +1322,10 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
                 
                 // Color code the enriched_in field
                 if (stats.enriched_in === 'cancer') {{
-                    enrichedIn.style.color = '#d62728';
+                    enrichedIn.style.color = '#c85450';
                     enrichedIn.style.fontWeight = 'bold';
                 }} else if (stats.enriched_in === 'no_cancer') {{
-                    enrichedIn.style.color = '#1f77b4';
+                    enrichedIn.style.color = '#5a8fc4';
                     enrichedIn.style.fontWeight = 'bold';
                 }} else {{
                     enrichedIn.style.color = '#666';
@@ -1298,7 +1334,7 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
                 
                 // Highlight significant results
                 if (stats.significant_bonferroni) {{
-                    fisherP.style.color = '#d62728';
+                    fisherP.style.color = '#c85450';
                     fisherP.style.fontWeight = 'bold';
                 }} else {{
                     fisherP.style.color = '#666';
@@ -1501,11 +1537,11 @@ def main():
     # Step 5b: Calculate optimization metrics
     optimization_metrics = calculate_optimization_metrics(test_results)
     
-    # Step 6: Create diagnostic visualization
-    create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir)
-    
-    # Step 7: Analyze slide diversity (batch effects)
+    # Step 6: Analyze slide diversity (batch effects) - moved before visualization
     diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
+    
+    # Step 7: Create diagnostic visualization (with filtering)
+    create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df)
     
     # Step 8: Create cluster mapping
     mapping_df = create_cluster_mapping(metadata_with_global)
