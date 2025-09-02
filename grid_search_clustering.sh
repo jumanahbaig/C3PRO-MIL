@@ -56,6 +56,7 @@ for K in "${K_VALUES[@]}"; do
             --phase1-dir "$PHASE1_DIR" \
             --k-neighbors "$K" \
             --resolution "$RES" \
+            --harmony \
             --output-dir "$OUTPUT_DIR" \
             --test-mode \
             --gpu-mode > "$OUTPUT_DIR/run.log" 2>&1
