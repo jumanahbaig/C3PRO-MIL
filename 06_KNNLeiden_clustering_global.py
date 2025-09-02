@@ -918,11 +918,6 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
     unique_clusters = np.unique(global_labels)
     total_copied = 0
     
-    # Debug: Print current working directory and phase1 path
-    print(f"Debug: Current working directory: {os.getcwd()}")
-    print(f"Debug: Phase1 path: {phase1_path}")
-    print(f"Debug: Output path: {output_path}")
-    
     for cluster_id in unique_clusters:
         cluster_mask = global_labels == cluster_id
         cluster_metadata = metadata_with_global[cluster_mask]
@@ -943,31 +938,25 @@ def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output
         for tile_idx, (_, row) in enumerate(sampled_metadata.iterrows()):
             slide_name = row['slide_name']
             
-            # Try to find the tile image path
+            # Look for tiles in the Cancer/NoCancer directories
             source_tile_path = None
             
-            # Look for tile in multiple possible directory structures
-            possible_tile_dirs = [
-                Path('output/tiles') / slide_name,  # Standard structure
-                Path('output') / 'tiles' / slide_name,  # Alternative
-                phase1_path.parent / 'output' / 'tiles' / slide_name,  # Relative to phase1
-                Path('data/patches') / slide_name,  # Data patches directory
+            # Check in tiles_Cancer* and tiles_NoCancer* directories
+            tiles_dirs = [
+                'output/tiles_Cancer100',
+                'output/tiles_Cancer200', 
+                'output/tiles_Cancer300',
+                'output/tiles_NoCancer100',
+                'output/tiles_NoCancer200'
             ]
             
-            source_tile_path = None
-            for slide_tile_dir in possible_tile_dirs:
-                if tile_idx == 0 and cluster_id == unique_clusters[0]:  # Debug only for first tile of first cluster
-                    print(f"Debug: Checking directory: {slide_tile_dir} (exists: {slide_tile_dir.exists()})")
-                
+            for tiles_base_dir in tiles_dirs:
+                slide_tile_dir = Path(tiles_base_dir) / slide_name
                 if slide_tile_dir.exists():
                     # Look for any image file that might correspond to this tile
                     possible_files = list(slide_tile_dir.glob('*.jpg')) + list(slide_tile_dir.glob('*.png'))
-                    if tile_idx == 0 and cluster_id == unique_clusters[0]:
-                        print(f"Debug: Found {len(possible_files)} image files in {slide_tile_dir}")
-                    
                     if possible_files:
-                        # For now, just take a random tile from this slide for this sample
-                        # In a more sophisticated version, we could match based on coordinates
+                        # Take a tile from this slide for this sample
                         if tile_idx < len(possible_files):
                             source_tile_path = possible_files[tile_idx]
                         else:
