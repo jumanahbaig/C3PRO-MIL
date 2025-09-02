@@ -58,7 +58,6 @@ for K in "${K_VALUES[@]}"; do
             --resolution "$RES" \
             --harmony \
             --output-dir "$OUTPUT_DIR" \
-            --test-mode \
             --gpu-mode > "$OUTPUT_DIR/run.log" 2>&1
         
         # Check if command succeeded
