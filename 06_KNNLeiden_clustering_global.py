@@ -1115,7 +1115,7 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     umap_coords = adata.obsm['X_umap'][valid_cluster_mask]
     
     # Intelligent subsampling for performance
-    max_points = 0000  # Limit for responsive visualization
+    max_points = 100000  # Limit for responsive visualization
     if len(umap_coords) > max_points:
         print(f"Subsampling from {len(umap_coords)} to {max_points} points for performance")
         # Stratified sampling to keep cluster representation
