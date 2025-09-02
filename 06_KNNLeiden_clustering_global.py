@@ -1114,6 +1114,30 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     # Extract UMAP coordinates (filtered)
     umap_coords = adata.obsm['X_umap'][valid_cluster_mask]
     
+    # Intelligent subsampling for performance
+    max_points = 0000  # Limit for responsive visualization
+    if len(umap_coords) > max_points:
+        print(f"Subsampling from {len(umap_coords)} to {max_points} points for performance")
+        # Stratified sampling to keep cluster representation
+        subsample_indices = []
+        unique_clusters = np.unique(filtered_labels)
+        points_per_cluster = max(1, max_points // len(unique_clusters))
+        
+        for cluster_id in unique_clusters:
+            cluster_mask = filtered_labels == cluster_id
+            cluster_indices = np.where(cluster_mask)[0]
+            
+            if len(cluster_indices) <= points_per_cluster:
+                subsample_indices.extend(cluster_indices)
+            else:
+                sampled = np.random.choice(cluster_indices, points_per_cluster, replace=False)
+                subsample_indices.extend(sampled)
+        
+        subsample_indices = np.array(subsample_indices)
+        umap_coords = umap_coords[subsample_indices]
+        filtered_labels = filtered_labels[subsample_indices]
+        filtered_metadata = filtered_metadata.iloc[subsample_indices].reset_index(drop=True)
+    
     # Extract diagnostic categories
     diagnostic_categories = extract_diagnostic_from_metadata(filtered_metadata)
     
@@ -1143,54 +1167,33 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     color_map = {'cancer': '#c85450', 'no_cancer': '#5a8fc4', 'unknown': '#999999'}
     plot_data['color'] = plot_data['diagnostic'].map(color_map)
     
-    # Create Plotly scatter plot
-    fig = go.Figure()
+    # Prepare data for Canvas visualization (much lighter than Plotly)
+    canvas_data = {
+        'points': [],
+        'bounds': {
+            'min_x': float(plot_data['umap_x'].min()),
+            'max_x': float(plot_data['umap_x'].max()),
+            'min_y': float(plot_data['umap_y'].min()),
+            'max_y': float(plot_data['umap_y'].max())
+        },
+        'colors': color_map
+    }
     
-    # Add points for each diagnostic category
-    for diagnostic, color in color_map.items():
-        mask = plot_data['diagnostic'] == diagnostic
-        subset = plot_data[mask]
-        
-        if len(subset) > 0:
-            fig.add_trace(go.Scatter(
-                x=subset['umap_x'],
-                y=subset['umap_y'],
-                mode='markers',
-                marker=dict(
-                    color=color,
-                    size=4,
-                    opacity=0.7,
-                    line=dict(width=0.5, color='black')
-                ),
-                name=diagnostic,
-                customdata=np.column_stack([
-                    subset['cluster_id'], 
-                    subset['slide_name'],
-                    subset['p_fisher'],
-                    subset['odds_ratio'],
-                    subset['enriched_in'],
-                    subset['significant_bonferroni']
-                ]),
-                hovertemplate='<b>Cluster %{customdata[0]}</b><br>' +
-                             'Slide: %{customdata[1]}<br>' +
-                             'Diagnostic: ' + diagnostic + '<br>' +
-                             'Fisher p-value: %{customdata[2]}<br>' +
-                             'Odds Ratio: %{customdata[3]}<br>' +
-                             'Enriched in: %{customdata[4]}<br>' +
-                             'Bonferroni significant: %{customdata[5]}<br>' +
-                             '<extra></extra>'
-            ))
-    
-    # Update layout
-    fig.update_layout(
-        title='Interactive Global Clustering UMAP<br><sub>Click on clusters to view tile samples (mono-slide and dominated clusters filtered)</sub>',
-        xaxis_title='UMAP 1',
-        yaxis_title='UMAP 2',
-        width=1000,
-        height=700,
-        showlegend=True,
-        hovermode='closest'
-    )
+    # Convert data to simple format for Canvas
+    for _, row in plot_data.iterrows():
+        point = {
+            'x': float(row['umap_x']),
+            'y': float(row['umap_y']),
+            'cluster_id': int(row['cluster_id']),
+            'diagnostic': str(row['diagnostic']),
+            'color': str(row['color']),
+            'slide_name': str(row['slide_name']),
+            'p_fisher': str(row['p_fisher']),
+            'odds_ratio': str(row['odds_ratio']),
+            'enriched_in': str(row['enriched_in']),
+            'significant_bonferroni': bool(row['significant_bonferroni'])
+        }
+        canvas_data['points'].append(point)
     
     # Generate HTML with embedded data and JavaScript
     html_content = f"""
@@ -1198,7 +1201,6 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
 <html>
 <head>
     <title>Interactive Clustering Analysis</title>
-    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
     <style>
         body {{
             font-family: Arial, sans-serif;
@@ -1215,9 +1217,49 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             padding: 20px;
         }}
         .plot-container {{
+            position: relative;
             width: 100%;
             height: 700px;
             margin-bottom: 30px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            overflow: hidden;
+        }}
+        #umap-canvas {{
+            cursor: crosshair;
+            display: block;
+        }}
+        .legend {{
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            background: rgba(255,255,255,0.9);
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            padding: 10px;
+            font-size: 12px;
+        }}
+        .legend-item {{
+            display: flex;
+            align-items: center;
+            margin-bottom: 5px;
+        }}
+        .legend-color {{
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }}
+        .tooltip {{
+            position: absolute;
+            background: rgba(0,0,0,0.8);
+            color: white;
+            padding: 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            pointer-events: none;
+            z-index: 1000;
+            display: none;
         }}
         .info-panel {{
             display: none;
@@ -1286,6 +1328,27 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
             color: #999;
             font-size: 0.8em;
         }}
+        .controls {{
+            margin-bottom: 10px;
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }}
+        .control-button {{
+            padding: 5px 10px;
+            background: #f0f0f0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+        }}
+        .control-button:hover {{
+            background: #e0e0e0;
+        }}
+        .control-button.active {{
+            background: #5a8fc4;
+            color: white;
+        }}
     </style>
 </head>
 <body>
@@ -1294,7 +1357,17 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
         <p>Click on any cluster in the UMAP below to view sample tiles and statistics.</p>
         <p><em>Note: Sample tiles are included in the 'sample_tiles' directory for offline viewing.</em></p>
         
-        <div class="plot-container" id="umap-plot"></div>
+        <div class="controls">
+            <span>View:</span>
+            <div class="control-button active" onclick="setColorMode('diagnostic')">By Diagnostic</div>
+            <div class="control-button" onclick="setColorMode('cluster')">By Cluster</div>
+        </div>
+        
+        <div class="plot-container">
+            <canvas id="umap-canvas" width="1000" height="700"></canvas>
+            <div class="legend" id="legend"></div>
+            <div class="tooltip" id="tooltip"></div>
+        </div>
         
         <div class="info-panel" id="cluster-info">
             <h2 id="cluster-title">Cluster Information</h2>
@@ -1328,18 +1401,223 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
         // Embedded data
         const clusterSamples = {json.dumps(cluster_samples, default=str)};
         const testResults = {json.dumps(test_results.to_dict('records') if test_results is not None else [], default=str)};
+        const canvasData = {json.dumps(canvas_data, default=str)};
         
-        // Create the Plotly figure
-        const plotData = {fig.to_json()};
-        Plotly.newPlot('umap-plot', plotData.data, plotData.layout, {{responsive: true}});
+        // Canvas variables
+        let canvas, ctx;
+        let currentColorMode = 'diagnostic';
+        let hoveredPoint = null;
+        let selectedCluster = null;
         
-        // Add click event listener
-        document.getElementById('umap-plot').on('plotly_click', function(data) {{
-            const point = data.points[0];
-            const clusterId = point.customdata[0];
+        // Initialize canvas
+        function initCanvas() {{
+            canvas = document.getElementById('umap-canvas');
+            ctx = canvas.getContext('2d');
             
-            showClusterInfo(clusterId);
-        }});
+            // Set up event listeners
+            canvas.addEventListener('mousemove', handleMouseMove);
+            canvas.addEventListener('click', handleClick);
+            canvas.addEventListener('mouseleave', handleMouseLeave);
+            
+            // Initial render
+            renderPlot();
+            updateLegend();
+        }}
+        
+        // Transform coordinates from data space to canvas space
+        function transformCoords(x, y) {{
+            const bounds = canvasData.bounds;
+            const margin = 50;
+            const plotWidth = canvas.width - 2 * margin;
+            const plotHeight = canvas.height - 2 * margin;
+            
+            const canvasX = margin + ((x - bounds.min_x) / (bounds.max_x - bounds.min_x)) * plotWidth;
+            const canvasY = margin + ((bounds.max_y - y) / (bounds.max_y - bounds.min_y)) * plotHeight;
+            
+            return {{x: canvasX, y: canvasY}};
+        }}
+        
+        // Render the UMAP plot
+        function renderPlot() {{
+            // Clear canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Draw axes
+            drawAxes();
+            
+            // Draw points
+            canvasData.points.forEach(point => {{
+                const coords = transformCoords(point.x, point.y);
+                let color = point.color;
+                let size = 3;
+                
+                // Highlight hovered point
+                if (hoveredPoint === point) {{
+                    size = 6;
+                    ctx.strokeStyle = '#000';
+                    ctx.lineWidth = 2;
+                }} else {{
+                    ctx.lineWidth = 0.5;
+                    ctx.strokeStyle = '#333';
+                }}
+                
+                // Highlight selected cluster
+                if (selectedCluster === point.cluster_id) {{
+                    ctx.strokeStyle = '#000';
+                    ctx.lineWidth = 2;
+                    size = 4;
+                }}
+                
+                ctx.fillStyle = color;
+                ctx.beginPath();
+                ctx.arc(coords.x, coords.y, size, 0, 2 * Math.PI);
+                ctx.fill();
+                if (ctx.lineWidth > 0) ctx.stroke();
+            }});
+        }}
+        
+        // Draw axes and labels
+        function drawAxes() {{
+            ctx.strokeStyle = '#ddd';
+            ctx.lineWidth = 1;
+            ctx.font = '12px Arial';
+            ctx.fillStyle = '#666';
+            
+            const margin = 50;
+            
+            // X axis
+            ctx.beginPath();
+            ctx.moveTo(margin, canvas.height - margin);
+            ctx.lineTo(canvas.width - margin, canvas.height - margin);
+            ctx.stroke();
+            
+            // Y axis
+            ctx.beginPath();
+            ctx.moveTo(margin, margin);
+            ctx.lineTo(margin, canvas.height - margin);
+            ctx.stroke();
+            
+            // Labels
+            ctx.fillText('UMAP 1', canvas.width / 2 - 20, canvas.height - 10);
+            ctx.save();
+            ctx.translate(15, canvas.height / 2);
+            ctx.rotate(-Math.PI / 2);
+            ctx.fillText('UMAP 2', -20, 0);
+            ctx.restore();
+        }}
+        
+        // Find point at mouse position
+        function findPointAtPosition(mouseX, mouseY) {{
+            const threshold = 8; // pixels
+            
+            for (let point of canvasData.points) {{
+                const coords = transformCoords(point.x, point.y);
+                const distance = Math.sqrt(Math.pow(mouseX - coords.x, 2) + Math.pow(mouseY - coords.y, 2));
+                
+                if (distance <= threshold) {{
+                    return point;
+                }}
+            }}
+            return null;
+        }}
+        
+        // Handle mouse move
+        function handleMouseMove(event) {{
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = event.clientX - rect.left;
+            const mouseY = event.clientY - rect.top;
+            
+            const point = findPointAtPosition(mouseX, mouseY);
+            
+            if (point !== hoveredPoint) {{
+                hoveredPoint = point;
+                renderPlot();
+                
+                if (point) {{
+                    showTooltip(event.clientX, event.clientY, point);
+                }} else {{
+                    hideTooltip();
+                }}
+            }}
+        }}
+        
+        // Handle click
+        function handleClick(event) {{
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = event.clientX - rect.left;
+            const mouseY = event.clientY - rect.top;
+            
+            const point = findPointAtPosition(mouseX, mouseY);
+            
+            if (point) {{
+                selectedCluster = point.cluster_id;
+                renderPlot();
+                showClusterInfo(point.cluster_id);
+            }}
+        }}
+        
+        // Handle mouse leave
+        function handleMouseLeave() {{
+            hoveredPoint = null;
+            renderPlot();
+            hideTooltip();
+        }}
+        
+        // Show tooltip
+        function showTooltip(x, y, point) {{
+            const tooltip = document.getElementById('tooltip');
+            tooltip.innerHTML = `
+                <strong>Cluster ${{point.cluster_id}}</strong><br>
+                Slide: ${{point.slide_name}}<br>
+                Diagnostic: ${{point.diagnostic}}<br>
+                Fisher p-value: ${{point.p_fisher}}<br>
+                Odds Ratio: ${{point.odds_ratio}}<br>
+                Enriched in: ${{point.enriched_in}}<br>
+                Bonferroni significant: ${{point.significant_bonferroni}}
+            `;
+            tooltip.style.display = 'block';
+            tooltip.style.left = (x + 10) + 'px';
+            tooltip.style.top = (y - 10) + 'px';
+        }}
+        
+        // Hide tooltip
+        function hideTooltip() {{
+            document.getElementById('tooltip').style.display = 'none';
+        }}
+        
+        // Update legend
+        function updateLegend() {{
+            const legend = document.getElementById('legend');
+            const colors = canvasData.colors;
+            
+            legend.innerHTML = '';
+            for (const [category, color] of Object.entries(colors)) {{
+                const item = document.createElement('div');
+                item.className = 'legend-item';
+                item.innerHTML = `
+                    <div class="legend-color" style="background-color: ${{color}}"></div>
+                    <span>${{category}}</span>
+                `;
+                legend.appendChild(item);
+            }}
+        }}
+        
+        // Set color mode
+        function setColorMode(mode) {{
+            currentColorMode = mode;
+            
+            // Update button states
+            document.querySelectorAll('.control-button').forEach(btn => {{
+                btn.classList.remove('active');
+            }});
+            event.target.classList.add('active');
+            
+            // Update colors (for now just diagnostic mode is implemented)
+            renderPlot();
+        }}
+        
+        // Initialize on page load
+        window.addEventListener('load', initCanvas);
         
         function showClusterInfo(clusterId) {{
             const infoPanel = document.getElementById('cluster-info');
