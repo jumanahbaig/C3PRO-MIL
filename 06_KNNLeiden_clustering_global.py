@@ -638,6 +638,45 @@ def extract_diagnostic_from_metadata(metadata):
     else:
         return pd.Series(['unknown'] * len(metadata), index=metadata.index)
 
+def calculate_optimization_metrics(test_results):
+    """Calculate optimization metrics for parameter tuning"""
+    
+    if test_results is None or len(test_results) == 0:
+        return {'composite_significance_score': 0.0, 'max_odds_ratio_score': 1.0}
+    
+    # Metric A: Composite Significance Score
+    # Sum of -log10(p_bonferroni) for significant clusters
+    significant_clusters = test_results[test_results['significant_bonferroni'] == True]
+    if len(significant_clusters) > 0:
+        # Clip p-values to avoid log(0) and extreme values
+        p_values_clipped = np.clip(significant_clusters['p_fisher'], 1e-300, 1.0)
+        composite_score = np.sum(-np.log10(p_values_clipped))
+    else:
+        composite_score = 0.0
+    
+    # Metric B: Maximum Odds Ratio Score  
+    # Find the strongest association (highest OR for cancer-enriched or 1/OR for no_cancer-enriched)
+    max_or_score = 1.0  # Default neutral score
+    
+    if len(test_results) > 0:
+        valid_or = test_results[(test_results['odds_ratio'].notna()) & 
+                               (test_results['odds_ratio'] > 0) & 
+                               (test_results['odds_ratio'] != np.inf)]
+        
+        if len(valid_or) > 0:
+            cancer_enriched = valid_or[valid_or['enriched_in'] == 'cancer']
+            no_cancer_enriched = valid_or[valid_or['enriched_in'] == 'no_cancer']
+            
+            max_cancer_or = cancer_enriched['odds_ratio'].max() if len(cancer_enriched) > 0 else 1.0
+            max_no_cancer_or = (1.0 / no_cancer_enriched['odds_ratio'].min()) if len(no_cancer_enriched) > 0 else 1.0
+            
+            max_or_score = max(max_cancer_or, max_no_cancer_or)
+    
+    return {
+        'composite_significance_score': float(composite_score),
+        'max_odds_ratio_score': float(max_or_score)
+    }
+
 def perform_diagnostic_analysis(metadata_with_global, global_labels):
     """Perform statistical analysis of cluster-diagnostic associations"""
     
@@ -1335,7 +1374,8 @@ def create_interactive_html_visualization(adata, global_labels, metadata_with_gl
     return str(html_path)
 
 def save_global_results(features, metadata_with_global, global_labels, clustering_metrics, 
-                       mapping_df, test_results, diversity_df, args, total_time, output_dir):
+                       mapping_df, test_results, diversity_df, args, total_time, output_dir,
+                       optimization_metrics=None):
     """Save global clustering results"""
     
     print("Saving global results...")
@@ -1390,7 +1430,8 @@ def save_global_results(features, metadata_with_global, global_labels, clusterin
             'unique_slides': metadata_with_global['slide_name'].nunique(),
             'global_clusters_found': len(np.unique(global_labels))
         },
-        'clustering_metrics': clustering_metrics
+        'clustering_metrics': clustering_metrics,
+        'optimization_metrics': optimization_metrics or {}
     }
     
     with open(output_path / 'metadata.json', 'w') as f:
@@ -1455,6 +1496,9 @@ def main():
     # Step 5: Perform diagnostic analysis
     test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
     
+    # Step 5b: Calculate optimization metrics
+    optimization_metrics = calculate_optimization_metrics(test_results)
+    
     # Step 6: Create diagnostic visualization
     create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir)
     
@@ -1477,13 +1521,15 @@ def main():
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, global_labels, clustering_metrics,
-        mapping_df, test_results, diversity_df, args, total_time, output_dir
+        mapping_df, test_results, diversity_df, args, total_time, output_dir,
+        optimization_metrics
     )
     
     print("\nGlobal clustering completed!")
     print(f"Total tiles processed: {len(features):,}")
     print(f"Global clusters found: {len(np.unique(global_labels)):,}")
     print(f"Processing time: {total_time/60:.1f} minutes")
+    print(f"Optimization metrics: CSS={optimization_metrics['composite_significance_score']:.2f}, MOR={optimization_metrics['max_odds_ratio_score']:.2f}")
     print(f"Results saved to: {args.output_dir}")
 
 if __name__ == "__main__":

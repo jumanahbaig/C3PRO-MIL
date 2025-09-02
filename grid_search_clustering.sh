@@ -1,0 +1,111 @@
+#!/bin/bash
+
+# Grid Search for Optimal Clustering Parameters
+# Searches over K neighbors and resolution values to maximize diagnostic separation
+
+PHASE1_DIR="$1"
+OUTPUT_BASE_DIR="grid_search_results"
+
+if [ -z "$PHASE1_DIR" ]; then
+    echo "Usage: $0 <phase1_dir>"
+    echo "Example: $0 phase1_results"
+    exit 1
+fi
+
+echo "Starting grid search for optimal clustering parameters..."
+echo "Phase 1 directory: $PHASE1_DIR"
+echo "Results will be saved in: $OUTPUT_BASE_DIR"
+echo ""
+
+# Create results directory
+mkdir -p "$OUTPUT_BASE_DIR"
+
+# Grid search parameters
+K_VALUES=(20 30 40 50 60)
+RESOLUTION_VALUES=(0.1 0.2 0.3 0.4 0.5 0.6 0.8 1.0)
+
+# Results tracking
+RESULTS_FILE="$OUTPUT_BASE_DIR/grid_search_results.csv"
+echo "k_neighbors,resolution,composite_significance_score,max_odds_ratio_score,n_clusters,processing_time" > "$RESULTS_FILE"
+
+BEST_CSS=0
+BEST_MOR=1
+BEST_K=40
+BEST_RES=0.3
+
+total_combinations=$((${#K_VALUES[@]} * ${#RESOLUTION_VALUES[@]}))
+current_combo=0
+
+echo "Testing $total_combinations parameter combinations..."
+echo ""
+
+for K in "${K_VALUES[@]}"; do
+    for RES in "${RESOLUTION_VALUES[@]}"; do
+        current_combo=$((current_combo + 1))
+        
+        echo "[$current_combo/$total_combinations] Testing K=$K, Resolution=$RES"
+        
+        # Create output directory for this combination
+        OUTPUT_DIR="$OUTPUT_BASE_DIR/k${K}_res${RES}"
+        
+        # Run clustering
+        python 06_KNNLeiden_clustering_global.py \
+            --phase1-dir "$PHASE1_DIR" \
+            --k-neighbors "$K" \
+            --resolution "$RES" \
+            --output-dir "$OUTPUT_DIR" \
+            --test-mode \
+            --gpu-mode > "$OUTPUT_DIR/run.log" 2>&1
+        
+        # Extract metrics from the log
+        if [ -f "$OUTPUT_DIR/run.log" ]; then
+            # Extract optimization metrics from the log
+            METRICS_LINE=$(grep "Optimization metrics:" "$OUTPUT_DIR/run.log" | tail -1)
+            if [ ! -z "$METRICS_LINE" ]; then
+                CSS=$(echo "$METRICS_LINE" | sed -n 's/.*CSS=\([0-9.]*\).*/\1/p')
+                MOR=$(echo "$METRICS_LINE" | sed -n 's/.*MOR=\([0-9.]*\).*/\1/p')
+                
+                # Extract number of clusters and processing time
+                N_CLUSTERS=$(grep "Global clusters found:" "$OUTPUT_DIR/run.log" | sed -n 's/.*found: \([0-9,]*\).*/\1/p' | tr -d ',')
+                PROC_TIME=$(grep "Processing time:" "$OUTPUT_DIR/run.log" | sed -n 's/.*time: \([0-9.]*\).*/\1/p')
+                
+                # Append to results file
+                echo "$K,$RES,$CSS,$MOR,$N_CLUSTERS,$PROC_TIME" >> "$RESULTS_FILE"
+                
+                # Track best results
+                if (( $(echo "$CSS > $BEST_CSS" | bc -l) )); then
+                    BEST_CSS=$CSS
+                    BEST_K=$K
+                    BEST_RES=$RES
+                    echo "  → New best CSS: $CSS (K=$K, Res=$RES)"
+                fi
+                
+                echo "  CSS=$CSS, MOR=$MOR, Clusters=$N_CLUSTERS, Time=${PROC_TIME}min"
+            else
+                echo "  ERROR: Could not extract metrics"
+                echo "$K,$RES,ERROR,ERROR,ERROR,ERROR" >> "$RESULTS_FILE"
+            fi
+        else
+            echo "  ERROR: No log file found"
+            echo "$K,$RES,ERROR,ERROR,ERROR,ERROR" >> "$RESULTS_FILE"
+        fi
+        
+        echo ""
+    done
+done
+
+echo "Grid search completed!"
+echo ""
+echo "Best parameters found:"
+echo "  K neighbors: $BEST_K"
+echo "  Resolution: $BEST_RES"
+echo "  Best CSS score: $BEST_CSS"
+echo ""
+echo "Full results saved in: $RESULTS_FILE"
+echo ""
+echo "To run with optimal parameters:"
+echo "python 06_KNNLeiden_clustering_global.py \\"
+echo "    --phase1-dir $PHASE1_DIR \\"
+echo "    --k-neighbors $BEST_K \\"
+echo "    --resolution $BEST_RES \\"
+echo "    --gpu-mode"
