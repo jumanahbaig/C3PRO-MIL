@@ -4,7 +4,7 @@
 # Searches over K neighbors and resolution values to maximize diagnostic separation
 
 PHASE1_DIR="$1"
-OUTPUT_BASE_DIR="grid_search_results"
+OUTPUT_BASE_DIR="./output/grid_search_results"
 
 if [ -z "$PHASE1_DIR" ]; then
     echo "Usage: $0 <phase1_dir>"
@@ -21,8 +21,8 @@ echo ""
 mkdir -p "$OUTPUT_BASE_DIR"
 
 # Grid search parameters
-K_VALUES=(20 30 40 50 60)
-RESOLUTION_VALUES=(0.1 0.2 0.3 0.4 0.5 0.6 0.8 1.0)
+K_VALUES=(20 30 40)
+RESOLUTION_VALUES=(0.5 0.6 0.7 0.8 1.0)
 
 # Results tracking
 RESULTS_FILE="$OUTPUT_BASE_DIR/grid_search_results.csv"
