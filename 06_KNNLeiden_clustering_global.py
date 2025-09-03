@@ -103,6 +103,13 @@ try:
 except ImportError:
     PLOTLY_AVAILABLE = False
 
+# Glasbey for optimal color palettes (optional)
+try:
+    import glasbey
+    GLASBEY_AVAILABLE = True
+except ImportError:
+    GLASBEY_AVAILABLE = False
+
 class GPUMemoryManager:
     @staticmethod
     def cleanup_gpu_memory():
@@ -114,6 +121,23 @@ class GPUMemoryManager:
                 gc.collect()
             except:
                 pass
+
+def create_optimal_cluster_palette(n_clusters):
+    """Create optimal color palette for cluster visualization"""
+    
+    if GLASBEY_AVAILABLE and n_clusters > 10:
+        print(f"Generating optimized Glasbey palette for {n_clusters} clusters...")
+        try:
+            # Generate optimal palette with glasbey
+            custom_palette = glasbey.create_palette(palette_size=n_clusters)
+            # Convert to hex format for scanpy
+            hex_palette = ['#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255)) for r, g, b in custom_palette]
+            return hex_palette
+        except Exception as e:
+            print(f"Glasbey palette generation failed: {e}")
+            return None
+    else:
+        return None
 
 def apply_harmony_correction(features, metadata):
     """
@@ -617,14 +641,34 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
         # Convert to categorical for scanpy
         adata_filtered.obs['global_leiden'] = adata_filtered.obs['global_leiden'].astype('category')
         
-        # Create plot using scanpy's plotting function with filtered data
-        fig, ax = plt.subplots(1, 1, figsize=(12, 8))
-        sc.pl.umap(adata_filtered, color='global_leiden', ax=ax, show=False, frameon=False, size=2)
-        
         n_clusters_shown = len(np.unique(global_labels_filtered))
         n_tiles_shown = len(global_labels_filtered)
         n_clusters_total = len(np.unique(global_labels))
         n_tiles_total = len(global_labels)
+        
+        # Generate optimal color palette
+        custom_palette = create_optimal_cluster_palette(n_clusters_shown)
+        
+        # Create plot using scanpy's plotting function with filtered data
+        fig, ax = plt.subplots(1, 1, figsize=(12, 8))
+        
+        if custom_palette is not None:
+            # Use optimal Glasbey palette with appropriate legend settings
+            if n_clusters_shown > 30:
+                # For many clusters, use legend on data
+                sc.pl.umap(adata_filtered, color='global_leiden', 
+                          palette=custom_palette, ax=ax, show=False, 
+                          size=1.2, alpha=0.9, frameon=False,
+                          legend_loc='on data', legend_fontsize=6)
+            else:
+                # For fewer clusters, use regular legend
+                sc.pl.umap(adata_filtered, color='global_leiden', 
+                          palette=custom_palette, ax=ax, show=False, 
+                          size=1.2, alpha=0.9, frameon=False)
+        else:
+            # Fallback to default scanpy colors
+            sc.pl.umap(adata_filtered, color='global_leiden', ax=ax, show=False, 
+                      size=1.2, alpha=0.9, frameon=False)
         
         ax.set_title(f'Global Clustering UMAP (Filtered)\n{n_clusters_shown}/{n_clusters_total} clusters, {n_tiles_shown:,}/{n_tiles_total:,} tiles\nFiltered: <100 tiles, <5 slides, mono-slide/dominated clusters')
         
