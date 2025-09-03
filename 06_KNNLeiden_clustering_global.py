@@ -537,8 +537,8 @@ def perform_global_leiden_clustering(adata, resolution, use_gpu=True):
         print(f"Clustering failed: {e}")
         raise
 
-def create_umap_visualization(adata, global_labels, output_dir):
-    """Create UMAP visualization using scanpy method"""
+def create_umap_visualization(adata, global_labels, output_dir, diversity_df=None, metadata_with_global=None):
+    """Create UMAP visualization using scanpy method with filtering"""
     
     print("Computing UMAP embedding...")
     start_time = time.time()
@@ -558,39 +558,86 @@ def create_umap_visualization(adata, global_labels, output_dir):
         # Extract UMAP coordinates
         umap_coords = adata.obsm['X_umap']
         
-        # Debug: Check if global_leiden column exists and is properly formatted
-        print("Debug UMAP visualization:")
-        if 'global_leiden' in adata.obs.columns:
-            print(f"global_leiden column exists with {adata.obs['global_leiden'].nunique()} unique values")
-            print(f"global_leiden dtype: {adata.obs['global_leiden'].dtype}")
-            print(f"Sample values: {adata.obs['global_leiden'].head()}")
-        else:
-            print("global_leiden column missing! Adding it from global_labels...")
-            adata.obs['global_leiden'] = global_labels.astype(str)
+        # Apply filtering to remove problematic and small clusters
+        valid_mask = np.ones(len(global_labels), dtype=bool)
+        filtered_clusters = []
         
-        # Ensure the cluster labels are categorical for proper coloring
-        if 'global_leiden' not in adata.obs.columns or adata.obs['global_leiden'].isna().all():
-            print("Adding global_leiden column from provided labels...")
-            adata.obs['global_leiden'] = global_labels.astype(str)
+        if diversity_df is not None or metadata_with_global is not None:
+            unique_clusters = np.unique(global_labels)
+            
+            for cluster_id in unique_clusters:
+                cluster_mask = global_labels == cluster_id
+                cluster_size = np.sum(cluster_mask)
+                
+                # Filter 1: Remove clusters with <100 tiles
+                if cluster_size < 100:
+                    filtered_clusters.append(f"Cluster {cluster_id} (size: {cluster_size})")
+                    valid_mask &= ~cluster_mask
+                    continue
+                
+                # Filter 2: Remove mono-slide and dominated clusters
+                if diversity_df is not None:
+                    cluster_diversity = diversity_df[diversity_df['cluster_id'] == cluster_id]
+                    if len(cluster_diversity) > 0:
+                        div_row = cluster_diversity.iloc[0]
+                        if div_row['mono_slide'] or div_row['dominated']:
+                            filtered_clusters.append(f"Cluster {cluster_id} (mono-slide/dominated)")
+                            valid_mask &= ~cluster_mask
+                            continue
+                
+                # Filter 3: Remove clusters with <5 unique slides
+                if metadata_with_global is not None:
+                    cluster_metadata = metadata_with_global[cluster_mask]
+                    unique_slides = cluster_metadata['slide_name'].nunique()
+                    if unique_slides < 5:
+                        filtered_clusters.append(f"Cluster {cluster_id} (slides: {unique_slides})")
+                        valid_mask &= ~cluster_mask
+                        continue
+            
+            if len(filtered_clusters) > 0:
+                print(f"Filtered out {len(filtered_clusters)} clusters from UMAP visualization:")
+                for cluster_info in filtered_clusters[:10]:  # Show first 10
+                    print(f"  • {cluster_info}")
+                if len(filtered_clusters) > 10:
+                    print(f"  • ... and {len(filtered_clusters) - 10} more")
+                print(f"Remaining tiles for UMAP: {np.sum(valid_mask):,}/{len(global_labels):,}")
+        
+        # Apply filter to adata
+        if not valid_mask.all():
+            adata_filtered = adata[valid_mask].copy()
+            global_labels_filtered = global_labels[valid_mask]
+        else:
+            adata_filtered = adata
+            global_labels_filtered = global_labels
+        
+        # Add cluster labels to filtered adata
+        if 'global_leiden' not in adata_filtered.obs.columns:
+            adata_filtered.obs['global_leiden'] = global_labels_filtered.astype(str)
         
         # Convert to categorical for scanpy
-        adata.obs['global_leiden'] = adata.obs['global_leiden'].astype('category')
+        adata_filtered.obs['global_leiden'] = adata_filtered.obs['global_leiden'].astype('category')
         
-        # Create plot using scanpy's plotting function
+        # Create plot using scanpy's plotting function with filtered data
         fig, ax = plt.subplots(1, 1, figsize=(12, 8))
-        sc.pl.umap(adata, color='global_leiden', ax=ax, show=False, frameon=False, size=2)
-        ax.set_title(f'Global Clustering UMAP\n{len(np.unique(global_labels))} clusters, {len(global_labels):,} tiles')
+        sc.pl.umap(adata_filtered, color='global_leiden', ax=ax, show=False, frameon=False, size=2)
+        
+        n_clusters_shown = len(np.unique(global_labels_filtered))
+        n_tiles_shown = len(global_labels_filtered)
+        n_clusters_total = len(np.unique(global_labels))
+        n_tiles_total = len(global_labels)
+        
+        ax.set_title(f'Global Clustering UMAP (Filtered)\n{n_clusters_shown}/{n_clusters_total} clusters, {n_tiles_shown:,}/{n_tiles_total:,} tiles\nFiltered: <100 tiles, <5 slides, mono-slide/dominated clusters')
         
         plt.tight_layout()
         plot_path = Path(output_dir) / 'global_clustering_umap.png'
         plt.savefig(plot_path, dpi=150, bbox_inches='tight')
         plt.close()
         
-        # Save coordinates
+        # Save coordinates (filtered)
         coords_df = pd.DataFrame({
-            'umap_x': umap_coords[:, 0],
-            'umap_y': umap_coords[:, 1],
-            'global_cluster_id': global_labels
+            'umap_x': adata_filtered.obsm['X_umap'][:, 0],
+            'umap_y': adata_filtered.obsm['X_umap'][:, 1],
+            'global_cluster_id': global_labels_filtered
         })
         coords_df.to_csv(Path(output_dir) / 'umap_coordinates.csv', index=False)
         
@@ -1254,9 +1301,9 @@ def create_global_umap_with_galleries(adata, global_labels, metadata_with_global
         <h1>Global Clustering Analysis Results</h1>
         
         <div class="umap-section">
-            <h2>Global UMAP Visualization</h2>
+            <h2>Global UMAP Visualization (Filtered)</h2>
             <img src="global_clustering_umap.png" alt="Global UMAP" class="umap-image">
-            <p><em>Filtered mono-slide and dominated clusters (&gt;80% from single slide)</em></p>
+            <p><em>Filtered clusters: &lt;100 tiles, &lt;5 slides, mono-slide/dominated (&gt;80% from single slide)</em></p>
         </div>
         
         <h2>Cluster Details ({len(cluster_stats)} clusters)</h2>
@@ -1455,17 +1502,17 @@ def main():
     metadata_with_global = metadata.copy()
     metadata_with_global['global_cluster_id'] = global_labels
     
-    # Step 4: Create UMAP visualization
-    umap_coords = create_umap_visualization(adata, global_labels, output_dir)
+    # Step 4: Analyze slide diversity (batch effects) - moved before UMAP for filtering
+    diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
     
-    # Step 5: Perform diagnostic analysis
+    # Step 5: Create UMAP visualization (with filtering)
+    umap_coords = create_umap_visualization(adata, global_labels, output_dir, diversity_df, metadata_with_global)
+    
+    # Step 6: Perform diagnostic analysis
     test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
     
-    # Step 5b: Calculate optimization metrics
+    # Step 6b: Calculate optimization metrics
     optimization_metrics = calculate_optimization_metrics(test_results)
-    
-    # Step 6: Analyze slide diversity (batch effects) - moved before visualization
-    diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
     
     # Step 7: Create diagnostic visualization (with filtering)
     create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df)
