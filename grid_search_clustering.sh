@@ -2,6 +2,7 @@
 
 # Grid Search for Optimal Clustering Parameters
 # Searches over K neighbors and resolution values to maximize diagnostic separation
+# CSS (Composite Significance Score) is now normalized by the number of clusters
 
 PHASE1_DIR="$1"
 OUTPUT_BASE_DIR="./output/grid_search_results"
@@ -21,12 +22,12 @@ echo ""
 mkdir -p "$OUTPUT_BASE_DIR"
 
 # Grid search parameters
-K_VALUES=(20 25)
-RESOLUTION_VALUES=(0.5 0.55 0.6 0.65 0.7)
+K_VALUES=(25 35 45)
+RESOLUTION_VALUES=(0.5 0.6 0.7)
 
 # Results tracking
 RESULTS_FILE="$OUTPUT_BASE_DIR/grid_search_results.csv"
-echo "k_neighbors,resolution,composite_significance_score,max_odds_ratio_score,n_clusters,processing_time" > "$RESULTS_FILE"
+echo "k_neighbors,resolution,composite_significance_score_normalized,max_odds_ratio_score,n_clusters,processing_time" > "$RESULTS_FILE"
 
 BEST_CSS=0
 BEST_MOR=1
@@ -85,7 +86,7 @@ for K in "${K_VALUES[@]}"; do
                         echo "  → New best CSS: $CSS (K=$K, Res=$RES)"
                     fi
                     
-                    echo "  CSS=$CSS, MOR=$MOR, Clusters=$N_CLUSTERS, Time=${PROC_TIME}min"
+                    echo "  CSS=$CSS (normalized), MOR=$MOR, Clusters=$N_CLUSTERS, Time=${PROC_TIME}min"
                 else
                     echo "  ERROR: Invalid metrics extracted"
                     echo "  Log excerpt: $(tail -5 "$OUTPUT_DIR/run.log")"
@@ -113,7 +114,7 @@ echo ""
 echo "Best parameters found:"
 echo "  K neighbors: $BEST_K"
 echo "  Resolution: $BEST_RES"
-echo "  Best CSS score: $BEST_CSS"
+echo "  Best CSS score: $BEST_CSS (normalized)"
 echo ""
 echo "Full results saved in: $RESULTS_FILE"
 echo ""

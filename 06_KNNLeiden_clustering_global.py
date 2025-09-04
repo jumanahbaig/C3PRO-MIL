@@ -729,13 +729,13 @@ def extract_diagnostic_from_metadata(metadata):
     else:
         return pd.Series(['unknown'] * len(metadata), index=metadata.index)
 
-def calculate_optimization_metrics(test_results):
+def calculate_optimization_metrics(test_results, n_clusters=None):
     """Calculate optimization metrics for parameter tuning"""
     
     if test_results is None or len(test_results) == 0:
         return {'composite_significance_score': 0.0, 'max_odds_ratio_score': 1.0}
     
-    # Metric A: Composite Significance Score
+    # Metric A: Composite Significance Score (normalized by number of clusters)
     # Sum of -log10(p_bonferroni) for significant clusters
     significant_clusters = test_results[test_results['significant_bonferroni'] == True]
     if len(significant_clusters) > 0:
@@ -744,6 +744,10 @@ def calculate_optimization_metrics(test_results):
         composite_score = np.sum(-np.log10(p_values_clipped))
     else:
         composite_score = 0.0
+    
+    # Normalize CSS by number of clusters if provided
+    if n_clusters is not None and n_clusters > 0:
+        composite_score = composite_score / n_clusters
     
     # Metric B: Maximum Odds Ratio Score  
     # Find the strongest association (highest OR for cancer-enriched or 1/OR for no_cancer-enriched)
@@ -1556,7 +1560,8 @@ def main():
     test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
     
     # Step 6b: Calculate optimization metrics
-    optimization_metrics = calculate_optimization_metrics(test_results)
+    n_clusters = len(np.unique(global_labels))
+    optimization_metrics = calculate_optimization_metrics(test_results, n_clusters)
     
     # Step 7: Create diagnostic visualization (with filtering)
     create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df)
@@ -1585,7 +1590,7 @@ def main():
     print(f"Total tiles processed: {len(features):,}")
     print(f"Global clusters found: {len(np.unique(global_labels)):,}")
     print(f"Processing time: {total_time/60:.1f} minutes")
-    print(f"Optimization metrics: CSS={optimization_metrics['composite_significance_score']:.2f}, MOR={optimization_metrics['max_odds_ratio_score']:.2f}")
+    print(f"Optimization metrics: CSS={optimization_metrics['composite_significance_score']:.2f} (normalized), MOR={optimization_metrics['max_odds_ratio_score']:.2f}")
     print(f"Results saved to: {args.output_dir}")
 
 if __name__ == "__main__":
