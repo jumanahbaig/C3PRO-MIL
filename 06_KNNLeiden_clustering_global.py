@@ -658,17 +658,17 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
                 # For many clusters, use legend on data
                 sc.pl.umap(adata_filtered, color='global_leiden', 
                           palette=custom_palette, ax=ax, show=False, 
-                          size=1.0, alpha=0.7, frameon=False,
+                          size=1.0, alpha=0.5, frameon=False,
                           legend_loc='on data', legend_fontsize=6)
             else:
                 # For fewer clusters, use regular legend
                 sc.pl.umap(adata_filtered, color='global_leiden', 
                           palette=custom_palette, ax=ax, show=False, 
-                          size=1.2, alpha=0.9, frameon=False)
+                          size=1.0, alpha=0.5, frameon=False)
         else:
             # Fallback to default scanpy colors
             sc.pl.umap(adata_filtered, color='global_leiden', ax=ax, show=False, 
-                      size=1.2, alpha=0.9, frameon=False)
+                      size=1.0, alpha=0.5, frameon=False)
         
         ax.set_title(f'Global Clustering UMAP (Filtered)\n{n_clusters_shown}/{n_clusters_total} clusters, {n_tiles_shown:,}/{n_tiles_total:,} tiles\nFiltered: <100 tiles, <5 slides, mono-slide/dominated clusters')
         
@@ -931,13 +931,13 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     
     # Left plot: Categorical coloring (cancer=red, no_cancer=blue)
     sc.pl.umap(filtered_adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
-               size=1, alpha=0.7, palette=palette_colors)
+               size=0.5, alpha=0.5, palette=palette_colors)
     ax1.set_title('Global Clustering: Diagnostic Categories\n(Mono-slide and dominated clusters filtered)', fontsize=14)
     
     # Right plot: Heatmap intensity (blue to red gradient)
     # Use a custom colormap that clearly shows the gradient
     sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
-               size=1, alpha=0.8, cmap='RdYlBu_r', vmin=0, vmax=2)
+               size=0.5, alpha=0.5, cmap='RdYlBu_r', vmin=0, vmax=2)
     ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer, filtered)', fontsize=14)
     
     plt.tight_layout()
@@ -947,7 +947,7 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
     # Also create a high-resolution version with even smaller points
     fig, ax = plt.subplots(1, 1, figsize=(12, 10))
     sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
-               size=0.5, alpha=0.9, cmap='RdYlBu_r', vmin=0, vmax=2)
+               size=0.5, alpha=0.5, cmap='RdYlBu_r', vmin=0, vmax=2)
     ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Yellow = Unknown, Red = Cancer, filtered)', fontsize=16)
     
     plt.tight_layout()
