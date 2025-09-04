@@ -658,7 +658,7 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
                 # For many clusters, use legend on data
                 sc.pl.umap(adata_filtered, color='global_leiden', 
                           palette=custom_palette, ax=ax, show=False, 
-                          size=1, alpha=0.7, frameon=False,
+                          size=1.0, alpha=0.7, frameon=False,
                           legend_loc='on data', legend_fontsize=6)
             else:
                 # For fewer clusters, use regular legend
