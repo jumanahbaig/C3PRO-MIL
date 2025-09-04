@@ -130,11 +130,37 @@ def create_optimal_cluster_palette(n_clusters):
         try:
             # Generate optimal palette with glasbey
             custom_palette = glasbey.create_palette(palette_size=n_clusters)
+            
+            # Debug: Print palette format
+            print(f"Glasbey palette type: {type(custom_palette)}")
+            if len(custom_palette) > 0:
+                print(f"First color type: {type(custom_palette[0])}, value: {custom_palette[0]}")
+            
             # Convert to hex format for scanpy
-            hex_palette = ['#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255)) for r, g, b in custom_palette]
+            hex_palette = []
+            for color in custom_palette:
+                if isinstance(color, (list, tuple)) and len(color) >= 3:
+                    # Color is [r, g, b] or (r, g, b)
+                    r, g, b = color[0], color[1], color[2]
+                    hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    hex_palette.append(hex_color)
+                elif hasattr(color, '__iter__') and len(color) >= 3:
+                    # Handle numpy arrays or other iterable formats
+                    color_list = list(color)
+                    r, g, b = color_list[0], color_list[1], color_list[2]
+                    hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    hex_palette.append(hex_color)
+                else:
+                    print(f"Unexpected color format: {color}, type: {type(color)}")
+                    # Fallback to a default color
+                    hex_palette.append('#808080')
+            
+            print(f"Generated {len(hex_palette)} colors")
             return hex_palette
+            
         except Exception as e:
             print(f"Glasbey palette generation failed: {e}")
+            print(f"Falling back to default scanpy colors")
             return None
     else:
         return None
