@@ -22,7 +22,7 @@ echo ""
 mkdir -p "$OUTPUT_BASE_DIR"
 
 # Grid search parameters
-K_VALUES=(25 35 45)
+K_VALUES=(25 35 40)
 RESOLUTION_VALUES=(0.6 0.65 0.7)
 
 # Results tracking
