@@ -23,7 +23,7 @@ mkdir -p "$OUTPUT_BASE_DIR"
 
 # Grid search parameters
 K_VALUES=(25 35 45)
-RESOLUTION_VALUES=(0.5 0.6 0.7)
+RESOLUTION_VALUES=(0.6 0.65 0.7)
 
 # Results tracking
 RESULTS_FILE="$OUTPUT_BASE_DIR/grid_search_results.csv"
