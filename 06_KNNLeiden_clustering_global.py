@@ -1391,7 +1391,7 @@ def create_global_umap_with_galleries(adata, global_labels, metadata_with_global
         # Get tile samples for this cluster
         tile_images = ""
         if cluster_id in cluster_samples and cluster_samples[cluster_id]['local_tile_paths']:
-            for tile_path in cluster_samples[cluster_id]['local_tile_paths'][:12]:  # Show max 12 tiles
+            for tile_path in cluster_samples[cluster_id]['local_tile_paths'][:30]:  # Show max 12 tiles
                 if tile_path and tile_path != 'None' and tile_path is not None:
                     tile_images += f'<img src="{tile_path}" class="tile-image" alt="Tile sample">'
                 else:
