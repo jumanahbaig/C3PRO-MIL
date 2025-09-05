@@ -5,8 +5,10 @@ Simple Global KNN-Leiden Clustering
 Aggregates Phase 1 results and performs simple global clustering:
 - Load all Phase 1 sampled tiles (or subset in test mode)
 - KNN + Leiden clustering (configurable parameters)
-- UMAP visualization and statistical analysis
+- UMAP visualization and batch effect analysis
 - GPU accelerated processing
+
+Note: Diagnostic analysis has been moved to separate script 08_diagnosis_stats.py
 
 Usage:
     python 06_KNNLeiden_clustering_global.py \
@@ -26,6 +28,11 @@ Usage:
         --phase1-dir phase1_results \
         --harmony \
         --gpu-mode
+    
+    # For diagnostic analysis, run after clustering:
+    python 08_diagnosis_stats.py \
+        --clustering-results global_clustering_results/final_clusters.csv \
+        --univariate --multivariate
 """
 
 import numpy as np
@@ -171,9 +178,6 @@ def create_optimal_cluster_palette(n_clusters):
             
         except Exception as e:
             print(f"Glasbey palette generation failed: {e}")
-            print(f"Error type: {type(e).__name__}")
-            if hasattr(e, 'args') and len(e.args) > 0:
-                print(f"Error details: {e.args[0][:200]}...")  # Truncate long error messages
             print(f"Falling back to default scanpy colors")
             return None
     else:
@@ -733,293 +737,9 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
         print("Note: Make sure UMAP is installed: pip install umap-learn")
         return None
 
-def extract_diagnostic_from_metadata(metadata):
-    """Extract diagnostic category from metadata"""
-    
-    # First try 'diagnostic' column as it's the primary source
-    if 'diagnostic' in metadata.columns:
-        def extract_category(diagnostic):
-            if pd.isna(diagnostic):
-                return 'unknown'
-            diag_str = str(diagnostic).lower()
-            if 'cancer' in diag_str:
-                if any(pattern in diag_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
-                    return 'no_cancer'
-                else:
-                    return 'cancer'
-            else:
-                return 'unknown'
-        return metadata['diagnostic'].apply(extract_category)
-    
-    # Fallback to diagnostic_category
-    elif 'diagnostic_category' in metadata.columns:
-        def extract_category(diagnostic):
-            if pd.isna(diagnostic):
-                return 'unknown'
-            diag_str = str(diagnostic).lower()
-            if 'cancer' in diag_str:
-                if any(pattern in diag_str for pattern in ['nocancer', 'no_cancer', 'no-cancer']):
-                    return 'no_cancer'
-                else:
-                    return 'cancer'
-            else:
-                return 'unknown'
-        return metadata['diagnostic_category'].apply(extract_category)
-    
-    else:
-        return pd.Series(['unknown'] * len(metadata), index=metadata.index)
 
-def calculate_optimization_metrics(test_results, n_clusters=None):
-    """Calculate optimization metrics for parameter tuning"""
-    
-    if test_results is None or len(test_results) == 0:
-        return {'composite_significance_score': 0.0, 'max_odds_ratio_score': 1.0}
-    
-    # Metric A: Composite Significance Score (normalized by number of clusters)
-    # Sum of -log10(p_bonferroni) for significant clusters
-    significant_clusters = test_results[test_results['significant_bonferroni'] == True]
-    if len(significant_clusters) > 0:
-        # Clip p-values to avoid log(0) and extreme values
-        p_values_clipped = np.clip(significant_clusters['p_fisher'], 1e-300, 1.0)
-        composite_score = np.sum(-np.log10(p_values_clipped))
-    else:
-        composite_score = 0.0
-    
-    # Normalize CSS by number of clusters if provided
-    if n_clusters is not None and n_clusters > 0:
-        composite_score = composite_score / n_clusters
-    
-    # Metric B: Maximum Odds Ratio Score  
-    # Find the strongest association (highest OR for cancer-enriched or 1/OR for no_cancer-enriched)
-    max_or_score = 1.0  # Default neutral score
-    
-    if len(test_results) > 0:
-        valid_or = test_results[(test_results['odds_ratio'].notna()) & 
-                               (test_results['odds_ratio'] > 0) & 
-                               (test_results['odds_ratio'] != np.inf)]
-        
-        if len(valid_or) > 0:
-            cancer_enriched = valid_or[valid_or['enriched_in'] == 'cancer']
-            no_cancer_enriched = valid_or[valid_or['enriched_in'] == 'no_cancer']
-            
-            max_cancer_or = cancer_enriched['odds_ratio'].max() if len(cancer_enriched) > 0 else 1.0
-            max_no_cancer_or = (1.0 / no_cancer_enriched['odds_ratio'].min()) if len(no_cancer_enriched) > 0 else 1.0
-            
-            max_or_score = max(max_cancer_or, max_no_cancer_or)
-    
-    return {
-        'composite_significance_score': float(composite_score),
-        'max_odds_ratio_score': float(max_or_score)
-    }
 
-def perform_diagnostic_analysis(metadata_with_global, global_labels):
-    """Perform statistical analysis of cluster-diagnostic associations"""
-    
-    if not SCIPY_AVAILABLE:
-        print("Scipy not available - skipping statistical analysis")
-        return None
-    
-    print("Performing diagnostic analysis...")
-    
-    # Extract diagnostic categories
-    diagnostic_categories = extract_diagnostic_from_metadata(metadata_with_global)
-    
-    # Filter out unknown
-    valid_mask = diagnostic_categories != 'unknown'
-    if not valid_mask.any():
-        print("No valid diagnostic data found")
-        return None
-    
-    analysis_df = pd.DataFrame({
-        'global_cluster_id': global_labels[valid_mask],
-        'diagnostic_category': diagnostic_categories[valid_mask]
-    })
-    
-    print(f"Analyzing {len(analysis_df)} tiles across {analysis_df['global_cluster_id'].nunique()} clusters")
-    
-    # Fisher's exact test for each cluster
-    test_results = []
-    unique_clusters = sorted(analysis_df['global_cluster_id'].unique())
-    
-    for cluster_id in unique_clusters:
-        cluster_mask = analysis_df['global_cluster_id'] == cluster_id
-        
-        # 2x2 contingency table
-        cluster_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
-        cluster_no_cancer = sum((cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
-        other_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'cancer'))
-        other_no_cancer = sum((~cluster_mask) & (analysis_df['diagnostic_category'] == 'no_cancer'))
-        
-        if cluster_cancer + cluster_no_cancer > 0 and other_cancer + other_no_cancer > 0:
-            try:
-                odds_ratio, p_fisher = fisher_exact([[cluster_cancer, cluster_no_cancer],
-                                                   [other_cancer, other_no_cancer]])
-                
-                cluster_cancer_prop = cluster_cancer / (cluster_cancer + cluster_no_cancer)
-                overall_cancer_prop = (cluster_cancer + other_cancer) / len(analysis_df)
-                
-                enriched_in = 'cancer' if cluster_cancer_prop > overall_cancer_prop else 'no_cancer'
-                
-                test_result = {
-                    'global_cluster_id': cluster_id,
-                    'cluster_cancer': cluster_cancer,
-                    'cluster_no_cancer': cluster_no_cancer,
-                    'cluster_total': cluster_cancer + cluster_no_cancer,
-                    'cluster_cancer_prop': cluster_cancer_prop,
-                    'odds_ratio': odds_ratio,
-                    'p_fisher': p_fisher,
-                    'enriched_in': enriched_in,
-                    'significant': p_fisher < 0.05
-                }
-                
-                test_results.append(test_result)
-                
-            except Exception as e:
-                print(f"Failed to test cluster {cluster_id}: {e}")
-    
-    if test_results:
-        test_df = pd.DataFrame(test_results)
-        
-        # Bonferroni correction
-        bonferroni_alpha = 0.05 / len(test_df)
-        test_df['significant_bonferroni'] = test_df['p_fisher'] < bonferroni_alpha
-        
-        n_significant = test_df['significant'].sum()
-        n_significant_bonferroni = test_df['significant_bonferroni'].sum()
-        
-        print(f"Significant clusters (p < 0.05): {n_significant}/{len(test_df)}")
-        print(f"Significant after Bonferroni: {n_significant_bonferroni}/{len(test_df)}")
-        
-        return test_df
-    else:
-        print("No valid statistical tests performed")
-        return None
 
-def create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df=None):
-    """Create diagnostic distribution visualization using scanpy method"""
-    
-    if 'X_umap' not in adata.obsm:
-        print("No UMAP coordinates in adata - skipping diagnostic visualization")
-        return
-    
-    print("Creating diagnostic visualization...")
-    
-    # Filter out mono-slide and dominated clusters if diversity data is available
-    valid_cluster_mask = np.ones(len(global_labels), dtype=bool)
-    if diversity_df is not None:
-        problematic_clusters = diversity_df[
-            (diversity_df['mono_slide'] == True) | 
-            (diversity_df['dominated'] == True)
-        ]['cluster_id'].values
-        
-        if len(problematic_clusters) > 0:
-            print(f"Filtering out {len(problematic_clusters)} mono-slide/dominated clusters from visualization")
-            valid_cluster_mask = ~np.isin(global_labels, problematic_clusters)
-    
-    # Apply filter to data
-    filtered_labels = global_labels[valid_cluster_mask]
-    filtered_metadata = metadata_with_global[valid_cluster_mask]
-    
-    # Create filtered adata for visualization
-    filtered_adata = adata[valid_cluster_mask].copy()
-    
-    # Extract diagnostic categories
-    diagnostic_categories = extract_diagnostic_from_metadata(filtered_metadata)
-    
-    # Debug: Print diagnostic distribution
-    print("Diagnostic distribution (after filtering):")
-    print(diagnostic_categories.value_counts())
-    print(f"Unique values: {diagnostic_categories.unique()}")
-    print(f"Total tiles after filtering: {len(filtered_labels)}")
-    
-    # Add diagnostic information to filtered adata
-    filtered_adata.obs['diagnostic_category'] = diagnostic_categories.values
-    
-    # Create a numeric representation for heatmap visualization
-    # 0 = unknown, 1 = no_cancer, 2 = cancer
-    diagnostic_numeric = diagnostic_categories.map({
-        'unknown': 0,
-        'no_cancer': 1, 
-        'cancer': 2
-    }).fillna(0)
-    filtered_adata.obs['diagnostic_numeric'] = diagnostic_numeric.values
-    
-    # Debug: Print numeric distribution
-    print("Numeric diagnostic distribution:")
-    print(pd.Series(diagnostic_numeric).value_counts().sort_index())
-    
-    # Create custom color palette for categories with softer, less intense colors
-    # Note: scanpy orders categories alphabetically, so we need to match that order
-    unique_categories = sorted(diagnostic_categories.unique())
-    print(f"Category order (alphabetical): {unique_categories}")
-    
-    category_colors = {}
-    palette_colors = []
-    for cat in unique_categories:
-        if cat == 'cancer':
-            category_colors[cat] = '#c85450'  # Softer red
-            palette_colors.append('#c85450')
-        elif cat == 'no_cancer':
-            category_colors[cat] = '#5a8fc4'  # Softer blue  
-            palette_colors.append('#5a8fc4')
-        else:  # unknown
-            category_colors[cat] = '#999999'  # Softer gray
-            palette_colors.append('#999999')
-    
-    # Create the main diagnostic visualization using scanpy
-    fig, ax = plt.subplots(1, 1, figsize=(12, 8))
-    
-    # Categorical coloring (cancer=red, no_cancer=blue)
-    sc.pl.umap(filtered_adata, color='diagnostic_category', ax=ax, show=False, frameon=False, 
-               size=1, alpha=1.0, palette=palette_colors)
-    ax.set_title('Global Clustering: Diagnostic Categories\n(Mono-slide and dominated clusters filtered)', fontsize=14)
-    
-    plt.tight_layout()
-    plt.savefig(Path(output_dir) / 'diagnostic_distribution.png', dpi=150, bbox_inches='tight')
-    plt.close()
-    
-    # Volcano plot if statistical results available
-    if test_results is not None and len(test_results) > 0:
-        plt.figure(figsize=(10, 8))
-        
-        valid_data = test_results[
-            (test_results['odds_ratio'].notna()) & 
-            (test_results['odds_ratio'] > 0) & 
-            (test_results['odds_ratio'] != np.inf)
-        ].copy()
-        
-        if len(valid_data) > 0:
-            x_values = np.log2(valid_data['odds_ratio'])
-            y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))
-            
-            # Color by significance and enrichment (softer colors)
-            colors = []
-            for _, row in valid_data.iterrows():
-                if row['significant']:
-                    if row['enriched_in'] == 'cancer':
-                        colors.append('#c85450')  # Softer red for cancer enriched
-                    else:
-                        colors.append('#5a8fc4')  # Softer blue for no cancer enriched
-                else:
-                    colors.append('#999999')  # Softer gray for non-significant
-            
-            plt.scatter(x_values, y_values, c=colors, s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
-            
-            # Significance threshold
-            plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-            plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
-            
-            plt.xlabel('log2(Odds Ratio)\n← No Cancer enriched | Cancer enriched →')
-            plt.ylabel('-log10(p-value)')
-            plt.title('Volcano Plot: Cluster-Diagnostic Associations')
-            plt.grid(True, alpha=0.3)
-            plt.legend()
-            
-            plt.tight_layout()
-            plt.savefig(Path(output_dir) / 'volcano_plot.png', dpi=150, bbox_inches='tight')
-            plt.close()
-            
-            print("Diagnostic visualization saved")
 
 def sample_cluster_tiles(phase1_dir, metadata_with_global, global_labels, output_dir, n_samples=20):
     """Sample representative tiles from each cluster for visualization and copy to local directory"""
@@ -1389,7 +1109,7 @@ def create_global_umap_with_galleries(adata, global_labels, metadata_with_global
         # Get tile samples for this cluster
         tile_images = ""
         if cluster_id in cluster_samples and cluster_samples[cluster_id]['local_tile_paths']:
-            for tile_path in cluster_samples[cluster_id]['local_tile_paths'][:30]:  # Show max 12 tiles
+            for tile_path in cluster_samples[cluster_id]['local_tile_paths'][:30]:  # Show max 30 tiles
                 if tile_path and tile_path != 'None' and tile_path is not None:
                     tile_images += f'<img src="{tile_path}" class="tile-image" alt="Tile sample">'
                 else:
@@ -1580,42 +1300,34 @@ def main():
     # Step 5: Create UMAP visualization (with filtering)
     umap_coords = create_umap_visualization(adata, global_labels, output_dir, diversity_df, metadata_with_global)
     
-    # Step 6: Perform diagnostic analysis
-    test_results = perform_diagnostic_analysis(metadata_with_global, global_labels)
+    # Step 6: Skip diagnostic analysis (moved to separate script 08_diagnosis_stats.py)
     
-    # Step 6b: Calculate optimization metrics
-    n_clusters = len(np.unique(global_labels))
-    optimization_metrics = calculate_optimization_metrics(test_results, n_clusters)
-    
-    # Step 7: Create diagnostic visualization (with filtering)
-    create_diagnostic_visualization(adata, global_labels, metadata_with_global, test_results, output_dir, diversity_df)
-    
-    # Step 8: Create cluster mapping
+    # Step 7: Create cluster mapping
     mapping_df = create_cluster_mapping(metadata_with_global)
     
-    # Step 9: Sample tiles for interactive visualization
+    # Step 8: Sample tiles for interactive visualization
     cluster_samples = sample_cluster_tiles(args.phase1_dir, metadata_with_global, global_labels, output_dir)
     
-    # Step 10: Create global UMAP with tile galleries
+    # Step 9: Create global UMAP with tile galleries
     create_global_umap_with_galleries(
-        adata, global_labels, metadata_with_global, test_results, 
+        adata, global_labels, metadata_with_global, None,  # test_results = None
         diversity_df, cluster_samples, output_dir
     )
     
-    # Step 11: Save results
+    # Step 10: Save results
     total_time = time.time() - total_start_time
     save_global_results(
         features, metadata_with_global, global_labels, clustering_metrics,
-        mapping_df, test_results, diversity_df, args, total_time, output_dir,
-        optimization_metrics
+        mapping_df, None, diversity_df, args, total_time, output_dir,  # test_results = None
+        None  # optimization_metrics = None
     )
     
     print("\nGlobal clustering completed!")
     print(f"Total tiles processed: {len(features):,}")
     print(f"Global clusters found: {len(np.unique(global_labels)):,}")
     print(f"Processing time: {total_time/60:.1f} minutes")
-    print(f"Optimization metrics: CSS={optimization_metrics['composite_significance_score']:.2f} (normalized), MOR={optimization_metrics['max_odds_ratio_score']:.2f}")
     print(f"Results saved to: {args.output_dir}")
+    print(f"For diagnostic analysis, run: python 08_diagnosis_stats.py --clustering-results {args.output_dir}/final_clusters.csv")
 
 if __name__ == "__main__":
     main()
