@@ -577,6 +577,185 @@ def create_multivariate_visualizations(mv_results, output_dir):
     
     print("Multivariate visualizations saved")
 
+def create_slide_composition_heatmap(df, output_dir):
+    """Create heatmap showing cluster composition for each slide"""
+    print("Creating slide composition heatmap...")
+    
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Calculate slide-cluster composition
+    slide_cluster_counts = df.groupby(['slide_name', 'global_cluster_id']).size().unstack(fill_value=0)
+    
+    # Convert to percentages (proportion of each cluster within each slide)
+    slide_cluster_props = slide_cluster_counts.div(slide_cluster_counts.sum(axis=1), axis=0) * 100
+    
+    # Get diagnostic information for each slide
+    slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
+    
+    # Sort slides by diagnostic category
+    cancer_slides = slide_diagnostics[slide_diagnostics == 'cancer'].index.tolist()
+    no_cancer_slides = slide_diagnostics[slide_diagnostics == 'no_cancer'].index.tolist()
+    sorted_slides = cancer_slides + no_cancer_slides
+    
+    # Reorder the heatmap data
+    slide_cluster_props_sorted = slide_cluster_props.reindex(sorted_slides)
+    
+    # Create the heatmap
+    plt.figure(figsize=(20, max(12, len(sorted_slides) * 0.3)))
+    
+    # Create heatmap
+    im = plt.imshow(slide_cluster_props_sorted.values, aspect='auto', cmap='viridis', 
+                    interpolation='nearest')
+    
+    # Set ticks and labels
+    plt.yticks(range(len(sorted_slides)), sorted_slides, fontsize=8)
+    plt.xticks(range(len(slide_cluster_props_sorted.columns)), 
+               [f"C{int(c)}" for c in slide_cluster_props_sorted.columns], 
+               rotation=45, ha='right', fontsize=8)
+    
+    # Add colorbar
+    cbar = plt.colorbar(im, shrink=0.8)
+    cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
+    
+    # Add diagnostic annotation on the left
+    ax = plt.gca()
+    
+    # Create diagnostic color bar
+    diagnostic_colors = []
+    for slide in sorted_slides:
+        if slide_diagnostics[slide] == 'cancer':
+            diagnostic_colors.append('#c85450')  # Red for cancer
+        else:
+            diagnostic_colors.append('#5a8fc4')  # Blue for no cancer
+    
+    # Add colored rectangles on the left side
+    for i, color in enumerate(diagnostic_colors):
+        rect = plt.Rectangle((-1.5, i-0.4), 0.8, 0.8, facecolor=color, edgecolor='black', linewidth=0.5)
+        ax.add_patch(rect)
+    
+    # Extend x-axis to show the diagnostic annotation
+    plt.xlim(-2, len(slide_cluster_props_sorted.columns))
+    
+    plt.title('Slide Composition Heatmap: Cluster Abundance per Slide\n(Red bar = Cancer, Blue bar = No Cancer)', 
+              fontsize=14, pad=20)
+    plt.xlabel('Global Cluster ID', fontsize=12)
+    plt.ylabel('Slide Name', fontsize=12)
+    
+    plt.tight_layout()
+    plt.savefig(Path(output_dir) / 'slide_composition_heatmap.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Save the data
+    slide_cluster_props_sorted.to_csv(Path(output_dir) / 'slide_composition_matrix.csv')
+    
+    print(f"Slide composition heatmap saved ({len(sorted_slides)} slides, {len(slide_cluster_props_sorted.columns)} clusters)")
+    
+    return slide_cluster_props_sorted, slide_diagnostics
+
+def create_diagnostic_composition_heatmap(df, output_dir):
+    """Create heatmap showing cluster composition by diagnostic category"""
+    print("Creating diagnostic composition heatmap...")
+    
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Calculate diagnostic-cluster composition
+    diagnostic_cluster_counts = df.groupby(['diagnostic_category', 'global_cluster_id']).size().unstack(fill_value=0)
+    
+    # Convert to percentages (proportion of each cluster within each diagnostic category)
+    diagnostic_cluster_props = diagnostic_cluster_counts.div(diagnostic_cluster_counts.sum(axis=1), axis=0) * 100
+    
+    # Ensure we have both categories
+    if 'cancer' not in diagnostic_cluster_props.index:
+        diagnostic_cluster_props.loc['cancer'] = 0
+    if 'no_cancer' not in diagnostic_cluster_props.index:
+        diagnostic_cluster_props.loc['no_cancer'] = 0
+    
+    # Reorder to have cancer first, then no_cancer
+    diagnostic_cluster_props = diagnostic_cluster_props.reindex(['cancer', 'no_cancer'])
+    
+    # Create the heatmap
+    plt.figure(figsize=(20, 6))
+    
+    # Create heatmap
+    im = plt.imshow(diagnostic_cluster_props.values, aspect='auto', cmap='viridis', 
+                    interpolation='nearest')
+    
+    # Set ticks and labels
+    plt.yticks(range(len(diagnostic_cluster_props.index)), 
+               ['Cancer', 'No Cancer'], fontsize=12)
+    plt.xticks(range(len(diagnostic_cluster_props.columns)), 
+               [f"C{int(c)}" for c in diagnostic_cluster_props.columns], 
+               rotation=45, ha='right', fontsize=10)
+    
+    # Add colorbar
+    cbar = plt.colorbar(im, shrink=0.8)
+    cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
+    
+    # Add text annotations with percentages
+    for i in range(len(diagnostic_cluster_props.index)):
+        for j in range(len(diagnostic_cluster_props.columns)):
+            value = diagnostic_cluster_props.iloc[i, j]
+            if value > 0.1:  # Only show text for values > 0.1%
+                plt.text(j, i, f'{value:.1f}%', ha='center', va='center', 
+                        color='white' if value > diagnostic_cluster_props.values.max()/2 else 'black',
+                        fontsize=8)
+    
+    plt.title('Diagnostic Composition Heatmap: Cluster Abundance by Diagnosis', 
+              fontsize=14, pad=20)
+    plt.xlabel('Global Cluster ID', fontsize=12)
+    plt.ylabel('Diagnostic Category', fontsize=12)
+    
+    plt.tight_layout()
+    plt.savefig(Path(output_dir) / 'diagnostic_composition_heatmap.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Create difference heatmap (cancer - no_cancer)
+    plt.figure(figsize=(20, 4))
+    
+    difference = diagnostic_cluster_props.loc['cancer'] - diagnostic_cluster_props.loc['no_cancer']
+    
+    # Create heatmap with diverging colormap
+    im = plt.imshow(difference.values.reshape(1, -1), aspect='auto', cmap='RdBu_r', 
+                    vmin=-difference.abs().max(), vmax=difference.abs().max(),
+                    interpolation='nearest')
+    
+    plt.yticks([0], ['Cancer - No Cancer'], fontsize=12)
+    plt.xticks(range(len(difference.index)), 
+               [f"C{int(c)}" for c in difference.index], 
+               rotation=45, ha='right', fontsize=10)
+    
+    # Add colorbar
+    cbar = plt.colorbar(im, shrink=0.8)
+    cbar.set_label('Abundance Difference (%)', rotation=270, labelpad=20)
+    
+    # Add text annotations
+    for j in range(len(difference.index)):
+        value = difference.iloc[j]
+        if abs(value) > 0.1:  # Only show text for values > 0.1%
+            plt.text(j, 0, f'{value:+.1f}%', ha='center', va='center', 
+                    color='white' if abs(value) > difference.abs().max()/2 else 'black',
+                    fontsize=8)
+    
+    plt.title('Cluster Abundance Difference: Cancer vs No Cancer\n(Red = More in Cancer, Blue = More in No Cancer)', 
+              fontsize=14, pad=20)
+    plt.xlabel('Global Cluster ID', fontsize=12)
+    
+    plt.tight_layout()
+    plt.savefig(Path(output_dir) / 'diagnostic_difference_heatmap.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Save the data
+    diagnostic_cluster_props.to_csv(Path(output_dir) / 'diagnostic_composition_matrix.csv')
+    difference.to_csv(Path(output_dir) / 'diagnostic_difference_matrix.csv')
+    
+    print(f"Diagnostic composition heatmaps saved ({len(diagnostic_cluster_props.columns)} clusters)")
+    
+    return diagnostic_cluster_props, difference
+
 def save_results(df, univariate_results, multivariate_results, crosstab_data, output_dir, args):
     """Save all analysis results"""
     print("Saving results...")
@@ -667,6 +846,12 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
             print(f"  • cluster_combinations.png - Combination plot")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
+    print(f"  • slide_composition_heatmap.png - Slide composition heatmap")
+    print(f"  • slide_composition_matrix.csv - Slide composition data")
+    print(f"  • diagnostic_composition_heatmap.png - Diagnostic composition heatmap")
+    print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap")
+    print(f"  • diagnostic_composition_matrix.csv - Diagnostic composition data")
+    print(f"  • diagnostic_difference_matrix.csv - Diagnostic difference data")
     print(f"  • analysis_metadata.json - Analysis metadata and summary")
 
 def main():
@@ -710,6 +895,10 @@ def main():
     
     # Create proportion plots (always done)
     crosstab_data = create_proportion_plot(df, args.output_dir)
+    
+    # Create heatmap visualizations (always done)
+    slide_composition_data = create_slide_composition_heatmap(df, args.output_dir)
+    diagnostic_composition_data = create_diagnostic_composition_heatmap(df, args.output_dir)
     
     # Perform analyses
     if args.univariate:
