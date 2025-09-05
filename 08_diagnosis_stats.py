@@ -341,7 +341,7 @@ def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
     print("Top cluster associations:")
     for _, row in coefficients.head(10).iterrows():
         direction = "cancer" if row['coefficient'] > 0 else "no_cancer"
-        print(f"  • Cluster {row['cluster_id']:3d}: {row['coefficient']:+.3f} ({direction})")
+        print(f"  • Cluster {int(row['cluster_id']):3d}: {row['coefficient']:+.3f} ({direction})")
     
     # Test cluster combinations (pairs)
     print("\nTesting cluster pair combinations...")
@@ -534,7 +534,7 @@ def create_multivariate_visualizations(mv_results, output_dir):
     plt.barh(y_positions, coefficients['coefficient'], color=colors, alpha=0.7, edgecolor='black')
     plt.axvline(x=0, color='black', linestyle='--', alpha=0.7)
     
-    plt.yticks(y_positions, [f"Cluster {cid}" for cid in coefficients['cluster_id']])
+    plt.yticks(y_positions, [f"Cluster {int(cid)}" for cid in coefficients['cluster_id']])
     plt.xlabel('Logistic Regression Coefficient')
     plt.ylabel('Cluster')
     plt.title(f'Multivariate Analysis: Cluster Coefficients\n(AUC: {mv_results["logistic_regression"]["auc_score"]:.3f})')
