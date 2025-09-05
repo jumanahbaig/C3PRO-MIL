@@ -205,6 +205,10 @@ def create_proportion_plot(df, output_dir):
     """Create proportion plot showing cluster distribution by diagnosis"""
     print("Creating cluster proportion plot...")
     
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
     # Calculate proportions
     crosstab = pd.crosstab(df['diagnostic_category'], df['global_cluster_id'], normalize='index')
     
@@ -426,6 +430,10 @@ def create_univariate_visualizations(test_results, output_dir):
     
     print("Creating univariate visualizations...")
     
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
     # Volcano plot
     plt.figure(figsize=(12, 8))
     
@@ -510,6 +518,10 @@ def create_multivariate_visualizations(mv_results, output_dir):
         return
     
     print("Creating multivariate visualizations...")
+    
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
     
     # Coefficient plot
     coefficients = mv_results['logistic_regression']['coefficients']
