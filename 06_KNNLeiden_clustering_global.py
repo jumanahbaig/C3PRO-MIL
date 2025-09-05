@@ -953,31 +953,15 @@ def create_diagnostic_visualization(adata, global_labels, metadata_with_global, 
             palette_colors.append('#999999')
     
     # Create the main diagnostic visualization using scanpy
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(20, 8))
+    fig, ax = plt.subplots(1, 1, figsize=(12, 8))
     
-    # Left plot: Categorical coloring (cancer=red, no_cancer=blue)
-    sc.pl.umap(filtered_adata, color='diagnostic_category', ax=ax1, show=False, frameon=False, 
+    # Categorical coloring (cancer=red, no_cancer=blue)
+    sc.pl.umap(filtered_adata, color='diagnostic_category', ax=ax, show=False, frameon=False, 
                size=1, alpha=1.0, palette=palette_colors)
-    ax1.set_title('Global Clustering: Diagnostic Categories\n(Mono-slide and dominated clusters filtered)', fontsize=14)
-    
-    # Right plot: Heatmap intensity (blue to red gradient)
-    # Use a custom colormap that clearly shows the gradient
-    sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax2, show=False, frameon=False,
-               size=1, alpha=1.0, cmap='RdYlBu_r', vmin=0, vmax=2)
-    ax2.set_title('Global Clustering: Diagnostic Intensity\n(Blue = No Cancer, Red = Cancer, filtered)', fontsize=14)
+    ax.set_title('Global Clustering: Diagnostic Categories\n(Mono-slide and dominated clusters filtered)', fontsize=14)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_distribution.png', dpi=150, bbox_inches='tight')
-    plt.close()
-    
-    # Also create a high-resolution version with even smaller points
-    fig, ax = plt.subplots(1, 1, figsize=(12, 10))
-    sc.pl.umap(filtered_adata, color='diagnostic_numeric', ax=ax, show=False, frameon=False,
-               size=1, alpha=1.0, cmap='RdYlBu_r', vmin=0, vmax=2)
-    ax.set_title('Global Clustering: High-Resolution Diagnostic Heatmap\n(Blue = No Cancer, Yellow = Unknown, Red = Cancer, filtered)', fontsize=16)
-    
-    plt.tight_layout()
-    plt.savefig(Path(output_dir) / 'diagnostic_heatmap_highres.png', dpi=300, bbox_inches='tight')
     plt.close()
     
     # Volcano plot if statistical results available
