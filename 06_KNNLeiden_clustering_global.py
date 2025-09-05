@@ -139,16 +139,27 @@ def create_optimal_cluster_palette(n_clusters):
             # Convert to hex format for scanpy
             hex_palette = []
             for color in custom_palette:
-                if isinstance(color, (list, tuple)) and len(color) >= 3:
-                    # Color is [r, g, b] or (r, g, b)
+                if isinstance(color, str) and color.startswith('#'):
+                    # Color is already in hex format
+                    hex_palette.append(color)
+                elif isinstance(color, (list, tuple)) and len(color) >= 3:
+                    # Color is [r, g, b] or (r, g, b) - assume values are 0-1 range
                     r, g, b = color[0], color[1], color[2]
-                    hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    # Handle both 0-1 and 0-255 ranges
+                    if max(r, g, b) <= 1.0:
+                        hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    else:
+                        hex_color = '#%02x%02x%02x' % (int(r), int(g), int(b))
                     hex_palette.append(hex_color)
                 elif hasattr(color, '__iter__') and len(color) >= 3:
                     # Handle numpy arrays or other iterable formats
                     color_list = list(color)
                     r, g, b = color_list[0], color_list[1], color_list[2]
-                    hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    # Handle both 0-1 and 0-255 ranges
+                    if max(r, g, b) <= 1.0:
+                        hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    else:
+                        hex_color = '#%02x%02x%02x' % (int(r), int(g), int(b))
                     hex_palette.append(hex_color)
                 else:
                     print(f"Unexpected color format: {color}, type: {type(color)}")
@@ -160,6 +171,9 @@ def create_optimal_cluster_palette(n_clusters):
             
         except Exception as e:
             print(f"Glasbey palette generation failed: {e}")
+            print(f"Error type: {type(e).__name__}")
+            if hasattr(e, 'args') and len(e.args) > 0:
+                print(f"Error details: {e.args[0][:200]}...")  # Truncate long error messages
             print(f"Falling back to default scanpy colors")
             return None
     else:
