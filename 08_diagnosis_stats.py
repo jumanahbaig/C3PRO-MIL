@@ -568,46 +568,95 @@ def create_multivariate_visualizations(mv_results, output_dir):
     plt.close()
     
     # Combination results if available
-    if mv_results['combinations'] is not None:
+    if mv_results['combinations'] is not None and not mv_results['combinations'].empty:
         combo_df = mv_results['combinations']
         
-        # Top combinations plot
-        top_combos = combo_df.sort_values('p_fisher').head(20).copy()  # Add .copy() to avoid warning
+        # --- NOUVELLE APPROCHE POUR LE GRAPHIQUE DES COMBINAISONS ---
+        # Au lieu de tracer la p-value, nous allons tracer la taille de l'effet (Odds Ratio)
+        # pour les combinaisons les plus significatives (après correction).
         
-        plt.figure(figsize=(12, max(6, len(top_combos) * 0.4)))
+        # 1. Filtrer les combinaisons significatives après correction Bonferroni
+        significant_combos = combo_df[combo_df['significant_bonferroni']].copy()
+        
+        if not significant_combos.empty:
+            # 2. Gérer les OR infinis pour la visualisation
+            OR_max_display = 200  # Plafond pour une meilleure lisibilité
+            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio'].replace([np.inf, -np.inf], OR_max_display)
+            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio_display'].clip(upper=OR_max_display)
+
+            # 3. Trier par taille de l'effet (Odds Ratio) pour trouver les plus impactantes
+            # On prend les 20 plus extrêmes (les plus élevées et les plus basses)
+            top_cancer = significant_combos.nlargest(10, 'odds_ratio_display')
+            top_no_cancer = significant_combos.nsmallest(10, 'odds_ratio_display')
+            top_combos = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio_display', ascending=True)
+            top_combos.drop_duplicates(inplace=True)
+
+            plt.figure(figsize=(12, max(6, len(top_combos) * 0.4)))
+            
+            y_positions = range(len(top_combos))
+            colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
+                      for enriched in top_combos['enriched_in']]
+            
+            plt.barh(y_positions, top_combos['odds_ratio_display'], color=colors, alpha=0.7, edgecolor='black')
+            plt.axvline(x=1, color='black', linestyle='--', alpha=0.7, label='OR = 1 (pas d\'effet)')
+            
+            plt.yticks(y_positions, top_combos['combination'])
+            plt.xlabel('Odds Ratio (échelle log, plafonné à 200 pour affichage)\n← Enrichi en "No Cancer" | Enrichi en "Cancer" →')
+            plt.ylabel('Combinaison de Clusters')
+            plt.title('Top Combinaisons de Clusters par Taille d\'Effet (Odds Ratio)')
+            plt.xscale('log')  # Une échelle log est parfaite pour les Odds Ratios
+            plt.grid(True, alpha=0.3, axis='x')
+            
+            # Ajouter une note sur le plafonnement si nécessaire
+            if (significant_combos['odds_ratio'] > OR_max_display).any():
+                plt.text(0.02, 0.98, f'Note: ORs plafonnés à {OR_max_display} pour la visualisation', 
+                        transform=plt.gca().transAxes, verticalalignment='top', 
+                        bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
+
+            plt.tight_layout()
+            plt.savefig(Path(output_dir) / 'cluster_combinations_by_effect_size.png', dpi=150, bbox_inches='tight')
+            plt.close()
+            print("  • Saved new plot: cluster_combinations_by_effect_size.png")
+        else:
+            print("No significant combinations found after Bonferroni correction to plot.")
+        
+        # Keep the original p-value plot as well for comparison
+        top_combos_pval = combo_df.sort_values('p_fisher').head(20).copy()
+        
+        plt.figure(figsize=(12, max(6, len(top_combos_pval) * 0.4)))
         
         # Replace zero p-values with a very small number to avoid log(0)
         p_value_floor = 1e-300  # This is a very low floor value
-        top_combos['p_fisher_display'] = top_combos['p_fisher'].clip(lower=p_value_floor)
+        top_combos_pval['p_fisher_display'] = top_combos_pval['p_fisher'].clip(lower=p_value_floor)
         
-        y_positions = range(len(top_combos))
+        y_positions = range(len(top_combos_pval))
         colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
-                  for enriched in top_combos['enriched_in']]
+                  for enriched in top_combos_pval['enriched_in']]
         
         # Use the new 'p_fisher_display' column for the graph
-        plt.barh(y_positions, -np.log10(top_combos['p_fisher_display']), color=colors, alpha=0.7, edgecolor='black')
+        plt.barh(y_positions, -np.log10(top_combos_pval['p_fisher_display']), color=colors, alpha=0.7, edgecolor='black')
         plt.axvline(x=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
         
         bonferroni_threshold = 0.05 / len(combo_df)
         plt.axvline(x=-np.log10(bonferroni_threshold), color='red', linestyle='-', alpha=0.7, 
                    label=f'Bonferroni threshold')
         
-        plt.yticks(y_positions, top_combos['combination'])
+        plt.yticks(y_positions, top_combos_pval['combination'])
         plt.xlabel('-log10(p-value) - floor at 1e-300')
         plt.ylabel('Cluster Combination')
-        plt.title('Top Cluster Combination Associations')
+        plt.title('Top Cluster Combination Associations (by p-value)')
         plt.grid(True, alpha=0.3, axis='x')
         plt.legend()
         
         # Add note about floored values if any exist
-        n_floored = (top_combos['p_fisher'] == 0).sum()
+        n_floored = (top_combos_pval['p_fisher'] == 0).sum()
         if n_floored > 0:
             plt.text(0.02, 0.98, f'Note: {n_floored} p-values floored at 1e-300\n(originally p=0)', 
                     transform=plt.gca().transAxes, verticalalignment='top', 
                     bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
         
         plt.tight_layout()
-        plt.savefig(Path(output_dir) / 'cluster_combinations.png', dpi=150, bbox_inches='tight')
+        plt.savefig(Path(output_dir) / 'cluster_combinations_by_pvalue.png', dpi=150, bbox_inches='tight')
         plt.close()
     
     print("Multivariate visualizations saved")
@@ -878,7 +927,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
         print(f"  • multivariate_coefficients.png - Coefficient plot")
         if multivariate_results and multivariate_results['combinations'] is not None:
             print(f"  • cluster_combinations.csv - Combination analysis")
-            print(f"  • cluster_combinations.png - Combination plot")
+            print(f"  • cluster_combinations_by_effect_size.png - Combination plot (Odds Ratios)")
+            print(f"  • cluster_combinations_by_pvalue.png - Combination plot (p-values)")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
     print(f"  • slide_composition_heatmap.png - Slide composition heatmap")
