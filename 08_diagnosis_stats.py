@@ -940,52 +940,154 @@ def perform_shap_analysis(df, output_dir):
     except Exception as e:
         print(f"Error creating SHAP feature importance plot: {e}")
     
-    # --- GRAPHIQUE 4 : Le Global Force Plot (pour toutes les lames) ---
-    print("Generating global SHAP force plot for all 296 slides...")
+    # --- GRAPHIQUE 4 : Clustered Global SHAP Force Plot ---
+    print("Generating clustered global SHAP force plot for all slides...")
     try:
-        # Use all slides - no subsampling
-        all_slide_indices = list(range(len(X_slides)))
+        from sklearn.cluster import AgglomerativeClustering
+        from scipy.cluster.hierarchy import dendrogram, linkage
         
-        # Create a large figure for readability
-        f = plt.figure(figsize=(25, 12))
-
-        # The key call: pass all slide data at once
-        shap.force_plot(explainer.expected_value,
-                        shap_values.values[all_slide_indices,:],
-                        X_slides.iloc[all_slide_indices,:],
-                        matplotlib=True,  # Very important for saving as image
-                        show=False)
-
-        plt.title(f'Global SHAP Force Plot (All {len(X_slides)} Slides)', fontsize=16, pad=20)
-        plt.tight_layout(pad=2.0)  # Add some padding
-        plt.savefig(output_path / 'shap_global_force_plot.png', dpi=150, bbox_inches='tight')
-        plt.close(f)  # Make sure to close the correct figure
-        print("  • Global SHAP force plot saved")
+        # Cluster slides by their SHAP value similarity
+        print("  Clustering slides by SHAP explanation similarity...")
+        shap_matrix = shap_values.values  # Shape: (n_slides, n_features)
+        
+        # Use hierarchical clustering on SHAP values
+        linkage_matrix = linkage(shap_matrix, method='ward')
+        clustering = AgglomerativeClustering(n_clusters=min(10, len(X_slides)//10), linkage='ward')
+        cluster_labels = clustering.fit_predict(shap_matrix)
+        
+        # Order slides by cluster and within-cluster similarity
+        cluster_order = []
+        for cluster_id in range(max(cluster_labels) + 1):
+            cluster_indices = np.where(cluster_labels == cluster_id)[0]
+            if len(cluster_indices) > 1:
+                # Sub-cluster within each cluster for better ordering
+                sub_linkage = linkage(shap_matrix[cluster_indices], method='ward')
+                sub_order = dendrogram(sub_linkage, no_plot=True)['leaves']
+                cluster_order.extend(cluster_indices[sub_order])
+            else:
+                cluster_order.extend(cluster_indices)
+        
+        # Create the global force plot visualization
+        fig, ax = plt.subplots(figsize=(max(20, len(X_slides) * 0.1), 12))
+        
+        # Colors for positive (red) and negative (blue) SHAP values
+        pos_color = '#ff6b6b'
+        neg_color = '#4ecdc4'
+        
+        # Base line (expected value)
+        base_value = explainer.expected_value
+        ax.axhline(y=base_value, color='black', linestyle='-', alpha=0.3, linewidth=1)
+        
+        # Plot each slide as a vertical stack
+        x_positions = np.arange(len(cluster_order))
+        
+        for i, slide_idx in enumerate(cluster_order):
+            slide_shap = shap_values.values[slide_idx]
+            slide_prediction = base_value + np.sum(slide_shap)
+            
+            # Sort features by absolute SHAP value for this slide
+            feature_importance = np.argsort(np.abs(slide_shap))[::-1]
+            
+            # Create stacked bars for SHAP values
+            cumulative = base_value
+            for feat_idx in feature_importance:
+                shap_val = slide_shap[feat_idx]
+                if abs(shap_val) > 0.001:  # Only show significant contributions
+                    color = pos_color if shap_val > 0 else neg_color
+                    ax.bar(i, abs(shap_val), bottom=cumulative if shap_val > 0 else cumulative + shap_val,
+                          color=color, alpha=0.7, width=0.8, edgecolor='white', linewidth=0.1)
+                    cumulative += shap_val
+            
+            # Mark final prediction
+            ax.plot(i, slide_prediction, 'o', color='white', markersize=2, markeredgecolor='black', markeredgewidth=0.5)
+        
+        # Styling
+        ax.set_xlabel('Slides (ordered by explanation similarity)', fontsize=12)
+        ax.set_ylabel('SHAP Value (Prediction Impact)', fontsize=12)
+        ax.set_title(f'Clustered Global SHAP Force Plot\n{len(X_slides)} slides ordered by explanation similarity', 
+                    fontsize=14, pad=20)
+        
+        # Add legend
+        from matplotlib.patches import Patch
+        legend_elements = [
+            Patch(facecolor=pos_color, alpha=0.7, label='Positive SHAP (→ Cancer)'),
+            Patch(facecolor=neg_color, alpha=0.7, label='Negative SHAP (→ No Cancer)'),
+            plt.Line2D([0], [0], color='black', alpha=0.3, label=f'Expected Value ({base_value:.3f})')
+        ]
+        ax.legend(handles=legend_elements, loc='upper right')
+        
+        # Add diagnosis color bar at the bottom
+        diagnosis_colors = []
+        for slide_idx in cluster_order:
+            if y_slides.iloc[slide_idx] == 1:
+                diagnosis_colors.append('#c85450')  # Cancer - red
+            else:
+                diagnosis_colors.append('#5a8fc4')  # No cancer - blue
+        
+        # Create diagnosis indicator
+        for i, color in enumerate(diagnosis_colors):
+            ax.bar(i, 0.02 * (ax.get_ylim()[1] - ax.get_ylim()[0]), 
+                  bottom=ax.get_ylim()[0], color=color, alpha=0.8, width=0.8)
+        
+        ax.grid(True, alpha=0.3, axis='y')
+        plt.tight_layout()
+        plt.savefig(output_path / 'shap_clustered_global_force_plot.png', dpi=150, bbox_inches='tight')
+        plt.close()
+        print("  • Clustered global SHAP force plot saved")
 
     except Exception as e:
-        print(f"Error creating global force plot: {e}")
-        # If memory issues with all slides, try with a subset
-        try:
-            print("Attempting global force plot with subset due to memory constraints...")
-            cancer_slides_subset = y_slides[y_slides == 1].head(50)
-            no_cancer_slides_subset = y_slides[y_slides == 0].head(50)
-            subset_indices = cancer_slides_subset.index.union(no_cancer_slides_subset.index)
-            subset_locs = [X_slides.index.get_loc(i) for i in subset_indices]
-            
-            f = plt.figure(figsize=(20, 10))
-            shap.force_plot(explainer.expected_value,
-                           shap_values.values[subset_locs,:],
-                           X_slides.iloc[subset_locs,:],
-                           matplotlib=True,
-                           show=False)
-            
-            plt.title(f'Global SHAP Force Plot (Subset of {len(subset_locs)} Slides)', fontsize=14, pad=20)
-            plt.tight_layout(pad=2.0)
-            plt.savefig(output_path / 'shap_global_force_plot_subset.png', dpi=150, bbox_inches='tight')
-            plt.close(f)
-            print("  • Global SHAP force plot (subset) saved")
-        except Exception as subset_error:
-            print(f"Error creating subset global force plot: {subset_error}")
+        print(f"Error creating clustered global force plot: {e}")
+        import traceback
+        traceback.print_exc()
+    
+    # --- GRAPHIQUE 5 : SHAP Waterfall Plots for Extreme Cases ---
+    print("Generating SHAP waterfall plots for extreme prediction cases...")
+    try:
+        # Get predictions to find most extreme cases
+        predictions = model.predict_proba(X_slides)[:, 1]
+        
+        # Find most confident cancer and no-cancer predictions
+        most_cancer_idx = np.argmax(predictions)
+        most_no_cancer_idx = np.argmin(predictions)
+        
+        # Find cases closest to decision boundary (most uncertain)
+        boundary_distance = np.abs(predictions - 0.5)
+        most_uncertain_idx = np.argmin(boundary_distance)
+        
+        extreme_cases = [
+            (most_cancer_idx, "most_confident_cancer"),
+            (most_no_cancer_idx, "most_confident_no_cancer"),
+            (most_uncertain_idx, "most_uncertain")
+        ]
+        
+        for idx, case_name in extreme_cases:
+            try:
+                plt.figure(figsize=(12, 8))
+                
+                shap.waterfall_plot(shap.Explanation(
+                    values=shap_values.values[idx],
+                    base_values=explainer.expected_value,
+                    data=X_slides.iloc[idx].values,
+                    feature_names=X_slides.columns.tolist()
+                ), max_display=15, show=False)
+                
+                slide_name = X_slides.index[idx]
+                prediction = predictions[idx]
+                actual = 'cancer' if y_slides.iloc[idx] == 1 else 'no_cancer'
+                
+                plt.title(f'SHAP Waterfall: {case_name}\nSlide: {slide_name} | Prediction: {prediction:.3f} | Actual: {actual}', 
+                         fontsize=12, pad=20)
+                plt.tight_layout()
+                plt.savefig(output_path / f'shap_waterfall_{case_name}.png', dpi=150, bbox_inches='tight')
+                plt.close()
+                
+            except Exception as waterfall_error:
+                print(f"Error creating waterfall plot for {case_name}: {waterfall_error}")
+                
+        print("  • SHAP waterfall plots saved")
+        
+    except Exception as e:
+        print(f"Error creating SHAP waterfall plots: {e}")
     
     return {
         'model': model,
@@ -1086,7 +1188,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
         if SHAP_AVAILABLE:
             print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
-            print(f"  • shap_global_force_plot.png - Global SHAP force plot (all slides)")
+            print(f"  • shap_clustered_global_force_plot.png - Clustered global SHAP force plot (all slides)")
+            print(f"  • shap_waterfall_*.png - SHAP waterfall plots for extreme cases")
             print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
