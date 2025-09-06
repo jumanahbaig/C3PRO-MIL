@@ -789,6 +789,9 @@ def perform_shap_analysis(df, output_dir):
     # Normaliser pour obtenir des proportions (robustesse)
     slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
     
+    # Convert column names to strings for SHAP compatibility
+    slide_level_proportions.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions.columns]
+    
     # Obtenir le diagnostic pour chaque lame
     slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
     
@@ -891,7 +894,26 @@ def perform_shap_analysis(df, output_dir):
     print("Generating SHAP feature importance plot...")
     try:
         plt.figure(figsize=(10, 8))
-        shap.plots.bar(shap_values, max_display=20, show=False)
+        
+        # Calculate mean absolute SHAP values for each feature
+        mean_shap_values = np.abs(shap_values.values).mean(axis=0)
+        feature_names = X_slides.columns
+        
+        # Sort by importance
+        importance_order = np.argsort(mean_shap_values)[::-1][:20]  # Top 20
+        
+        # Create bar plot
+        plt.barh(range(len(importance_order)), 
+                mean_shap_values[importance_order], 
+                color='steelblue', alpha=0.7)
+        
+        plt.yticks(range(len(importance_order)), 
+                  [feature_names[i] for i in importance_order])
+        plt.xlabel('Mean |SHAP Value|')
+        plt.title('Feature Importance (Mean Absolute SHAP Values)')
+        plt.gca().invert_yaxis()
+        plt.grid(True, alpha=0.3, axis='x')
+        
         plt.tight_layout()
         plt.savefig(output_path / 'shap_feature_importance.png', dpi=150, bbox_inches='tight')
         plt.close()
