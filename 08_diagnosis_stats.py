@@ -61,6 +61,16 @@ except ImportError:
     SKLEARN_AVAILABLE = False
     print("Warning: scikit-learn not available - multivariate analysis will be limited")
 
+# SHAP and XGBoost for interpretable ML analysis
+try:
+    import shap
+    import xgboost
+    SHAP_AVAILABLE = True
+except ImportError:
+    SHAP_AVAILABLE = False
+    print("Warning: shap and xgboost not available - SHAP analysis will be skipped")
+    print("Install with: pip install shap xgboost")
+
 def extract_diagnostic_from_metadata(metadata):
     """Extract diagnostic category from metadata"""
     
@@ -481,57 +491,6 @@ def create_univariate_visualizations(test_results, output_dir):
         plt.savefig(Path(output_dir) / 'volcano_plot_univariate.png', dpi=150, bbox_inches='tight')
         plt.close()
     
-    # Odds ratio forest plot
-    plt.figure(figsize=(10, max(8, len(test_results) * 0.3)))
-    
-    # Sort by odds ratio
-    plot_data = test_results.sort_values('odds_ratio', ascending=True).copy()
-    
-    # Handle infinite values - replace with a large value for sorting and calculations
-    plot_data['odds_ratio'].replace([np.inf, -np.inf], 1000, inplace=True)
-    
-    # Cap (clip) values for better visualization
-    OR_max_display = 100  # Adjustable value - 100 is already a very strong effect
-    plot_data['odds_ratio_display'] = plot_data['odds_ratio'].clip(upper=OR_max_display)
-    
-    # Re-sort after handling infinite values
-    plot_data = plot_data.sort_values('odds_ratio_display', ascending=True)
-    
-    y_positions = range(len(plot_data))
-    colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
-              for enriched in plot_data['enriched_in']]
-    
-    # Use the display column for the graph
-    plt.barh(y_positions, plot_data['odds_ratio_display'], color=colors, alpha=0.7, edgecolor='black')
-    plt.axvline(x=1, color='black', linestyle='--', alpha=0.7, label='OR = 1 (no effect)')
-    
-    plt.yticks(y_positions, [f"Cluster {int(cid)}" for cid in plot_data['global_cluster_id']])
-    plt.xlabel('Odds Ratio (log scale, capped at 100 for display)')
-    plt.ylabel('Cluster')
-    plt.title('Odds Ratios for Cluster-Diagnosis Associations')
-    plt.xscale('log')
-    plt.grid(True, alpha=0.3, axis='x')
-    
-    # Add significance markers
-    for i, (_, row) in enumerate(plot_data.iterrows()):
-        # Use the display value to place text correctly
-        if row['significant_bonferroni']:
-            plt.text(row['odds_ratio_display'] * 1.1, i, '***', ha='left', va='center', fontweight='bold')
-        elif row['significant_fdr']:
-            plt.text(row['odds_ratio_display'] * 1.1, i, '**', ha='left', va='center', fontweight='bold')
-        elif row['significant']:
-            plt.text(row['odds_ratio_display'] * 1.1, i, '*', ha='left', va='center', fontweight='bold')
-    
-    # Add legend for capped values
-    max_original_or = plot_data['odds_ratio'].max()
-    if max_original_or > OR_max_display:
-        plt.text(0.02, 0.98, f'Note: {(plot_data["odds_ratio"] > OR_max_display).sum()} values capped at {OR_max_display}\n(max original OR: {max_original_or:.1f})', 
-                transform=plt.gca().transAxes, verticalalignment='top', 
-                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
-    
-    plt.tight_layout()
-    plt.savefig(Path(output_dir) / 'odds_ratio_forest_plot.png', dpi=150, bbox_inches='tight')
-    plt.close()
     
     print("Univariate visualizations saved")
 
@@ -620,44 +579,6 @@ def create_multivariate_visualizations(mv_results, output_dir):
         else:
             print("No significant combinations found after Bonferroni correction to plot.")
         
-        # Keep the original p-value plot as well for comparison
-        top_combos_pval = combo_df.sort_values('p_fisher').head(20).copy()
-        
-        plt.figure(figsize=(12, max(6, len(top_combos_pval) * 0.4)))
-        
-        # Replace zero p-values with a very small number to avoid log(0)
-        p_value_floor = 1e-300  # This is a very low floor value
-        top_combos_pval['p_fisher_display'] = top_combos_pval['p_fisher'].clip(lower=p_value_floor)
-        
-        y_positions = range(len(top_combos_pval))
-        colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
-                  for enriched in top_combos_pval['enriched_in']]
-        
-        # Use the new 'p_fisher_display' column for the graph
-        plt.barh(y_positions, -np.log10(top_combos_pval['p_fisher_display']), color=colors, alpha=0.7, edgecolor='black')
-        plt.axvline(x=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-        
-        bonferroni_threshold = 0.05 / len(combo_df)
-        plt.axvline(x=-np.log10(bonferroni_threshold), color='red', linestyle='-', alpha=0.7, 
-                   label=f'Bonferroni threshold')
-        
-        plt.yticks(y_positions, top_combos_pval['combination'])
-        plt.xlabel('-log10(p-value) - floor at 1e-300')
-        plt.ylabel('Cluster Combination')
-        plt.title('Top Cluster Combination Associations (by p-value)')
-        plt.grid(True, alpha=0.3, axis='x')
-        plt.legend()
-        
-        # Add note about floored values if any exist
-        n_floored = (top_combos_pval['p_fisher'] == 0).sum()
-        if n_floored > 0:
-            plt.text(0.02, 0.98, f'Note: {n_floored} p-values floored at 1e-300\n(originally p=0)', 
-                    transform=plt.gca().transAxes, verticalalignment='top', 
-                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
-        
-        plt.tight_layout()
-        plt.savefig(Path(output_dir) / 'cluster_combinations_by_pvalue.png', dpi=150, bbox_inches='tight')
-        plt.close()
     
     print("Multivariate visualizations saved")
 
@@ -686,24 +607,29 @@ def create_slide_composition_heatmap(df, output_dir):
     # Reorder the heatmap data
     slide_cluster_props_sorted = slide_cluster_props.reindex(sorted_slides)
     
-    # Create the heatmap
-    plt.figure(figsize=(20, max(12, len(sorted_slides) * 0.3)))
+    # Create the heatmap - FLIPPED: clusters on Y-axis, slides on X-axis
+    plt.figure(figsize=(max(12, len(sorted_slides) * 0.2), 16))
+    
+    # Transpose the data to flip axes
+    slide_cluster_props_transposed = slide_cluster_props_sorted.T
     
     # Create heatmap
-    im = plt.imshow(slide_cluster_props_sorted.values, aspect='auto', cmap='viridis', 
+    im = plt.imshow(slide_cluster_props_transposed.values, aspect='auto', cmap='viridis', 
                     interpolation='nearest')
     
-    # Set ticks and labels
-    plt.yticks(range(len(sorted_slides)), sorted_slides, fontsize=8)
-    plt.xticks(range(len(slide_cluster_props_sorted.columns)), 
-               [f"C{int(c)}" for c in slide_cluster_props_sorted.columns], 
-               rotation=45, ha='right', fontsize=8)
+    # Set ticks and labels - FLIPPED
+    plt.xticks(range(len(sorted_slides)), 
+               [s[:15] + '...' if len(s) > 15 else s for s in sorted_slides], 
+               rotation=90, ha='center', fontsize=8)
+    plt.yticks(range(len(slide_cluster_props_transposed.index)), 
+               [f"C{int(c)}" for c in slide_cluster_props_transposed.index], 
+               fontsize=10)
     
     # Add colorbar
-    cbar = plt.colorbar(im, shrink=0.8)
+    cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
     
-    # Add diagnostic annotation on the left
+    # Add diagnostic annotation at the top
     ax = plt.gca()
     
     # Create diagnostic color bar
@@ -714,18 +640,18 @@ def create_slide_composition_heatmap(df, output_dir):
         else:
             diagnostic_colors.append('#5a8fc4')  # Blue for no cancer
     
-    # Add colored rectangles on the left side
+    # Add colored rectangles at the top
     for i, color in enumerate(diagnostic_colors):
-        rect = plt.Rectangle((-1.5, i-0.4), 0.8, 0.8, facecolor=color, edgecolor='black', linewidth=0.5)
+        rect = plt.Rectangle((i-0.4, -1.5), 0.8, 0.8, facecolor=color, edgecolor='black', linewidth=0.5)
         ax.add_patch(rect)
     
-    # Extend x-axis to show the diagnostic annotation
-    plt.xlim(-2, len(slide_cluster_props_sorted.columns))
+    # Extend y-axis to show the diagnostic annotation
+    plt.ylim(-2, len(slide_cluster_props_transposed.index))
     
     plt.title('Slide Composition Heatmap: Cluster Abundance per Slide\n(Red bar = Cancer, Blue bar = No Cancer)', 
-              fontsize=14, pad=20)
-    plt.xlabel('Global Cluster ID', fontsize=12)
-    plt.ylabel('Slide Name', fontsize=12)
+              fontsize=14, pad=30)
+    plt.ylabel('Global Cluster ID', fontsize=12)
+    plt.xlabel('Slide Name', fontsize=12)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'slide_composition_heatmap.png', dpi=150, bbox_inches='tight')
@@ -761,72 +687,75 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     # Reorder to have cancer first, then no_cancer
     diagnostic_cluster_props = diagnostic_cluster_props.reindex(['cancer', 'no_cancer'])
     
-    # Create the heatmap
-    plt.figure(figsize=(20, 6))
+    # Create the heatmap - FLIPPED: clusters on Y-axis, diagnosis on X-axis
+    plt.figure(figsize=(8, 20))
+    
+    # Transpose the data to flip axes
+    diagnostic_cluster_props_transposed = diagnostic_cluster_props.T
     
     # Create heatmap
-    im = plt.imshow(diagnostic_cluster_props.values, aspect='auto', cmap='viridis', 
+    im = plt.imshow(diagnostic_cluster_props_transposed.values, aspect='auto', cmap='viridis', 
                     interpolation='nearest')
     
-    # Set ticks and labels
-    plt.yticks(range(len(diagnostic_cluster_props.index)), 
-               ['Cancer', 'No Cancer'], fontsize=12)
-    plt.xticks(range(len(diagnostic_cluster_props.columns)), 
-               [f"C{int(c)}" for c in diagnostic_cluster_props.columns], 
-               rotation=45, ha='right', fontsize=10)
+    # Set ticks and labels - FLIPPED
+    plt.xticks(range(len(diagnostic_cluster_props_transposed.columns)), 
+               ['Cancer', 'No Cancer'], fontsize=14)
+    plt.yticks(range(len(diagnostic_cluster_props_transposed.index)), 
+               [f"C{int(c)}" for c in diagnostic_cluster_props_transposed.index], 
+               fontsize=10)
     
     # Add colorbar
-    cbar = plt.colorbar(im, shrink=0.8)
+    cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
     
-    # Add text annotations with percentages
-    for i in range(len(diagnostic_cluster_props.index)):
-        for j in range(len(diagnostic_cluster_props.columns)):
-            value = diagnostic_cluster_props.iloc[i, j]
+    # Add text annotations with percentages - FLIPPED coordinates
+    for i in range(len(diagnostic_cluster_props_transposed.index)):
+        for j in range(len(diagnostic_cluster_props_transposed.columns)):
+            value = diagnostic_cluster_props_transposed.iloc[i, j]
             if value > 0.1:  # Only show text for values > 0.1%
                 plt.text(j, i, f'{value:.1f}%', ha='center', va='center', 
-                        color='white' if value > diagnostic_cluster_props.values.max()/2 else 'black',
+                        color='white' if value > diagnostic_cluster_props_transposed.values.max()/2 else 'black',
                         fontsize=8)
     
     plt.title('Diagnostic Composition Heatmap: Cluster Abundance by Diagnosis', 
               fontsize=14, pad=20)
-    plt.xlabel('Global Cluster ID', fontsize=12)
-    plt.ylabel('Diagnostic Category', fontsize=12)
+    plt.ylabel('Global Cluster ID', fontsize=12)
+    plt.xlabel('Diagnostic Category', fontsize=12)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_composition_heatmap.png', dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Create difference heatmap (cancer - no_cancer)
-    plt.figure(figsize=(20, 4))
+    # Create difference heatmap (cancer - no_cancer) - FLIPPED: clusters on Y-axis
+    plt.figure(figsize=(6, 20))
     
     difference = diagnostic_cluster_props.loc['cancer'] - diagnostic_cluster_props.loc['no_cancer']
     
-    # Create heatmap with diverging colormap
-    im = plt.imshow(difference.values.reshape(1, -1), aspect='auto', cmap='RdBu_r', 
+    # Create heatmap with diverging colormap - FLIPPED to vertical
+    im = plt.imshow(difference.values.reshape(-1, 1), aspect='auto', cmap='RdBu_r', 
                     vmin=-difference.abs().max(), vmax=difference.abs().max(),
                     interpolation='nearest')
     
-    plt.yticks([0], ['Cancer - No Cancer'], fontsize=12)
-    plt.xticks(range(len(difference.index)), 
+    plt.xticks([0], ['Cancer - No Cancer'], fontsize=12)
+    plt.yticks(range(len(difference.index)), 
                [f"C{int(c)}" for c in difference.index], 
-               rotation=45, ha='right', fontsize=10)
+               fontsize=10)
     
     # Add colorbar
-    cbar = plt.colorbar(im, shrink=0.8)
+    cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Abundance Difference (%)', rotation=270, labelpad=20)
     
-    # Add text annotations
+    # Add text annotations - FLIPPED coordinates
     for j in range(len(difference.index)):
         value = difference.iloc[j]
         if abs(value) > 0.1:  # Only show text for values > 0.1%
-            plt.text(j, 0, f'{value:+.1f}%', ha='center', va='center', 
+            plt.text(0, j, f'{value:+.1f}%', ha='center', va='center', 
                     color='white' if abs(value) > difference.abs().max()/2 else 'black',
                     fontsize=8)
     
     plt.title('Cluster Abundance Difference: Cancer vs No Cancer\n(Red = More in Cancer, Blue = More in No Cancer)', 
               fontsize=14, pad=20)
-    plt.xlabel('Global Cluster ID', fontsize=12)
+    plt.ylabel('Global Cluster ID', fontsize=12)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'diagnostic_difference_heatmap.png', dpi=150, bbox_inches='tight')
@@ -839,6 +768,145 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     print(f"Diagnostic composition heatmaps saved ({len(diagnostic_cluster_props.columns)} clusters)")
     
     return diagnostic_cluster_props, difference
+
+def perform_shap_analysis(df, output_dir):
+    """
+    Agrège les données par lame, entraîne un modèle XGBoost, et génère des plots SHAP.
+    """
+    if not SHAP_AVAILABLE:
+        print("SHAP and XGBoost not available - skipping SHAP analysis")
+        return None
+        
+    print("\nPerforming SHAP analysis at the slide level...")
+    
+    # 1. Agréger les données : Créer une matrice où chaque ligne est une lame
+    # On compte le nombre de tuiles de chaque cluster pour chaque lame
+    slide_level_counts = df.pivot_table(index='slide_name', 
+                                        columns='global_cluster_id', 
+                                        aggfunc='size', 
+                                        fill_value=0)
+    
+    # Normaliser pour obtenir des proportions (robustesse)
+    slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
+    
+    # Obtenir le diagnostic pour chaque lame
+    slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
+    
+    # Aligner les données
+    X_slides = slide_level_proportions
+    y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    
+    print(f"Aggregated data: {X_slides.shape[0]} slides, {X_slides.shape[1]} cluster features.")
+    
+    # Check if we have enough samples for both classes
+    cancer_count = y_slides.sum()
+    no_cancer_count = (y_slides == 0).sum()
+    print(f"Cancer slides: {cancer_count}, No cancer slides: {no_cancer_count}")
+    
+    if cancer_count < 2 or no_cancer_count < 2:
+        print("Not enough samples in both classes for SHAP analysis")
+        return None
+
+    # 2. Entraîner un modèle XGBoost (plus puissant pour les interactions)
+    try:
+        model = xgboost.XGBClassifier(use_label_encoder=False, eval_metric='logloss', 
+                                     random_state=42, n_estimators=100)
+        model.fit(X_slides, y_slides)
+        
+        # Get model performance
+        y_pred_proba = model.predict_proba(X_slides)[:, 1]
+        auc_score = roc_auc_score(y_slides, y_pred_proba)
+        print(f"XGBoost model AUC: {auc_score:.3f}")
+        
+    except Exception as e:
+        print(f"Error training XGBoost model: {e}")
+        return None
+    
+    # 3. Calculer les valeurs SHAP
+    try:
+        explainer = shap.TreeExplainer(model)
+        shap_values = explainer(X_slides)
+        print("SHAP values computed successfully")
+    except Exception as e:
+        print(f"Error computing SHAP values: {e}")
+        return None
+    
+    # 4. Générer les visualisations
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # --- GRAPHIQUE 1 : Le Summary Plot (Vue d'ensemble globale) ---
+    print("Generating SHAP summary plot...")
+    try:
+        plt.figure(figsize=(12, 8))
+        shap.summary_plot(shap_values, X_slides, show=False, max_display=20)
+        plt.tight_layout()
+        plt.savefig(output_path / 'shap_summary_plot.png', dpi=150, bbox_inches='tight')
+        plt.close()
+        print("  • SHAP summary plot saved")
+    except Exception as e:
+        print(f"Error creating SHAP summary plot: {e}")
+    
+    # --- GRAPHIQUE 2 : Le Force Plot (Un graphique par patient) ---
+    print("Generating SHAP force plots for example slides...")
+    
+    # On prend 5 exemples de cancer et 5 de non-cancer
+    try:
+        cancer_slides = y_slides[y_slides == 1].index[:5]
+        no_cancer_slides = y_slides[y_slides == 0].index[:5]
+        example_slides = list(cancer_slides) + list(no_cancer_slides)
+
+        for slide_name in example_slides:
+            try:
+                slide_idx = X_slides.index.get_loc(slide_name)
+                diagnosis = 'cancer' if y_slides.iloc[slide_idx] == 1 else 'no_cancer'
+                
+                plt.figure(figsize=(14, 6))
+                # Le force plot explique la prédiction pour UNE SEULE lame
+                shap.force_plot(explainer.expected_value, 
+                               shap_values.values[slide_idx,:], 
+                               X_slides.iloc[slide_idx,:], 
+                               matplotlib=True, 
+                               show=False)
+                
+                plt.title(f'SHAP Force Plot: {slide_name} ({diagnosis})', fontsize=12, pad=20)
+                plt.tight_layout()
+                
+                # Clean slide name for filename
+                clean_slide_name = slide_name.replace('/', '_').replace('\\', '_').replace(' ', '_')
+                plt.savefig(output_path / f'shap_force_plot_{clean_slide_name}_{diagnosis}.png', 
+                           dpi=150, bbox_inches='tight')
+                plt.close()
+                
+            except Exception as e:
+                print(f"Error creating force plot for slide {slide_name}: {e}")
+                continue
+        
+        print(f"  • SHAP force plots saved for {len(example_slides)} example slides")
+        
+    except Exception as e:
+        print(f"Error generating force plots: {e}")
+    
+    # --- GRAPHIQUE 3 : Bar plot des importances moyennes ---
+    print("Generating SHAP feature importance plot...")
+    try:
+        plt.figure(figsize=(10, 8))
+        shap.plots.bar(shap_values, max_display=20, show=False)
+        plt.tight_layout()
+        plt.savefig(output_path / 'shap_feature_importance.png', dpi=150, bbox_inches='tight')
+        plt.close()
+        print("  • SHAP feature importance plot saved")
+    except Exception as e:
+        print(f"Error creating SHAP feature importance plot: {e}")
+    
+    return {
+        'model': model,
+        'explainer': explainer,
+        'shap_values': shap_values,
+        'X_slides': X_slides,
+        'y_slides': y_slides,
+        'auc_score': auc_score
+    }
 
 def save_results(df, univariate_results, multivariate_results, crosstab_data, output_dir, args):
     """Save all analysis results"""
@@ -921,20 +989,22 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
     if args.univariate:
         print(f"  • univariate_analysis.csv - Fisher's exact test results")
         print(f"  • volcano_plot_univariate.png - Volcano plot")
-        print(f"  • odds_ratio_forest_plot.png - Forest plot")
     if args.multivariate:
         print(f"  • multivariate_coefficients.csv - Logistic regression coefficients")
         print(f"  • multivariate_coefficients.png - Coefficient plot")
         if multivariate_results and multivariate_results['combinations'] is not None:
             print(f"  • cluster_combinations.csv - Combination analysis")
             print(f"  • cluster_combinations_by_effect_size.png - Combination plot (Odds Ratios)")
-            print(f"  • cluster_combinations_by_pvalue.png - Combination plot (p-values)")
+        if SHAP_AVAILABLE:
+            print(f"  • shap_summary_plot.png - SHAP summary plot")
+            print(f"  • shap_feature_importance.png - SHAP feature importance")
+            print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
-    print(f"  • slide_composition_heatmap.png - Slide composition heatmap")
+    print(f"  • slide_composition_heatmap.png - Slide composition heatmap (flipped)")
     print(f"  • slide_composition_matrix.csv - Slide composition data")
-    print(f"  • diagnostic_composition_heatmap.png - Diagnostic composition heatmap")
-    print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap")
+    print(f"  • diagnostic_composition_heatmap.png - Diagnostic composition heatmap (flipped)")
+    print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap (flipped)")
     print(f"  • diagnostic_composition_matrix.csv - Diagnostic composition data")
     print(f"  • diagnostic_difference_matrix.csv - Diagnostic difference data")
     print(f"  • analysis_metadata.json - Analysis metadata and summary")
@@ -976,6 +1046,7 @@ def main():
     # Initialize results
     univariate_results = None
     multivariate_results = None
+    shap_results = None
     crosstab_data = None
     
     # Create proportion plots (always done)
@@ -993,6 +1064,9 @@ def main():
     if args.multivariate:
         multivariate_results = perform_multivariate_analysis(df, args.min_cluster_size, args.alpha)
         create_multivariate_visualizations(multivariate_results, args.output_dir)
+        
+        # Perform SHAP analysis (always done when multivariate is requested)
+        shap_results = perform_shap_analysis(df, args.output_dir)
     
     # Save results
     save_results(df, univariate_results, multivariate_results, crosstab_data, args.output_dir, args)
