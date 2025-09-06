@@ -572,15 +572,20 @@ def create_multivariate_visualizations(mv_results, output_dir):
         combo_df = mv_results['combinations']
         
         # Top combinations plot
-        top_combos = combo_df.sort_values('p_fisher').head(20)
+        top_combos = combo_df.sort_values('p_fisher').head(20).copy()  # Add .copy() to avoid warning
         
         plt.figure(figsize=(12, max(6, len(top_combos) * 0.4)))
+        
+        # Replace zero p-values with a very small number to avoid log(0)
+        p_value_floor = 1e-300  # This is a very low floor value
+        top_combos['p_fisher_display'] = top_combos['p_fisher'].clip(lower=p_value_floor)
         
         y_positions = range(len(top_combos))
         colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
                   for enriched in top_combos['enriched_in']]
         
-        plt.barh(y_positions, -np.log10(top_combos['p_fisher']), color=colors, alpha=0.7, edgecolor='black')
+        # Use the new 'p_fisher_display' column for the graph
+        plt.barh(y_positions, -np.log10(top_combos['p_fisher_display']), color=colors, alpha=0.7, edgecolor='black')
         plt.axvline(x=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
         
         bonferroni_threshold = 0.05 / len(combo_df)
@@ -588,11 +593,18 @@ def create_multivariate_visualizations(mv_results, output_dir):
                    label=f'Bonferroni threshold')
         
         plt.yticks(y_positions, top_combos['combination'])
-        plt.xlabel('-log10(p-value)')
+        plt.xlabel('-log10(p-value) - floor at 1e-300')
         plt.ylabel('Cluster Combination')
         plt.title('Top Cluster Combination Associations')
         plt.grid(True, alpha=0.3, axis='x')
         plt.legend()
+        
+        # Add note about floored values if any exist
+        n_floored = (top_combos['p_fisher'] == 0).sum()
+        if n_floored > 0:
+            plt.text(0.02, 0.98, f'Note: {n_floored} p-values floored at 1e-300\n(originally p=0)', 
+                    transform=plt.gca().transAxes, verticalalignment='top', 
+                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
         
         plt.tight_layout()
         plt.savefig(Path(output_dir) / 'cluster_combinations.png', dpi=150, bbox_inches='tight')
