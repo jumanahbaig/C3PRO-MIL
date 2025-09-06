@@ -812,9 +812,28 @@ def perform_shap_analysis(df, output_dir):
 
     # 2. Entraîner un modèle XGBoost (plus puissant pour les interactions)
     try:
-        model = xgboost.XGBClassifier(use_label_encoder=False, eval_metric='logloss', 
-                                     random_state=42, n_estimators=100)
-        model.fit(X_slides, y_slides)
+        # Try GPU acceleration first, fallback to CPU if GPU not available
+        try:
+            print("Attempting to use GPU for XGBoost training...")
+            model = xgboost.XGBClassifier(
+                tree_method='gpu_hist',  # GPU acceleration
+                use_label_encoder=False, 
+                eval_metric='logloss', 
+                random_state=42, 
+                n_estimators=100
+            )
+            model.fit(X_slides, y_slides)
+            print("XGBoost trained successfully on GPU")
+        except Exception as gpu_error:
+            print(f"GPU training failed ({gpu_error}), falling back to CPU...")
+            model = xgboost.XGBClassifier(
+                use_label_encoder=False, 
+                eval_metric='logloss', 
+                random_state=42, 
+                n_estimators=100
+            )
+            model.fit(X_slides, y_slides)
+            print("XGBoost trained successfully on CPU")
         
         # Get model performance
         y_pred_proba = model.predict_proba(X_slides)[:, 1]
@@ -921,6 +940,53 @@ def perform_shap_analysis(df, output_dir):
     except Exception as e:
         print(f"Error creating SHAP feature importance plot: {e}")
     
+    # --- GRAPHIQUE 4 : Le Global Force Plot (pour toutes les lames) ---
+    print("Generating global SHAP force plot for all 296 slides...")
+    try:
+        # Use all slides - no subsampling
+        all_slide_indices = list(range(len(X_slides)))
+        
+        # Create a large figure for readability
+        f = plt.figure(figsize=(25, 12))
+
+        # The key call: pass all slide data at once
+        shap.force_plot(explainer.expected_value,
+                        shap_values.values[all_slide_indices,:],
+                        X_slides.iloc[all_slide_indices,:],
+                        matplotlib=True,  # Very important for saving as image
+                        show=False)
+
+        plt.title(f'Global SHAP Force Plot (All {len(X_slides)} Slides)', fontsize=16, pad=20)
+        plt.tight_layout(pad=2.0)  # Add some padding
+        plt.savefig(output_path / 'shap_global_force_plot.png', dpi=150, bbox_inches='tight')
+        plt.close(f)  # Make sure to close the correct figure
+        print("  • Global SHAP force plot saved")
+
+    except Exception as e:
+        print(f"Error creating global force plot: {e}")
+        # If memory issues with all slides, try with a subset
+        try:
+            print("Attempting global force plot with subset due to memory constraints...")
+            cancer_slides_subset = y_slides[y_slides == 1].head(50)
+            no_cancer_slides_subset = y_slides[y_slides == 0].head(50)
+            subset_indices = cancer_slides_subset.index.union(no_cancer_slides_subset.index)
+            subset_locs = [X_slides.index.get_loc(i) for i in subset_indices]
+            
+            f = plt.figure(figsize=(20, 10))
+            shap.force_plot(explainer.expected_value,
+                           shap_values.values[subset_locs,:],
+                           X_slides.iloc[subset_locs,:],
+                           matplotlib=True,
+                           show=False)
+            
+            plt.title(f'Global SHAP Force Plot (Subset of {len(subset_locs)} Slides)', fontsize=14, pad=20)
+            plt.tight_layout(pad=2.0)
+            plt.savefig(output_path / 'shap_global_force_plot_subset.png', dpi=150, bbox_inches='tight')
+            plt.close(f)
+            print("  • Global SHAP force plot (subset) saved")
+        except Exception as subset_error:
+            print(f"Error creating subset global force plot: {subset_error}")
+    
     return {
         'model': model,
         'explainer': explainer,
@@ -1020,6 +1086,7 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
         if SHAP_AVAILABLE:
             print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
+            print(f"  • shap_global_force_plot.png - Global SHAP force plot (all slides)")
             print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
