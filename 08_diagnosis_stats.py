@@ -439,12 +439,16 @@ def create_univariate_visualizations(test_results, output_dir):
     
     valid_data = test_results[
         (test_results['odds_ratio'].notna()) & 
-        (test_results['odds_ratio'] > 0) & 
-        (test_results['odds_ratio'] != np.inf)
+        (test_results['odds_ratio'] > 0)
     ].copy()
     
     if len(valid_data) > 0:
-        x_values = np.log2(valid_data['odds_ratio'])
+        # Handle infinite values for volcano plot
+        valid_data['odds_ratio_clean'] = valid_data['odds_ratio'].replace([np.inf, -np.inf], 1000)
+        # Cap extreme values for better visualization
+        valid_data['odds_ratio_clean'] = valid_data['odds_ratio_clean'].clip(upper=1000)
+        
+        x_values = np.log2(valid_data['odds_ratio_clean'])
         y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))
         
         # Color by significance and enrichment
@@ -467,7 +471,7 @@ def create_univariate_visualizations(test_results, output_dir):
                    label=f'Bonferroni p = {bonferroni_threshold:.2e}')
         plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
         
-        plt.xlabel('log2(Odds Ratio)\n← No Cancer enriched | Cancer enriched →')
+        plt.xlabel('log2(Odds Ratio) - capped at 1000\n← No Cancer enriched | Cancer enriched →')
         plt.ylabel('-log10(p-value)')
         plt.title('Volcano Plot: Cluster-Diagnosis Associations (Univariate)')
         plt.grid(True, alpha=0.3)
@@ -481,17 +485,28 @@ def create_univariate_visualizations(test_results, output_dir):
     plt.figure(figsize=(10, max(8, len(test_results) * 0.3)))
     
     # Sort by odds ratio
-    plot_data = test_results.sort_values('odds_ratio', ascending=True)
+    plot_data = test_results.sort_values('odds_ratio', ascending=True).copy()
+    
+    # Handle infinite values - replace with a large value for sorting and calculations
+    plot_data['odds_ratio'].replace([np.inf, -np.inf], 1000, inplace=True)
+    
+    # Cap (clip) values for better visualization
+    OR_max_display = 100  # Adjustable value - 100 is already a very strong effect
+    plot_data['odds_ratio_display'] = plot_data['odds_ratio'].clip(upper=OR_max_display)
+    
+    # Re-sort after handling infinite values
+    plot_data = plot_data.sort_values('odds_ratio_display', ascending=True)
     
     y_positions = range(len(plot_data))
     colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
               for enriched in plot_data['enriched_in']]
     
-    plt.barh(y_positions, plot_data['odds_ratio'], color=colors, alpha=0.7, edgecolor='black')
+    # Use the display column for the graph
+    plt.barh(y_positions, plot_data['odds_ratio_display'], color=colors, alpha=0.7, edgecolor='black')
     plt.axvline(x=1, color='black', linestyle='--', alpha=0.7, label='OR = 1 (no effect)')
     
-    plt.yticks(y_positions, [f"Cluster {cid}" for cid in plot_data['global_cluster_id']])
-    plt.xlabel('Odds Ratio')
+    plt.yticks(y_positions, [f"Cluster {int(cid)}" for cid in plot_data['global_cluster_id']])
+    plt.xlabel('Odds Ratio (log scale, capped at 100 for display)')
     plt.ylabel('Cluster')
     plt.title('Odds Ratios for Cluster-Diagnosis Associations')
     plt.xscale('log')
@@ -499,12 +514,20 @@ def create_univariate_visualizations(test_results, output_dir):
     
     # Add significance markers
     for i, (_, row) in enumerate(plot_data.iterrows()):
+        # Use the display value to place text correctly
         if row['significant_bonferroni']:
-            plt.text(row['odds_ratio'] * 1.1, i, '***', ha='left', va='center', fontweight='bold')
+            plt.text(row['odds_ratio_display'] * 1.1, i, '***', ha='left', va='center', fontweight='bold')
         elif row['significant_fdr']:
-            plt.text(row['odds_ratio'] * 1.1, i, '**', ha='left', va='center', fontweight='bold')
+            plt.text(row['odds_ratio_display'] * 1.1, i, '**', ha='left', va='center', fontweight='bold')
         elif row['significant']:
-            plt.text(row['odds_ratio'] * 1.1, i, '*', ha='left', va='center', fontweight='bold')
+            plt.text(row['odds_ratio_display'] * 1.1, i, '*', ha='left', va='center', fontweight='bold')
+    
+    # Add legend for capped values
+    max_original_or = plot_data['odds_ratio'].max()
+    if max_original_or > OR_max_display:
+        plt.text(0.02, 0.98, f'Note: {(plot_data["odds_ratio"] > OR_max_display).sum()} values capped at {OR_max_display}\n(max original OR: {max_original_or:.1f})', 
+                transform=plt.gca().transAxes, verticalalignment='top', 
+                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
     
     plt.tight_layout()
     plt.savefig(Path(output_dir) / 'odds_ratio_forest_plot.png', dpi=150, bbox_inches='tight')
