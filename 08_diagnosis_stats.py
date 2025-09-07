@@ -810,7 +810,29 @@ def perform_shap_analysis(df, output_dir):
         print("Not enough samples in both classes for SHAP analysis")
         return None
 
-    # 2. Entraîner un modèle XGBoost (plus puissant pour les interactions)
+    # --- ÉTAPE CRUCIALE : SÉPARATION DES DONNÉES ---
+    # On sépare les lames en un ensemble d'entraînement et un de test
+    # stratify=y_slides est important pour garder la même proportion de cancer/no_cancer dans les deux sets
+    from sklearn.model_selection import train_test_split
+    
+    # Check if we have enough samples for stratified split (minimum 2 per class)
+    if cancer_count < 4 or no_cancer_count < 4:
+        print("Not enough samples for stratified train/test split - using all data (no split)")
+        X_train, X_test = X_slides, X_slides
+        y_train, y_test = y_slides, y_slides
+        print(f"Using all {X_slides.shape[0]} slides (no train/test split due to small sample size)")
+    else:
+        X_train, X_test, y_train, y_test = train_test_split(
+            X_slides, y_slides, 
+            test_size=0.2,       # 20% pour le test
+            random_state=42,     # Pour la reproductibilité
+            stratify=y_slides    # Garde la même proportion cancer/no_cancer
+        )
+        
+        print(f"Training set: {X_train.shape[0]} slides (Cancer: {y_train.sum()}, No cancer: {(y_train == 0).sum()})")
+        print(f"Test set:     {X_test.shape[0]} slides (Cancer: {y_test.sum()}, No cancer: {(y_test == 0).sum()})")
+
+    # 2. Entraîner un modèle XGBoost UNIQUEMENT sur le set d'entraînement
     try:
         # Try GPU acceleration first, fallback to CPU if GPU not available
         try:
@@ -822,7 +844,7 @@ def perform_shap_analysis(df, output_dir):
                 random_state=42, 
                 n_estimators=100
             )
-            model.fit(X_slides, y_slides)
+            model.fit(X_train, y_train)  # <- Utilise X_train, y_train
             print("XGBoost trained successfully on GPU")
         except Exception as gpu_error:
             print(f"GPU training failed ({gpu_error}), falling back to CPU...")
@@ -832,23 +854,49 @@ def perform_shap_analysis(df, output_dir):
                 random_state=42, 
                 n_estimators=100
             )
-            model.fit(X_slides, y_slides)
+            model.fit(X_train, y_train)  # <- Utilise X_train, y_train
             print("XGBoost trained successfully on CPU")
         
-        # Get model performance
-        y_pred_proba = model.predict_proba(X_slides)[:, 1]
-        auc_score = roc_auc_score(y_slides, y_pred_proba)
-        print(f"XGBoost model AUC: {auc_score:.3f}")
+        # --- ÉVALUATION HONNÊTE ---
+        # Évaluer la performance sur le set de test (données inconnues)
+        if X_train is not X_test:  # Only if we actually have a separate test set
+            y_pred_proba_test = model.predict_proba(X_test)[:, 1]
+            auc_score_test = roc_auc_score(y_test, y_pred_proba_test)
+            print(f"XGBoost model AUC on TEST set: {auc_score_test:.3f}")  # <- C'est cette métrique qui compte !
+            
+            # Also show training performance for comparison
+            y_pred_proba_train = model.predict_proba(X_train)[:, 1]
+            auc_score_train = roc_auc_score(y_train, y_pred_proba_train)
+            print(f"XGBoost model AUC on TRAIN set: {auc_score_train:.3f} (for comparison)")
+            
+            auc_score = auc_score_test  # Use test AUC as the main metric
+        else:
+            # Fallback when no split was possible
+            y_pred_proba = model.predict_proba(X_slides)[:, 1]
+            auc_score = roc_auc_score(y_slides, y_pred_proba)
+            print(f"XGBoost model AUC (no train/test split): {auc_score:.3f}")
         
     except Exception as e:
         print(f"Error training XGBoost model: {e}")
         return None
     
-    # 3. Calculer les valeurs SHAP
+    # 3. Calculer les valeurs SHAP sur l'ensemble de test
+    # C'est souvent plus intéressant de les analyser sur le test set pour comprendre
+    # comment le modèle généralise
     try:
         explainer = shap.TreeExplainer(model)
-        shap_values = explainer(X_slides)
-        print("SHAP values computed successfully")
+        if X_train is not X_test:
+            shap_values = explainer(X_test)
+            print(f"SHAP values computed successfully on test set ({X_test.shape[0]} slides)")
+            # Use test set for analysis
+            X_analysis = X_test
+            y_analysis = y_test
+        else:
+            shap_values = explainer(X_slides)
+            print("SHAP values computed successfully on all data (no train/test split)")
+            # Use all data for analysis
+            X_analysis = X_slides
+            y_analysis = y_slides
     except Exception as e:
         print(f"Error computing SHAP values: {e}")
         return None
@@ -861,7 +909,7 @@ def perform_shap_analysis(df, output_dir):
     print("Generating SHAP summary plot...")
     try:
         plt.figure(figsize=(12, 8))
-        shap.summary_plot(shap_values, X_slides, show=False, max_display=20)
+        shap.summary_plot(shap_values, X_analysis, show=False, max_display=20)
         plt.tight_layout()
         plt.savefig(output_path / 'shap_summary_plot.png', dpi=150, bbox_inches='tight')
         plt.close()
@@ -872,22 +920,22 @@ def perform_shap_analysis(df, output_dir):
     # --- GRAPHIQUE 2 : Le Force Plot (Un graphique par patient) ---
     print("Generating SHAP force plots for example slides...")
     
-    # On prend 5 exemples de cancer et 5 de non-cancer
+    # On prend 5 exemples de cancer et 5 de non-cancer du test set
     try:
-        cancer_slides = y_slides[y_slides == 1].index[:5]
-        no_cancer_slides = y_slides[y_slides == 0].index[:5]
+        cancer_slides = y_analysis[y_analysis == 1].index[:5]
+        no_cancer_slides = y_analysis[y_analysis == 0].index[:5]
         example_slides = list(cancer_slides) + list(no_cancer_slides)
 
         for slide_name in example_slides:
             try:
-                slide_idx = X_slides.index.get_loc(slide_name)
-                diagnosis = 'cancer' if y_slides.iloc[slide_idx] == 1 else 'no_cancer'
+                slide_idx = X_analysis.index.get_loc(slide_name)
+                diagnosis = 'cancer' if y_analysis.iloc[slide_idx] == 1 else 'no_cancer'
                 
                 plt.figure(figsize=(14, 6))
                 # Le force plot explique la prédiction pour UNE SEULE lame
                 shap.force_plot(explainer.expected_value, 
                                shap_values.values[slide_idx,:], 
-                               X_slides.iloc[slide_idx,:], 
+                               X_analysis.iloc[slide_idx,:], 
                                matplotlib=True, 
                                show=False)
                 
@@ -916,7 +964,7 @@ def perform_shap_analysis(df, output_dir):
         
         # Calculate mean absolute SHAP values for each feature
         mean_shap_values = np.abs(shap_values.values).mean(axis=0)
-        feature_names = X_slides.columns
+        feature_names = X_analysis.columns
         
         # Sort by importance
         importance_order = np.argsort(mean_shap_values)[::-1][:20]  # Top 20
@@ -952,7 +1000,7 @@ def perform_shap_analysis(df, output_dir):
         
         # Use hierarchical clustering on SHAP values
         linkage_matrix = linkage(shap_matrix, method='ward')
-        clustering = AgglomerativeClustering(n_clusters=min(10, len(X_slides)//10), linkage='ward')
+        clustering = AgglomerativeClustering(n_clusters=min(10, len(X_analysis)//10), linkage='ward')
         cluster_labels = clustering.fit_predict(shap_matrix)
         
         # Order slides by cluster and within-cluster similarity
@@ -968,7 +1016,7 @@ def perform_shap_analysis(df, output_dir):
                 cluster_order.extend(cluster_indices)
         
         # Create the global force plot visualization
-        fig, ax = plt.subplots(figsize=(max(20, len(X_slides) * 0.1), 12))
+        fig, ax = plt.subplots(figsize=(max(20, len(X_analysis) * 0.1), 12))
         
         # Colors for positive (red) and negative (blue) SHAP values
         pos_color = '#ff6b6b'
@@ -1004,7 +1052,7 @@ def perform_shap_analysis(df, output_dir):
         # Styling
         ax.set_xlabel('Slides (ordered by explanation similarity)', fontsize=12)
         ax.set_ylabel('SHAP Value (Prediction Impact)', fontsize=12)
-        ax.set_title(f'Clustered Global SHAP Force Plot\n{len(X_slides)} slides ordered by explanation similarity', 
+        ax.set_title(f'Clustered Global SHAP Force Plot\n{len(X_analysis)} slides ordered by explanation similarity', 
                     fontsize=14, pad=20)
         
         # Add legend
@@ -1019,7 +1067,7 @@ def perform_shap_analysis(df, output_dir):
         # Add diagnosis color bar at the bottom
         diagnosis_colors = []
         for slide_idx in cluster_order:
-            if y_slides.iloc[slide_idx] == 1:
+            if y_analysis.iloc[slide_idx] == 1:
                 diagnosis_colors.append('#c85450')  # Cancer - red
             else:
                 diagnosis_colors.append('#5a8fc4')  # No cancer - blue
@@ -1044,7 +1092,7 @@ def perform_shap_analysis(df, output_dir):
     print("Generating SHAP waterfall plots for extreme prediction cases...")
     try:
         # Get predictions to find most extreme cases
-        predictions = model.predict_proba(X_slides)[:, 1]
+        predictions = model.predict_proba(X_analysis)[:, 1]
         
         # Find most confident cancer and no-cancer predictions
         most_cancer_idx = np.argmax(predictions)
@@ -1067,13 +1115,13 @@ def perform_shap_analysis(df, output_dir):
                 shap.waterfall_plot(shap.Explanation(
                     values=shap_values.values[idx],
                     base_values=explainer.expected_value,
-                    data=X_slides.iloc[idx].values,
-                    feature_names=X_slides.columns.tolist()
+                    data=X_analysis.iloc[idx].values,
+                    feature_names=X_analysis.columns.tolist()
                 ), max_display=15, show=False)
                 
-                slide_name = X_slides.index[idx]
+                slide_name = X_analysis.index[idx]
                 prediction = predictions[idx]
-                actual = 'cancer' if y_slides.iloc[idx] == 1 else 'no_cancer'
+                actual = 'cancer' if y_analysis.iloc[idx] == 1 else 'no_cancer'
                 
                 plt.title(f'SHAP Waterfall: {case_name}\nSlide: {slide_name} | Prediction: {prediction:.3f} | Actual: {actual}', 
                          fontsize=12, pad=20)
@@ -1095,6 +1143,12 @@ def perform_shap_analysis(df, output_dir):
         'shap_values': shap_values,
         'X_slides': X_slides,
         'y_slides': y_slides,
+        'X_train': X_train,
+        'X_test': X_test,
+        'y_train': y_train,
+        'y_test': y_test,
+        'X_analysis': X_analysis,
+        'y_analysis': y_analysis,
         'auc_score': auc_score
     }
 
