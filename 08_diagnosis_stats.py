@@ -810,7 +810,7 @@ def perform_shap_analysis(df, output_dir):
         print("Not enough samples in both classes for SHAP analysis")
         return None
 
-    # --- ÉTAPE CRUCIALE : SÉPARATION DES DONNÉES ---
+    # --- SÉPARATION DES DONNÉES ---
     # On sépare les lames en un ensemble d'entraînement et un de test
     # stratify=y_slides est important pour garder la même proportion de cancer/no_cancer dans les deux sets
     from sklearn.model_selection import train_test_split
@@ -824,7 +824,7 @@ def perform_shap_analysis(df, output_dir):
     else:
         X_train, X_test, y_train, y_test = train_test_split(
             X_slides, y_slides, 
-            test_size=0.2,       # 20% pour le test
+            test_size=0.4,
             random_state=42,     # Pour la reproductibilité
             stratify=y_slides    # Garde la même proportion cancer/no_cancer
         )
@@ -857,7 +857,7 @@ def perform_shap_analysis(df, output_dir):
             model.fit(X_train, y_train)  # <- Utilise X_train, y_train
             print("XGBoost trained successfully on CPU")
         
-        # --- ÉVALUATION HONNÊTE ---
+        # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
         if X_train is not X_test:  # Only if we actually have a separate test set
             y_pred_proba_test = model.predict_proba(X_test)[:, 1]
@@ -989,102 +989,122 @@ def perform_shap_analysis(df, output_dir):
         print(f"Error creating SHAP feature importance plot: {e}")
     
     # --- GRAPHIQUE 4 : Clustered Global SHAP Force Plot ---
-    print("Generating clustered global SHAP force plot for all slides...")
+    print("Generating clustered global SHAP force plots...")
+    
+    def create_clustered_force_plot(shap_vals, X_data, y_data, title_suffix, filename_suffix):
+        """Helper function to create clustered force plot"""
+        try:
+            from sklearn.cluster import AgglomerativeClustering
+            from scipy.cluster.hierarchy import dendrogram, linkage
+            
+            print(f"  Creating {title_suffix} plot...")
+            shap_matrix = shap_vals.values  # Shape: (n_slides, n_features)
+            
+            # Use hierarchical clustering on SHAP values
+            linkage_matrix = linkage(shap_matrix, method='ward')
+            clustering = AgglomerativeClustering(n_clusters=min(10, len(X_data)//10), linkage='ward')
+            cluster_labels = clustering.fit_predict(shap_matrix)
+            
+            # Order slides by cluster and within-cluster similarity
+            cluster_order = []
+            for cluster_id in range(max(cluster_labels) + 1):
+                cluster_indices = np.where(cluster_labels == cluster_id)[0]
+                if len(cluster_indices) > 1:
+                    # Sub-cluster within each cluster for better ordering
+                    sub_linkage = linkage(shap_matrix[cluster_indices], method='ward')
+                    sub_order = dendrogram(sub_linkage, no_plot=True)['leaves']
+                    cluster_order.extend(cluster_indices[sub_order])
+                else:
+                    cluster_order.extend(cluster_indices)
+            
+            # Create the global force plot visualization
+            fig, ax = plt.subplots(figsize=(max(20, len(X_data) * 0.1), 12))
+            
+            # Colors for positive (red) and negative (blue) SHAP values
+            pos_color = '#ff6b6b'
+            neg_color = '#4ecdc4'
+            
+            # Base line (expected value)
+            base_value = explainer.expected_value
+            ax.axhline(y=base_value, color='black', linestyle='-', alpha=0.3, linewidth=1)
+            
+            # Plot each slide as a vertical stack
+            x_positions = np.arange(len(cluster_order))
+            
+            for i, slide_idx in enumerate(cluster_order):
+                slide_shap = shap_vals.values[slide_idx]
+                slide_prediction = base_value + np.sum(slide_shap)
+                
+                # Sort features by absolute SHAP value for this slide
+                feature_importance = np.argsort(np.abs(slide_shap))[::-1]
+                
+                # Create stacked bars for SHAP values
+                cumulative = base_value
+                for feat_idx in feature_importance:
+                    shap_val = slide_shap[feat_idx]
+                    if abs(shap_val) > 0.001:  # Only show significant contributions
+                        color = pos_color if shap_val > 0 else neg_color
+                        ax.bar(i, abs(shap_val), bottom=cumulative if shap_val > 0 else cumulative + shap_val,
+                              color=color, alpha=0.7, width=0.8, edgecolor='white', linewidth=0.1)
+                        cumulative += shap_val
+                
+                # Mark final prediction
+                ax.plot(i, slide_prediction, 'o', color='white', markersize=2, markeredgecolor='black', markeredgewidth=0.5)
+            
+            # Styling
+            ax.set_xlabel('Slides (ordered by explanation similarity)', fontsize=12)
+            ax.set_ylabel('SHAP Value (Prediction Impact)', fontsize=12)
+            ax.set_title(f'Clustered Global SHAP Force Plot - {title_suffix}\n{len(X_data)} slides ordered by explanation similarity', 
+                        fontsize=14, pad=20)
+            
+            # Add legend
+            from matplotlib.patches import Patch
+            legend_elements = [
+                Patch(facecolor=pos_color, alpha=0.7, label='Positive SHAP (→ Cancer)'),
+                Patch(facecolor=neg_color, alpha=0.7, label='Negative SHAP (→ No Cancer)'),
+                plt.Line2D([0], [0], color='black', alpha=0.3, label=f'Expected Value ({base_value:.3f})')
+            ]
+            ax.legend(handles=legend_elements, loc='upper right')
+            
+            # Add diagnosis color bar at the bottom
+            diagnosis_colors = []
+            for slide_idx in cluster_order:
+                if y_data.iloc[slide_idx] == 1:
+                    diagnosis_colors.append('#c85450')  # Cancer - red
+                else:
+                    diagnosis_colors.append('#5a8fc4')  # No cancer - blue
+            
+            # Create diagnosis indicator
+            for i, color in enumerate(diagnosis_colors):
+                ax.bar(i, 0.02 * (ax.get_ylim()[1] - ax.get_ylim()[0]), 
+                      bottom=ax.get_ylim()[0], color=color, alpha=0.8, width=0.8)
+            
+            ax.grid(True, alpha=0.3, axis='y')
+            plt.tight_layout()
+            plt.savefig(output_path / f'shap_clustered_global_force_plot_{filename_suffix}.png', dpi=150, bbox_inches='tight')
+            plt.close()
+            print(f"    • {title_suffix} force plot saved")
+            
+        except Exception as e:
+            print(f"    Error creating {title_suffix} force plot: {e}")
+            import traceback
+            traceback.print_exc()
+    
     try:
-        from sklearn.cluster import AgglomerativeClustering
-        from scipy.cluster.hierarchy import dendrogram, linkage
-        
-        # Cluster slides by their SHAP value similarity
-        print("  Clustering slides by SHAP explanation similarity...")
-        shap_matrix = shap_values.values  # Shape: (n_slides, n_features)
-        
-        # Use hierarchical clustering on SHAP values
-        linkage_matrix = linkage(shap_matrix, method='ward')
-        clustering = AgglomerativeClustering(n_clusters=min(10, len(X_analysis)//10), linkage='ward')
-        cluster_labels = clustering.fit_predict(shap_matrix)
-        
-        # Order slides by cluster and within-cluster similarity
-        cluster_order = []
-        for cluster_id in range(max(cluster_labels) + 1):
-            cluster_indices = np.where(cluster_labels == cluster_id)[0]
-            if len(cluster_indices) > 1:
-                # Sub-cluster within each cluster for better ordering
-                sub_linkage = linkage(shap_matrix[cluster_indices], method='ward')
-                sub_order = dendrogram(sub_linkage, no_plot=True)['leaves']
-                cluster_order.extend(cluster_indices[sub_order])
-            else:
-                cluster_order.extend(cluster_indices)
-        
-        # Create the global force plot visualization
-        fig, ax = plt.subplots(figsize=(max(20, len(X_analysis) * 0.1), 12))
-        
-        # Colors for positive (red) and negative (blue) SHAP values
-        pos_color = '#ff6b6b'
-        neg_color = '#4ecdc4'
-        
-        # Base line (expected value)
-        base_value = explainer.expected_value
-        ax.axhline(y=base_value, color='black', linestyle='-', alpha=0.3, linewidth=1)
-        
-        # Plot each slide as a vertical stack
-        x_positions = np.arange(len(cluster_order))
-        
-        for i, slide_idx in enumerate(cluster_order):
-            slide_shap = shap_values.values[slide_idx]
-            slide_prediction = base_value + np.sum(slide_shap)
+        # 1. Create force plot for TEST SET (if we have a separate test set)
+        if X_train is not X_test:
+            create_clustered_force_plot(shap_values, X_analysis, y_analysis, "Test Set", "test_set")
             
-            # Sort features by absolute SHAP value for this slide
-            feature_importance = np.argsort(np.abs(slide_shap))[::-1]
-            
-            # Create stacked bars for SHAP values
-            cumulative = base_value
-            for feat_idx in feature_importance:
-                shap_val = slide_shap[feat_idx]
-                if abs(shap_val) > 0.001:  # Only show significant contributions
-                    color = pos_color if shap_val > 0 else neg_color
-                    ax.bar(i, abs(shap_val), bottom=cumulative if shap_val > 0 else cumulative + shap_val,
-                          color=color, alpha=0.7, width=0.8, edgecolor='white', linewidth=0.1)
-                    cumulative += shap_val
-            
-            # Mark final prediction
-            ax.plot(i, slide_prediction, 'o', color='white', markersize=2, markeredgecolor='black', markeredgewidth=0.5)
-        
-        # Styling
-        ax.set_xlabel('Slides (ordered by explanation similarity)', fontsize=12)
-        ax.set_ylabel('SHAP Value (Prediction Impact)', fontsize=12)
-        ax.set_title(f'Clustered Global SHAP Force Plot\n{len(X_analysis)} slides ordered by explanation similarity', 
-                    fontsize=14, pad=20)
-        
-        # Add legend
-        from matplotlib.patches import Patch
-        legend_elements = [
-            Patch(facecolor=pos_color, alpha=0.7, label='Positive SHAP (→ Cancer)'),
-            Patch(facecolor=neg_color, alpha=0.7, label='Negative SHAP (→ No Cancer)'),
-            plt.Line2D([0], [0], color='black', alpha=0.3, label=f'Expected Value ({base_value:.3f})')
-        ]
-        ax.legend(handles=legend_elements, loc='upper right')
-        
-        # Add diagnosis color bar at the bottom
-        diagnosis_colors = []
-        for slide_idx in cluster_order:
-            if y_analysis.iloc[slide_idx] == 1:
-                diagnosis_colors.append('#c85450')  # Cancer - red
-            else:
-                diagnosis_colors.append('#5a8fc4')  # No cancer - blue
-        
-        # Create diagnosis indicator
-        for i, color in enumerate(diagnosis_colors):
-            ax.bar(i, 0.02 * (ax.get_ylim()[1] - ax.get_ylim()[0]), 
-                  bottom=ax.get_ylim()[0], color=color, alpha=0.8, width=0.8)
-        
-        ax.grid(True, alpha=0.3, axis='y')
-        plt.tight_layout()
-        plt.savefig(output_path / 'shap_clustered_global_force_plot.png', dpi=150, bbox_inches='tight')
-        plt.close()
-        print("  • Clustered global SHAP force plot saved")
+            # 2. Create force plot for ALL DATA (compute SHAP for entire dataset)
+            print("  Computing SHAP values for entire dataset...")
+            shap_values_all = explainer(X_slides)
+            create_clustered_force_plot(shap_values_all, X_slides, y_slides, "All Data", "all_data")
+        else:
+            # If no split was made, just create one plot
+            create_clustered_force_plot(shap_values, X_analysis, y_analysis, "All Data (No Split)", "all_data")
 
     except Exception as e:
-        print(f"Error creating clustered global force plot: {e}")
+        print(f"Error creating clustered global force plots: {e}")
         import traceback
         traceback.print_exc()
     
@@ -1242,7 +1262,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
         if SHAP_AVAILABLE:
             print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
-            print(f"  • shap_clustered_global_force_plot.png - Clustered global SHAP force plot (all slides)")
+            print(f"  • shap_clustered_global_force_plot_test_set.png - Clustered global SHAP force plot (test set)")
+            print(f"  • shap_clustered_global_force_plot_all_data.png - Clustered global SHAP force plot (all data)")
             print(f"  • shap_waterfall_*.png - SHAP waterfall plots for extreme cases")
             print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
