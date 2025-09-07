@@ -842,7 +842,8 @@ def perform_shap_analysis(df, output_dir):
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42, 
-                n_estimators=100,
+                n_estimators=250,
+                learning_rate=0.01,
                 max_depth=4
             )
             model.fit(X_train, y_train)  # <- Utilise X_train, y_train
@@ -852,8 +853,9 @@ def perform_shap_analysis(df, output_dir):
             model = xgboost.XGBClassifier(
                 use_label_encoder=False, 
                 eval_metric='logloss', 
-                random_state=42, 
-                n_estimators=100,
+                random_state=42,
+                learning_rate=0.01,
+                n_estimators=250,
                 max_depth=4
             )
             model.fit(X_train, y_train)  # <- Utilise X_train, y_train
