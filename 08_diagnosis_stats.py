@@ -824,7 +824,7 @@ def perform_shap_analysis(df, output_dir):
     else:
         X_train, X_test, y_train, y_test = train_test_split(
             X_slides, y_slides, 
-            test_size=0.4,
+            test_size=0.2,
             random_state=42,     # Pour la reproductibilité
             stratify=y_slides    # Garde la même proportion cancer/no_cancer
         )
