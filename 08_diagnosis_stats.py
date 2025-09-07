@@ -842,7 +842,8 @@ def perform_shap_analysis(df, output_dir):
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42, 
-                n_estimators=100
+                n_estimators=100,
+                max_depth=4
             )
             model.fit(X_train, y_train)  # <- Utilise X_train, y_train
             print("XGBoost trained successfully on GPU")
@@ -852,7 +853,8 @@ def perform_shap_analysis(df, output_dir):
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42, 
-                n_estimators=100
+                n_estimators=100,
+                max_depth=4
             )
             model.fit(X_train, y_train)  # <- Utilise X_train, y_train
             print("XGBoost trained successfully on CPU")
