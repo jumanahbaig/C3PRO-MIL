@@ -110,6 +110,13 @@ try:
 except ImportError:
     PLOTLY_AVAILABLE = False
 
+# Matplotlib for 3D visualization
+try:
+    from mpl_toolkits.mplot3d import Axes3D
+    MATPLOTLIB_3D_AVAILABLE = True
+except ImportError:
+    MATPLOTLIB_3D_AVAILABLE = False
+
 # Glasbey for optimal color palettes (optional)
 try:
     import glasbey
@@ -607,7 +614,7 @@ def perform_global_leiden_clustering(adata, resolution, use_gpu=True):
         print(f"Clustering failed: {e}")
         raise
 
-def create_umap_visualization(adata, global_labels, output_dir, diversity_df=None, metadata_with_global=None):
+def create_umap_visualization(adata, global_labels, output_dir, diversity_df=None, metadata_with_global=None, args=None):
     """Create UMAP visualization using scanpy method with filtering"""
     
     print("Computing UMAP embedding...")
@@ -625,12 +632,13 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
         # Also create a standalone UMAP model for projection of new tiles
         try:
             from umap import UMAP
-            print("Creating standalone UMAP model for tile projection...")
+            n_components = 3 if hasattr(args, 'umap_3d') and args.umap_3d else 2
+            print(f"Creating standalone {n_components}D UMAP model for tile projection...")
             
             # Create UMAP model with same parameters as scanpy
             umap_model = UMAP(
                 n_neighbors=15,
-                n_components=2,
+                n_components=n_components,
                 metric='euclidean',
                 min_dist=0.5,  # scanpy default
                 spread=1.0,    # scanpy default
@@ -642,10 +650,22 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
             
             # Save the fitted UMAP model
             import pickle
-            umap_model_path = Path(output_dir) / 'umap_model.pkl'
+            umap_model_path = Path(output_dir) / f'umap_model_{n_components}d.pkl'
             with open(umap_model_path, 'wb') as f:
                 pickle.dump(umap_model, f)
-            print(f"UMAP model saved: {umap_model_path.name}")
+            print(f"{n_components}D UMAP model saved: {umap_model_path.name}")
+            
+            # Also save the 3D embedding coordinates if 3D
+            if n_components == 3:
+                umap_3d_coords = pd.DataFrame({
+                    'umap_x': umap_embedding[:, 0],
+                    'umap_y': umap_embedding[:, 1], 
+                    'umap_z': umap_embedding[:, 2],
+                    'global_cluster_id': global_labels
+                })
+                umap_3d_path = Path(output_dir) / 'umap_3d_coordinates.csv'
+                umap_3d_coords.to_csv(umap_3d_path, index=False)
+                print(f"3D UMAP coordinates saved: {umap_3d_path.name}")
             
         except ImportError:
             print("Warning: UMAP not available, cannot save model for projection")
@@ -762,12 +782,131 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
         coords_df.to_csv(Path(output_dir) / 'umap_coordinates.csv', index=False)
         
         print(f"UMAP visualization saved: {plot_path.name}")
+        
+        # Create 3D visualization if requested and model is available
+        if args and hasattr(args, 'umap_3d') and args.umap_3d:
+            create_3d_umap_visualization(output_dir, global_labels)
+        
         return umap_coords
         
     except Exception as e:
         print(f"UMAP visualization failed: {e}")
         print("Note: Make sure UMAP is installed: pip install umap-learn")
         return None
+
+def create_3d_umap_visualization(output_dir, global_labels):
+    """Create 3D UMAP visualization using saved 3D coordinates"""
+    
+    output_path = Path(output_dir)
+    umap_3d_file = output_path / 'umap_3d_coordinates.csv'
+    
+    if not umap_3d_file.exists():
+        print("Warning: 3D UMAP coordinates not found, skipping 3D visualization")
+        return
+    
+    try:
+        # Load 3D coordinates
+        umap_3d_df = pd.read_csv(umap_3d_file)
+        
+        unique_clusters = np.unique(global_labels)
+        n_clusters = len(unique_clusters)
+        
+        print(f"Creating 3D UMAP visualization for {n_clusters} clusters...")
+        
+        # Generate optimal color palette
+        custom_palette = create_optimal_cluster_palette(n_clusters)
+        
+        if PLOTLY_AVAILABLE:
+            # Create interactive 3D plot with Plotly
+            fig = go.Figure()
+            
+            if custom_palette and len(custom_palette) >= n_clusters:
+                # Use custom colors
+                for i, cluster_id in enumerate(unique_clusters):
+                    cluster_data = umap_3d_df[umap_3d_df['global_cluster_id'] == cluster_id]
+                    color = custom_palette[i % len(custom_palette)]
+                    
+                    fig.add_trace(go.Scatter3d(
+                        x=cluster_data['umap_x'],
+                        y=cluster_data['umap_y'], 
+                        z=cluster_data['umap_z'],
+                        mode='markers',
+                        marker=dict(
+                            size=2,
+                            color=color,
+                            opacity=0.8
+                        ),
+                        name=f'Cluster {cluster_id}',
+                        showlegend=(n_clusters <= 30)  # Only show legend for reasonable number of clusters
+                    ))
+            else:
+                # Use default plotly colors
+                fig.add_trace(go.Scatter3d(
+                    x=umap_3d_df['umap_x'],
+                    y=umap_3d_df['umap_y'],
+                    z=umap_3d_df['umap_z'],
+                    mode='markers',
+                    marker=dict(
+                        size=2,
+                        color=umap_3d_df['global_cluster_id'],
+                        colorscale='tab20',
+                        opacity=0.8,
+                        colorbar=dict(title="Cluster ID")
+                    ),
+                    showlegend=False
+                ))
+            
+            fig.update_layout(
+                title=f'Global Clustering 3D UMAP Visualization<br>{n_clusters} clusters, {len(umap_3d_df):,} tiles',
+                scene=dict(
+                    xaxis_title='UMAP 1',
+                    yaxis_title='UMAP 2',
+                    zaxis_title='UMAP 3'
+                ),
+                width=1000,
+                height=800
+            )
+            
+            # Save interactive HTML
+            html_path = output_path / 'global_clustering_umap_3d_interactive.html'
+            fig.write_html(str(html_path))
+            print(f"3D interactive UMAP saved: {html_path.name}")
+            
+        elif MATPLOTLIB_3D_AVAILABLE:
+            # Fallback to matplotlib 3D
+            fig = plt.figure(figsize=(12, 10))
+            ax = fig.add_subplot(111, projection='3d')
+            
+            if custom_palette and len(custom_palette) >= n_clusters:
+                for i, cluster_id in enumerate(unique_clusters):
+                    cluster_data = umap_3d_df[umap_3d_df['global_cluster_id'] == cluster_id]
+                    color = custom_palette[i % len(custom_palette)]
+                    ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], cluster_data['umap_z'],
+                             c=color, s=1.0, alpha=0.8, label=f'Cluster {cluster_id}')
+            else:
+                scatter = ax.scatter(umap_3d_df['umap_x'], umap_3d_df['umap_y'], umap_3d_df['umap_z'],
+                                   c=umap_3d_df['global_cluster_id'], s=1.0, alpha=0.8, cmap='tab20')
+                plt.colorbar(scatter, ax=ax, label='Cluster ID')
+            
+            ax.set_xlabel('UMAP 1')
+            ax.set_ylabel('UMAP 2') 
+            ax.set_zlabel('UMAP 3')
+            ax.set_title(f'Global Clustering 3D UMAP Visualization\n{n_clusters} clusters, {len(umap_3d_df):,} tiles')
+            
+            if custom_palette and n_clusters <= 30:
+                ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=6)
+            
+            plt.tight_layout()
+            static_path = output_path / 'global_clustering_umap_3d.png'
+            plt.savefig(static_path, dpi=150, bbox_inches='tight')
+            plt.close()
+            print(f"3D static UMAP saved: {static_path.name}")
+        
+        else:
+            print("Warning: No 3D visualization libraries available")
+            
+    except Exception as e:
+        print(f"3D UMAP visualization failed: {e}")
 
 
 
@@ -1293,6 +1432,7 @@ def main():
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
     parser.add_argument('--test-mode', action='store_true', help='Test mode: process only 10 slides (5 cancer + 5 no-cancer)')
     parser.add_argument('--harmony', action='store_true', help='Apply Harmony batch correction')
+    parser.add_argument('--umap-3d', action='store_true', help='Generate 3D UMAP instead of 2D (default: 2D)')
     
     args = parser.parse_args()
     
@@ -1330,7 +1470,7 @@ def main():
     diversity_df = analyze_slide_diversity(metadata_with_global, global_labels)
     
     # Step 5: Create UMAP visualization (with filtering)
-    umap_coords = create_umap_visualization(adata, global_labels, output_dir, diversity_df, metadata_with_global)
+    umap_coords = create_umap_visualization(adata, global_labels, output_dir, diversity_df, metadata_with_global, args)
     
     # Step 6: Skip diagnostic analysis (moved to separate script 08_diagnosis_stats.py)
     

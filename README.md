@@ -348,12 +348,15 @@ python 09_project_tiles_to_global_clusters.py \
 ##### Output Structure:
 ```
 tile_projection_results/
-├── projected_tiles.csv                        # Complete projection results
-├── assignment_confidence.csv                  # Confidence analysis per method
-├── projection_metadata.json                   # Method metrics and parameters
-├── tile_clustering_coordinates.csv            # 🆕 Clustering space coordinates for all tiles
-├── projected_tiles_umap_[method].png          # 🆕 UMAP 2D visualization
-└── umap_coordinates_all_tiles_[method].csv    # 🆕 UMAP coordinates (ALL tiles)
+├── projected_tiles.csv                            # Complete projection results
+├── assignment_confidence.csv                      # Confidence analysis per method
+├── projection_metadata.json                       # Method metrics and parameters
+├── tile_clustering_coordinates.csv                # 🆕 Clustering space coordinates for all tiles
+├── projected_tiles_umap_2d_[method].png           # 🆕 UMAP 2D visualization
+├── projected_tiles_umap_3d_[method].png           # 🆕 UMAP 3D static visualization (if --umap-3d)
+├── projected_tiles_umap_3d_interactive_[method].html  # 🆕 UMAP 3D interactive (if --umap-3d)
+├── umap_coordinates_all_tiles_2d_[method].csv     # 🆕 UMAP 2D coordinates (ALL tiles)
+└── umap_coordinates_all_tiles_3d_[method].csv     # 🆕 UMAP 3D coordinates (ALL tiles, if --umap-3d)
 ```
 
 ##### Key Metrics:
@@ -364,10 +367,12 @@ tile_projection_results/
 
 ##### New Visualization Features (🆕):
 - **Clustering Coordinates CSV**: Complete dataset with all tiles and their cluster assignments
-- **UMAP 2D Visualization**: Uses the **fitted UMAP model from global clustering**
+- **UMAP 2D/3D Visualization**: Uses the **fitted UMAP model from global clustering**
   - **UMAP Transform**: Projects new tiles using `umap_model.transform()` 
-  - **Same UMAP Space**: All tiles projected into the exact same 2D space as global clustering
-  - **Consistent Parameters**: figsize=(12,8), dpi=150, size=1.0, alpha=1.0
+  - **Same UMAP Space**: All tiles projected into the exact same space as global clustering
+  - **2D + 3D Support**: Choose between 2D (fast) or 3D (more informative) with `--umap-3d`
+  - **Interactive 3D**: Plotly-based interactive 3D visualization for exploration
+  - **Consistent Parameters**: figsize=(12,8), dpi=150, size=1.0/2.0, alpha=0.8/1.0
   - **Optimal Glasbey Palettes**: For many clusters (>30)
 - **Complete Coverage**: UMAP coordinates for ALL tiles (not just training samples)
 
@@ -386,6 +391,9 @@ pip install torch torchvision
 
 # For UMAP visualization (NEW!)
 pip install scanpy umap-learn matplotlib
+
+# For 3D interactive visualization (NEW!)
+pip install plotly
 
 # For optimal color palettes (optional)
 pip install glasbey
@@ -1144,21 +1152,23 @@ For questions and support:
        --gpu-mode
    
    # Phase 2: Simple global clustering with KNN + Leiden
-   # 🆕 Now saves fitted UMAP model for tile projection
+   # 🆕 Now saves fitted UMAP model (2D or 3D) for tile projection
    python 06_KNNLeiden_clustering_global.py \
        --phase1-dir phase1_results \
        --k-neighbors 40 \
        --resolution 0.3 \
-       --gpu-mode
+       --gpu-mode \
+       --umap-3d  # Optional: Generate 3D UMAP instead of 2D
    
    # Phase 3: Project all non-sampled tiles to global clusters (NEW! 🎯)
-   # 🆕 Uses fitted UMAP model from Phase 2 for consistent visualization
+   # 🆕 Uses fitted UMAP model from Phase 2 (2D or 3D matching)
    python 09_project_tiles_to_global_clusters.py \
        --phase1-dir phase1_results \
        --global-results global_clustering_results \
        --features-dir ./output/features/ \
        --method mlp \
-       --gpu-mode
+       --gpu-mode \
+       --umap-3d  # Optional: Use 3D UMAP (must match Phase 2)
    ```
 4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
 5. **Survival Analysis**: Run Step 5c for interactive survival outcome analysis with 50 tiles per cluster

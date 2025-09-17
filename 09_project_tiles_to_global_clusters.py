@@ -120,6 +120,21 @@ try:
 except ImportError:
     GLASBEY_AVAILABLE = False
 
+# Plotly for interactive 3D visualization (optional)
+try:
+    import plotly.graph_objects as go
+    import plotly.express as px
+    PLOTLY_AVAILABLE = True
+except ImportError:
+    PLOTLY_AVAILABLE = False
+
+# Matplotlib 3D (optional)
+try:
+    from mpl_toolkits.mplot3d import Axes3D
+    MATPLOTLIB_3D_AVAILABLE = True
+except ImportError:
+    MATPLOTLIB_3D_AVAILABLE = False
+
 class GPUMemoryManager:
     @staticmethod
     def cleanup_gpu_memory():
@@ -681,25 +696,41 @@ def create_clustering_coordinates_csv(projected_results, train_features, train_l
     print(f"Clustering coordinates saved: {coords_path.name}")
     return coordinates_df
 
-def load_global_umap_model(global_results_dir):
+def load_global_umap_model(global_results_dir, use_3d=False):
     """Load the fitted UMAP model from global clustering results"""
     
     global_results_path = Path(global_results_dir)
-    umap_model_path = global_results_path / 'umap_model.pkl'
+    
+    # Try to find the appropriate model file
+    if use_3d:
+        umap_model_path = global_results_path / 'umap_model_3d.pkl'
+        if not umap_model_path.exists():
+            print(f"Warning: 3D UMAP model not found at {umap_model_path}")
+            print("Trying to find 2D model instead...")
+            umap_model_path = global_results_path / 'umap_model_2d.pkl'
+    else:
+        # Try 2D first, then fallback to old naming
+        umap_model_path = global_results_path / 'umap_model_2d.pkl'
+        if not umap_model_path.exists():
+            umap_model_path = global_results_path / 'umap_model.pkl'  # Old naming
     
     if not umap_model_path.exists():
         print(f"Warning: UMAP model not found at {umap_model_path}")
-        return None
+        return None, 0
     
     try:
         import pickle
         with open(umap_model_path, 'rb') as f:
             umap_model = pickle.load(f)
-        print(f"Loaded UMAP model from: {umap_model_path.name}")
-        return umap_model
+        
+        # Detect dimensions from model
+        n_components = umap_model.n_components
+        print(f"Loaded {n_components}D UMAP model from: {umap_model_path.name}")
+        return umap_model, n_components
+        
     except Exception as e:
         print(f"Error loading UMAP model: {e}")
-        return None
+        return None, 0
 
 def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size=10000):
     """Project all tiles to UMAP space using the fitted model"""
@@ -735,38 +766,49 @@ def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size
         print(f"UMAP projection failed: {e}")
         return None
 
-def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name):
-    """Create UMAP 2D visualization using projected coordinates"""
+def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name, n_components=2):
+    """Create UMAP visualization using projected coordinates (2D or 3D)"""
     
     if all_umap_coords is None or not VISUALIZATION_AVAILABLE:
         print("Warning: Cannot create UMAP visualization")
         return None
     
-    print("Creating UMAP 2D visualization for projected tiles...")
+    print(f"Creating UMAP {n_components}D visualization for projected tiles...")
     start_time = time.time()
     
     try:
         unique_clusters = np.unique(projected_results['projected_global_cluster_id'].values)
         n_clusters = len(unique_clusters)
         
-        print(f"Creating UMAP visualization for {n_clusters} clusters, {len(all_umap_coords):,} tiles")
+        print(f"Creating {n_components}D UMAP visualization for {n_clusters} clusters, {len(all_umap_coords):,} tiles")
         
         # Create DataFrame with UMAP coordinates and cluster assignments
-        umap_df = pd.DataFrame({
+        umap_data = {
             'umap_x': all_umap_coords[:, 0],
             'umap_y': all_umap_coords[:, 1],
             'global_cluster_id': projected_results['projected_global_cluster_id'].values,
             'slide_name': projected_results['slide_name'].values
-        })
+        }
+        
+        if n_components >= 3:
+            umap_data['umap_z'] = all_umap_coords[:, 2]
+        
+        umap_df = pd.DataFrame(umap_data)
         
         # Save all UMAP coordinates
-        umap_coords_path = Path(output_dir) / f'umap_coordinates_all_tiles_{method_name}.csv'
+        suffix = '3d' if n_components >= 3 else '2d'
+        umap_coords_path = Path(output_dir) / f'umap_coordinates_all_tiles_{suffix}_{method_name}.csv'
         umap_df.to_csv(umap_coords_path, index=False)
         
         # Generate optimal color palette (same as global clustering)
         custom_palette = create_optimal_cluster_palette(n_clusters)
         
-        # Create plot with same style as global clustering
+        if n_components >= 3:
+            # Create 3D visualization
+            create_3d_visualization_projected(umap_df, unique_clusters, custom_palette, n_clusters, 
+                                            projected_results, method_name, output_dir)
+        
+        # Always create 2D visualization (using first 2 components)
         fig, ax = plt.subplots(1, 1, figsize=(12, 8))
         
         # Create scatter plot manually for better control
@@ -787,7 +829,8 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         
         # Set title matching global clustering style
         total_tiles = len(projected_results)
-        ax.set_title(f'Projected Tiles UMAP Visualization ({method_name.upper()})\n'
+        title_suffix = f" ({n_components}D projection)" if n_components >= 3 else ""
+        ax.set_title(f'Projected Tiles UMAP Visualization ({method_name.upper()}){title_suffix}\n'
                     f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
                     f'Using fitted UMAP model from global clustering')
         
@@ -803,7 +846,8 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
             pass
         
         plt.tight_layout()
-        plot_path = Path(output_dir) / f'projected_tiles_umap_{method_name}.png'
+        suffix = '3d' if n_components >= 3 else '2d'
+        plot_path = Path(output_dir) / f'projected_tiles_umap_{suffix}_{method_name}.png'
         plt.savefig(plot_path, dpi=150, bbox_inches='tight')
         plt.close()
         
@@ -817,6 +861,109 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         print(f"UMAP visualization failed: {e}")
         print("Note: Make sure scanpy and umap-learn are installed")
         return None
+
+def create_3d_visualization_projected(umap_df, unique_clusters, custom_palette, n_clusters, 
+                                    projected_results, method_name, output_dir):
+    """Create 3D UMAP visualization for projected tiles"""
+    
+    try:
+        total_tiles = len(projected_results)
+        
+        if PLOTLY_AVAILABLE:
+            # Create interactive 3D plot with Plotly
+            fig = go.Figure()
+            
+            if custom_palette and len(custom_palette) >= n_clusters:
+                # Use custom colors
+                for i, cluster_id in enumerate(unique_clusters):
+                    cluster_data = umap_df[umap_df['global_cluster_id'] == cluster_id]
+                    color = custom_palette[i % len(custom_palette)]
+                    
+                    fig.add_trace(go.Scatter3d(
+                        x=cluster_data['umap_x'],
+                        y=cluster_data['umap_y'], 
+                        z=cluster_data['umap_z'],
+                        mode='markers',
+                        marker=dict(
+                            size=2,
+                            color=color,
+                            opacity=0.8
+                        ),
+                        name=f'Cluster {cluster_id}',
+                        showlegend=(n_clusters <= 30)  # Only show legend for reasonable number of clusters
+                    ))
+            else:
+                # Use default plotly colors
+                fig.add_trace(go.Scatter3d(
+                    x=umap_df['umap_x'],
+                    y=umap_df['umap_y'],
+                    z=umap_df['umap_z'],
+                    mode='markers',
+                    marker=dict(
+                        size=2,
+                        color=umap_df['global_cluster_id'],
+                        colorscale='tab20',
+                        opacity=0.8,
+                        colorbar=dict(title="Cluster ID")
+                    ),
+                    showlegend=False
+                ))
+            
+            fig.update_layout(
+                title=f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})<br>'
+                      f'{n_clusters} clusters, {total_tiles:,} total tiles projected<br>'
+                      f'Using fitted 3D UMAP model from global clustering',
+                scene=dict(
+                    xaxis_title='UMAP 1',
+                    yaxis_title='UMAP 2',
+                    zaxis_title='UMAP 3'
+                ),
+                width=1000,
+                height=800
+            )
+            
+            # Save interactive HTML
+            html_path = Path(output_dir) / f'projected_tiles_umap_3d_interactive_{method_name}.html'
+            fig.write_html(str(html_path))
+            print(f"3D interactive UMAP saved: {html_path.name}")
+            
+        elif MATPLOTLIB_3D_AVAILABLE:
+            # Fallback to matplotlib 3D
+            fig = plt.figure(figsize=(12, 10))
+            ax = fig.add_subplot(111, projection='3d')
+            
+            if custom_palette and len(custom_palette) >= n_clusters:
+                for i, cluster_id in enumerate(unique_clusters):
+                    cluster_data = umap_df[umap_df['global_cluster_id'] == cluster_id]
+                    color = custom_palette[i % len(custom_palette)]
+                    ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], cluster_data['umap_z'],
+                             c=color, s=1.0, alpha=0.8, label=f'Cluster {cluster_id}')
+            else:
+                scatter = ax.scatter(umap_df['umap_x'], umap_df['umap_y'], umap_df['umap_z'],
+                                   c=umap_df['global_cluster_id'], s=1.0, alpha=0.8, cmap='tab20')
+                plt.colorbar(scatter, ax=ax, label='Cluster ID')
+            
+            ax.set_xlabel('UMAP 1')
+            ax.set_ylabel('UMAP 2') 
+            ax.set_zlabel('UMAP 3')
+            ax.set_title(f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})\n'
+                        f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
+                        f'Using fitted 3D UMAP model from global clustering')
+            
+            if custom_palette and n_clusters <= 30:
+                ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=6)
+            
+            plt.tight_layout()
+            static_path = Path(output_dir) / f'projected_tiles_umap_3d_{method_name}.png'
+            plt.savefig(static_path, dpi=150, bbox_inches='tight')
+            plt.close()
+            print(f"3D static UMAP saved: {static_path.name}")
+        
+        else:
+            print("Warning: No 3D visualization libraries available")
+            
+    except Exception as e:
+        print(f"3D UMAP visualization failed: {e}")
 
 def select_test_slides(csv_files, n_slides=5):
     """Select subset of slides for test mode"""
@@ -943,7 +1090,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
     umap_coords = None
     if all_features is not None:
         # Load the UMAP model from global clustering results
-        umap_model = load_global_umap_model(args.global_results)
+        umap_model, n_components = load_global_umap_model(args.global_results, args.umap_3d)
         
         if umap_model is not None:
             # Project all tiles to UMAP space
@@ -952,7 +1099,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
             
             # Create visualization
             umap_coords = create_umap_visualization_projected(projected_results, all_umap_coords, 
-                                                            args.global_results, output_path, args.method)
+                                                            args.global_results, output_path, args.method, n_components)
     
     # Summary statistics
     summary_stats = {
@@ -1038,6 +1185,9 @@ def main():
     # Filtering parameters
     parser.add_argument('--diagnostics', nargs='+', help='Filter diagnostics')
     parser.add_argument('--slides-subset', nargs='+', help='Filter slides')
+    
+    # UMAP parameters
+    parser.add_argument('--umap-3d', action='store_true', help='Use 3D UMAP instead of 2D (must match global clustering)')
     
     args = parser.parse_args()
     
