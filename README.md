@@ -286,7 +286,7 @@ After completing per-slide and global clustering, project all remaining tiles fr
 
 **3. MLP** (Slowest, Most Accurate)
 - Multi-Layer Perceptron neural network
-- Architecture: Input → 256 (ReLU, Dropout 0.3) → 128 → Output
+- Architecture: Input (1536D) → 256 (ReLU, Dropout 0.3) → 128 → Output
 - 70/15/15 train/val/test split with early stopping
 - Best for: Maximum accuracy, complex cluster boundaries
 
@@ -652,7 +652,7 @@ python 07_hdbscan_clustering_gpu.py \
 - **Replaces PCA**: Non-linear dimensionality reduction with UMAP
 - **GPU Accelerated**: cuML UMAP with automatic CPU fallback
 - **Configurable Parameters**: Components (0-128), neighbors (15-30), min_dist (0.1-1.0)
-- **Full Dimensional Support**: Set `--umap-components 0` to use full 1024D UNI2 features
+- **Full Dimensional Support**: Set `--umap-components 0` to use full 1536D features
 
 **🎯 Multiplicative Scoring (2024)**:
 - **LISI Priority**: Multiplicative ensures poor LISI = poor final score
@@ -673,7 +673,7 @@ python 07_hdbscan_clustering_gpu.py \
 - **Status Indicators**: ✅ Success, ❌ Failure with detailed error info
 
 **📊 UMAP Parameters:**
-- `--umap-components`: UMAP dimensions (default: 50, 0 for full 1024D)
+- `--umap-components`: UMAP dimensions (default: 50, 0 for full 1536D)
 - `--umap-neighbors`: Number of neighbors (default: 15)
 - `--umap-min-dist`: Minimum distance (default: 0.1)
 - `--umap-metric`: Distance metric (euclidean, manhattan, correlation)
