@@ -315,10 +315,12 @@ def select_test_slides(phase1_dir, target_cancer=5, target_no_cancer=5):
         slide_diagnostics = {}
         
         # Extract diagnostic categories from global index
-        diagnostic_categories = extract_diagnostic_from_metadata(global_tiles_df)
-        slide_diag_summary = global_tiles_df.groupby('slide_name').apply(
-            lambda x: diagnostic_categories[x.index].mode().iloc[0] if len(diagnostic_categories[x.index].mode()) > 0 else 'unknown'
-        )
+        if 'diagnostic_category' in global_tiles_df.columns:
+            slide_diag_summary = global_tiles_df.groupby('slide_name')['diagnostic_category'].first()
+        elif 'diagnostic' in global_tiles_df.columns:
+            slide_diag_summary = global_tiles_df.groupby('slide_name')['diagnostic'].first()
+        else:
+            slide_diag_summary = pd.Series(index=available_slides, data='unknown')
         
         for slide_name in available_slides:
             if slide_name in slide_diag_summary:
@@ -619,6 +621,36 @@ def create_umap_visualization(adata, global_labels, output_dir, diversity_df=Non
         
         # Use scanpy's UMAP implementation which leverages the neighbor graph
         sc.tl.umap(adata)
+        
+        # Also create a standalone UMAP model for projection of new tiles
+        try:
+            from umap import UMAP
+            print("Creating standalone UMAP model for tile projection...")
+            
+            # Create UMAP model with same parameters as scanpy
+            umap_model = UMAP(
+                n_neighbors=15,
+                n_components=2,
+                metric='euclidean',
+                min_dist=0.5,  # scanpy default
+                spread=1.0,    # scanpy default
+                random_state=42
+            )
+            
+            # Fit the model on the same data
+            umap_embedding = umap_model.fit_transform(adata.X)
+            
+            # Save the fitted UMAP model
+            import pickle
+            umap_model_path = Path(output_dir) / 'umap_model.pkl'
+            with open(umap_model_path, 'wb') as f:
+                pickle.dump(umap_model, f)
+            print(f"UMAP model saved: {umap_model_path.name}")
+            
+        except ImportError:
+            print("Warning: UMAP not available, cannot save model for projection")
+        except Exception as e:
+            print(f"Warning: Could not save UMAP model: {e}")
         
         umap_time = time.time() - start_time
         print(f"UMAP completed in {umap_time:.1f}s (scanpy)")

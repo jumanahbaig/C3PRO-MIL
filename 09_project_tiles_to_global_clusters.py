@@ -681,33 +681,87 @@ def create_clustering_coordinates_csv(projected_results, train_features, train_l
     print(f"Clustering coordinates saved: {coords_path.name}")
     return coordinates_df
 
-def create_umap_visualization_projected(projected_results, train_features, train_labels, output_dir, method_name):
-    """Create UMAP 2D visualization matching global clustering style"""
+def load_global_umap_model(global_results_dir):
+    """Load the fitted UMAP model from global clustering results"""
     
-    if not VISUALIZATION_AVAILABLE:
-        print("Warning: Visualization libraries not available, skipping UMAP generation")
+    global_results_path = Path(global_results_dir)
+    umap_model_path = global_results_path / 'umap_model.pkl'
+    
+    if not umap_model_path.exists():
+        print(f"Warning: UMAP model not found at {umap_model_path}")
+        return None
+    
+    try:
+        import pickle
+        with open(umap_model_path, 'rb') as f:
+            umap_model = pickle.load(f)
+        print(f"Loaded UMAP model from: {umap_model_path.name}")
+        return umap_model
+    except Exception as e:
+        print(f"Error loading UMAP model: {e}")
+        return None
+
+def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size=10000):
+    """Project all tiles to UMAP space using the fitted model"""
+    
+    if umap_model is None:
+        print("No UMAP model available for projection")
+        return None
+    
+    print(f"Projecting {len(all_features):,} tiles to UMAP space...")
+    start_time = time.time()
+    
+    try:
+        # Project all features in batches to manage memory
+        all_umap_coords = []
+        
+        for start_idx in tqdm(range(0, len(all_features), batch_size), desc="UMAP projection"):
+            end_idx = min(start_idx + batch_size, len(all_features))
+            batch_features = all_features[start_idx:end_idx]
+            
+            # Transform using the fitted UMAP model
+            batch_umap = umap_model.transform(batch_features)
+            all_umap_coords.append(batch_umap)
+        
+        # Combine all coordinates
+        umap_coords = np.vstack(all_umap_coords)
+        
+        projection_time = time.time() - start_time
+        print(f"UMAP projection completed in {projection_time:.1f}s")
+        
+        return umap_coords
+        
+    except Exception as e:
+        print(f"UMAP projection failed: {e}")
+        return None
+
+def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name):
+    """Create UMAP 2D visualization using projected coordinates"""
+    
+    if all_umap_coords is None or not VISUALIZATION_AVAILABLE:
+        print("Warning: Cannot create UMAP visualization")
         return None
     
     print("Creating UMAP 2D visualization for projected tiles...")
     start_time = time.time()
     
     try:
-        # Work with training data to create representative UMAP
         unique_clusters = np.unique(projected_results['projected_global_cluster_id'].values)
         n_clusters = len(unique_clusters)
         
-        print(f"Creating UMAP for {n_clusters} clusters using {len(train_features):,} training tiles")
+        print(f"Creating UMAP visualization for {n_clusters} clusters, {len(all_umap_coords):,} tiles")
         
-        # Create scanpy object with training data
-        adata = sc.AnnData(X=train_features.astype('float32'))
-        adata.obs['global_cluster_id'] = train_labels.astype(str)
-        adata.obs['global_cluster_id'] = adata.obs['global_cluster_id'].astype('category')
+        # Create DataFrame with UMAP coordinates and cluster assignments
+        umap_df = pd.DataFrame({
+            'umap_x': all_umap_coords[:, 0],
+            'umap_y': all_umap_coords[:, 1],
+            'global_cluster_id': projected_results['projected_global_cluster_id'].values,
+            'slide_name': projected_results['slide_name'].values
+        })
         
-        # Compute neighbors for UMAP (same parameters as global clustering)
-        sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
-        
-        # Compute UMAP
-        sc.tl.umap(adata)
+        # Save all UMAP coordinates
+        umap_coords_path = Path(output_dir) / f'umap_coordinates_all_tiles_{method_name}.csv'
+        umap_df.to_csv(umap_coords_path, index=False)
         
         # Generate optimal color palette (same as global clustering)
         custom_palette = create_optimal_cluster_palette(n_clusters)
@@ -715,49 +769,49 @@ def create_umap_visualization_projected(projected_results, train_features, train
         # Create plot with same style as global clustering
         fig, ax = plt.subplots(1, 1, figsize=(12, 8))
         
-        if custom_palette is not None:
-            # Use optimal Glasbey palette with appropriate legend settings
-            if n_clusters > 30:
-                # For many clusters, use legend on data
-                sc.pl.umap(adata, color='global_cluster_id', 
-                          palette=custom_palette, ax=ax, show=False, 
-                          size=1.0, alpha=1.0, frameon=False,
-                          legend_loc='on data', legend_fontsize=6)
-            else:
-                # For fewer clusters, use regular legend
-                sc.pl.umap(adata, color='global_cluster_id', 
-                          palette=custom_palette, ax=ax, show=False, 
-                          size=1.0, alpha=1.0, frameon=False)
+        # Create scatter plot manually for better control
+        if custom_palette is not None and len(custom_palette) >= n_clusters:
+            # Use custom palette
+            for i, cluster_id in enumerate(unique_clusters):
+                cluster_mask = umap_df['global_cluster_id'] == cluster_id
+                cluster_coords = umap_df[cluster_mask]
+                
+                color = custom_palette[i % len(custom_palette)]
+                ax.scatter(cluster_coords['umap_x'], cluster_coords['umap_y'], 
+                          c=color, s=1.0, alpha=1.0, label=f'Cluster {cluster_id}')
         else:
-            # Fallback to default scanpy colors
-            sc.pl.umap(adata, color='global_cluster_id', ax=ax, show=False, 
-                      size=1.0, alpha=1.0, frameon=False)
+            # Use default matplotlib colors
+            scatter = ax.scatter(umap_df['umap_x'], umap_df['umap_y'], 
+                               c=umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
+            plt.colorbar(scatter, ax=ax, label='Cluster ID')
         
         # Set title matching global clustering style
         total_tiles = len(projected_results)
         ax.set_title(f'Projected Tiles UMAP Visualization ({method_name.upper()})\n'
                     f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
-                    f'Based on {len(train_features):,} training tiles')
+                    f'Using fitted UMAP model from global clustering')
+        
+        ax.set_xlabel('UMAP 1')
+        ax.set_ylabel('UMAP 2')
+        ax.set_aspect('equal')
+        
+        # Add legend with appropriate settings
+        if custom_palette is not None and n_clusters <= 30:
+            ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=6)
+        elif n_clusters > 30:
+            # For many clusters, no legend to avoid clutter
+            pass
         
         plt.tight_layout()
         plot_path = Path(output_dir) / f'projected_tiles_umap_{method_name}.png'
         plt.savefig(plot_path, dpi=150, bbox_inches='tight')
         plt.close()
         
-        # Save UMAP coordinates
-        umap_coords_df = pd.DataFrame({
-            'umap_x': adata.obsm['X_umap'][:, 0],
-            'umap_y': adata.obsm['X_umap'][:, 1],
-            'global_cluster_id': train_labels
-        })
-        umap_coords_path = Path(output_dir) / f'umap_coordinates_{method_name}.csv'
-        umap_coords_df.to_csv(umap_coords_path, index=False)
-        
         umap_time = time.time() - start_time
         print(f"UMAP visualization completed in {umap_time:.1f}s")
         print(f"Saved: {plot_path.name} and {umap_coords_path.name}")
         
-        return adata.obsm['X_umap']
+        return all_umap_coords
         
     except Exception as e:
         print(f"UMAP visualization failed: {e}")
@@ -867,7 +921,7 @@ def calculate_assignment_confidence(projected_results, cluster_mapping, method):
     return confidence_df
 
 def save_projection_results(projected_results, confidence_df, output_dir, args, total_time, method_metrics=None, 
-                           train_features=None, train_labels=None):
+                           all_features=None):
     """Save projection results with coordinates and UMAP visualization"""
     
     print("Saving projection results...")
@@ -883,13 +937,22 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
         confidence_df.to_csv(output_path / 'assignment_confidence.csv', index=False)
     
     # Generate clustering coordinates CSV
-    coordinates_df = create_clustering_coordinates_csv(projected_results, train_features, train_labels, output_path)
+    coordinates_df = create_clustering_coordinates_csv(projected_results, None, None, output_path)
     
-    # Generate UMAP visualization
+    # Generate UMAP visualization using the fitted model from global clustering
     umap_coords = None
-    if train_features is not None and train_labels is not None:
-        umap_coords = create_umap_visualization_projected(projected_results, train_features, train_labels, 
-                                                        output_path, args.method)
+    if all_features is not None:
+        # Load the UMAP model from global clustering results
+        umap_model = load_global_umap_model(args.global_results)
+        
+        if umap_model is not None:
+            # Project all tiles to UMAP space
+            projected_labels = projected_results['projected_global_cluster_id'].values
+            all_umap_coords = project_tiles_to_umap(all_features, projected_labels, umap_model, args.batch_size)
+            
+            # Create visualization
+            umap_coords = create_umap_visualization_projected(projected_results, all_umap_coords, 
+                                                            args.global_results, output_path, args.method)
     
     # Summary statistics
     summary_stats = {
@@ -949,7 +1012,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
         print(f"  • tile_clustering_coordinates.csv - Clustering space coordinates")
     if umap_coords is not None:
         print(f"  • projected_tiles_umap_{args.method}.png - UMAP visualization")
-        print(f"  • umap_coordinates_{args.method}.csv - UMAP coordinates")
+        print(f"  • umap_coordinates_all_tiles_{args.method}.csv - UMAP coordinates (all tiles)")
 
 def main():
     parser = argparse.ArgumentParser(description="Project Non-Sampled Tiles to Global Clusters")
@@ -1050,6 +1113,7 @@ def main():
     
     # Step 4: Process slides and project tiles
     all_projected_results = []
+    all_features_for_umap = []  # Collect all features for UMAP projection
     
     for slide_idx, csv_info in enumerate(csv_files, 1):
         print(f"\n[{slide_idx}/{len(csv_files)}] Processing {csv_info['slide_name']}")
@@ -1079,11 +1143,12 @@ def main():
         metadata['projection_method'] = args.method
         
         all_projected_results.append(metadata)
+        all_features_for_umap.append(features)  # Store features for UMAP projection
         
         print(f"  Projected to {len(np.unique(projected_labels[projected_labels != -1]))} global clusters")
         
-        # Memory cleanup
-        del features, metadata
+        # Memory cleanup (but keep features for UMAP)
+        del metadata  # Keep features for now
         gc.collect()
         GPUMemoryManager.cleanup_gpu_memory()
     
@@ -1091,6 +1156,12 @@ def main():
     if all_projected_results:
         projected_results = pd.concat(all_projected_results, ignore_index=True)
         print(f"\nTotal tiles projected: {len(projected_results):,}")
+        
+        # Combine all features for UMAP projection
+        combined_features = None
+        if all_features_for_umap:
+            combined_features = np.vstack(all_features_for_umap)
+            print(f"Combined features for UMAP: {combined_features.shape}")
     else:
         print("Error: No tiles were successfully projected")
         sys.exit(1)
@@ -1101,15 +1172,8 @@ def main():
     # Step 7: Save results
     total_time = time.time() - total_start_time
     
-    # Pass training data for visualization (if available)
-    train_features_for_viz = None
-    train_labels_for_viz = None
-    if args.method in ['knn', 'mlp'] and 'train_features' in locals() and 'train_labels' in locals():
-        train_features_for_viz = train_features
-        train_labels_for_viz = train_labels
-    
     save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time, method_metrics,
-                          train_features_for_viz, train_labels_for_viz)
+                          combined_features)
     
     print(f"\nProjection completed!")
     print(f"Method: {args.method.upper()}")
