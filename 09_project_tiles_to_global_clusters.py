@@ -62,6 +62,8 @@ Dependencies:
     pip install numpy pandas scikit-learn tqdm
     pip install torch torchvision  # For MLP method
     pip install cupy-cuda12x cuml  # For GPU acceleration (optional)
+    pip install scanpy umap-learn matplotlib  # For UMAP visualization
+    pip install glasbey  # For optimal color palettes (optional)
 """
 
 import numpy as np
@@ -102,6 +104,22 @@ try:
 except ImportError:
     GPU_AVAILABLE = False
 
+# Visualization libraries
+import matplotlib.pyplot as plt
+try:
+    import scanpy as sc
+    from umap import UMAP
+    VISUALIZATION_AVAILABLE = True
+except ImportError:
+    VISUALIZATION_AVAILABLE = False
+
+# Optimal color palettes (optional)
+try:
+    import glasbey
+    GLASBEY_AVAILABLE = True
+except ImportError:
+    GLASBEY_AVAILABLE = False
+
 class GPUMemoryManager:
     @staticmethod
     def cleanup_gpu_memory():
@@ -119,6 +137,52 @@ class GPUMemoryManager:
                 gc.collect()
             except:
                 pass
+
+def create_optimal_cluster_palette(n_clusters):
+    """Create optimal color palette for cluster visualization"""
+    
+    if GLASBEY_AVAILABLE and n_clusters > 10:
+        print(f"Generating optimized Glasbey palette for {n_clusters} clusters...")
+        try:
+            # Generate optimal palette with glasbey
+            custom_palette = glasbey.create_palette(palette_size=n_clusters)
+            
+            # Convert to hex format for scanpy
+            hex_palette = []
+            for color in custom_palette:
+                if isinstance(color, str) and color.startswith('#'):
+                    # Color is already in hex format
+                    hex_palette.append(color)
+                elif isinstance(color, (list, tuple)) and len(color) >= 3:
+                    # Color is [r, g, b] or (r, g, b) - assume values are 0-1 range
+                    r, g, b = color[0], color[1], color[2]
+                    # Handle both 0-1 and 0-255 ranges
+                    if max(r, g, b) <= 1.0:
+                        hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    else:
+                        hex_color = '#%02x%02x%02x' % (int(r), int(g), int(b))
+                    hex_palette.append(hex_color)
+                elif hasattr(color, '__iter__') and len(color) >= 3:
+                    # Handle numpy arrays or other iterable formats
+                    color_list = list(color)
+                    r, g, b = color_list[0], color_list[1], color_list[2]
+                    # Handle both 0-1 and 0-255 ranges
+                    if max(r, g, b) <= 1.0:
+                        hex_color = '#%02x%02x%02x' % (int(r*255), int(g*255), int(b*255))
+                    else:
+                        hex_color = '#%02x%02x%02x' % (int(r), int(g), int(b))
+                    hex_palette.append(hex_color)
+                else:
+                    # Fallback to a default color
+                    hex_palette.append('#808080')
+            
+            return hex_palette
+            
+        except Exception as e:
+            print(f"Glasbey palette generation failed: {e}")
+            return None
+    else:
+        return None
 
 class MLPClassifier(nn.Module):
     """Multi-Layer Perceptron for tile classification"""
@@ -588,6 +652,118 @@ def project_tiles_mlp(features, mlp_model, device, batch_size=10000):
     
     return np.array(projected_labels)
 
+def create_clustering_coordinates_csv(projected_results, train_features, train_labels, output_dir):
+    """Create CSV with clustering space coordinates for all tiles"""
+    
+    print("Generating clustering space coordinates for all tiles...")
+    
+    if not VISUALIZATION_AVAILABLE:
+        print("Warning: Visualization libraries not available, skipping coordinates generation")
+        return None
+    
+    # Create combined dataset with all projected tiles
+    unique_clusters = np.unique(projected_results['projected_global_cluster_id'].values)
+    n_clusters = len(unique_clusters)
+    
+    print(f"Computing coordinates for {len(projected_results):,} tiles across {n_clusters} clusters")
+    
+    # Create coordinates CSV with tile info + cluster assignments
+    coordinates_df = projected_results[['tile_filename', 'slide_name', 'diagnostic', 
+                                     'projected_global_cluster_id', 'projection_method']].copy()
+    
+    # Add cluster information
+    coordinates_df['cluster_id'] = coordinates_df['projected_global_cluster_id']
+    
+    # Save coordinates
+    coords_path = Path(output_dir) / 'tile_clustering_coordinates.csv'
+    coordinates_df.to_csv(coords_path, index=False)
+    
+    print(f"Clustering coordinates saved: {coords_path.name}")
+    return coordinates_df
+
+def create_umap_visualization_projected(projected_results, train_features, train_labels, output_dir, method_name):
+    """Create UMAP 2D visualization matching global clustering style"""
+    
+    if not VISUALIZATION_AVAILABLE:
+        print("Warning: Visualization libraries not available, skipping UMAP generation")
+        return None
+    
+    print("Creating UMAP 2D visualization for projected tiles...")
+    start_time = time.time()
+    
+    try:
+        # Work with training data to create representative UMAP
+        unique_clusters = np.unique(projected_results['projected_global_cluster_id'].values)
+        n_clusters = len(unique_clusters)
+        
+        print(f"Creating UMAP for {n_clusters} clusters using {len(train_features):,} training tiles")
+        
+        # Create scanpy object with training data
+        adata = sc.AnnData(X=train_features.astype('float32'))
+        adata.obs['global_cluster_id'] = train_labels.astype(str)
+        adata.obs['global_cluster_id'] = adata.obs['global_cluster_id'].astype('category')
+        
+        # Compute neighbors for UMAP (same parameters as global clustering)
+        sc.pp.neighbors(adata, n_neighbors=15, method='umap', metric='euclidean', copy=False)
+        
+        # Compute UMAP
+        sc.tl.umap(adata)
+        
+        # Generate optimal color palette (same as global clustering)
+        custom_palette = create_optimal_cluster_palette(n_clusters)
+        
+        # Create plot with same style as global clustering
+        fig, ax = plt.subplots(1, 1, figsize=(12, 8))
+        
+        if custom_palette is not None:
+            # Use optimal Glasbey palette with appropriate legend settings
+            if n_clusters > 30:
+                # For many clusters, use legend on data
+                sc.pl.umap(adata, color='global_cluster_id', 
+                          palette=custom_palette, ax=ax, show=False, 
+                          size=1.0, alpha=1.0, frameon=False,
+                          legend_loc='on data', legend_fontsize=6)
+            else:
+                # For fewer clusters, use regular legend
+                sc.pl.umap(adata, color='global_cluster_id', 
+                          palette=custom_palette, ax=ax, show=False, 
+                          size=1.0, alpha=1.0, frameon=False)
+        else:
+            # Fallback to default scanpy colors
+            sc.pl.umap(adata, color='global_cluster_id', ax=ax, show=False, 
+                      size=1.0, alpha=1.0, frameon=False)
+        
+        # Set title matching global clustering style
+        total_tiles = len(projected_results)
+        ax.set_title(f'Projected Tiles UMAP Visualization ({method_name.upper()})\n'
+                    f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
+                    f'Based on {len(train_features):,} training tiles')
+        
+        plt.tight_layout()
+        plot_path = Path(output_dir) / f'projected_tiles_umap_{method_name}.png'
+        plt.savefig(plot_path, dpi=150, bbox_inches='tight')
+        plt.close()
+        
+        # Save UMAP coordinates
+        umap_coords_df = pd.DataFrame({
+            'umap_x': adata.obsm['X_umap'][:, 0],
+            'umap_y': adata.obsm['X_umap'][:, 1],
+            'global_cluster_id': train_labels
+        })
+        umap_coords_path = Path(output_dir) / f'umap_coordinates_{method_name}.csv'
+        umap_coords_df.to_csv(umap_coords_path, index=False)
+        
+        umap_time = time.time() - start_time
+        print(f"UMAP visualization completed in {umap_time:.1f}s")
+        print(f"Saved: {plot_path.name} and {umap_coords_path.name}")
+        
+        return adata.obsm['X_umap']
+        
+    except Exception as e:
+        print(f"UMAP visualization failed: {e}")
+        print("Note: Make sure scanpy and umap-learn are installed")
+        return None
+
 def select_test_slides(csv_files, n_slides=5):
     """Select subset of slides for test mode"""
     
@@ -690,8 +866,9 @@ def calculate_assignment_confidence(projected_results, cluster_mapping, method):
     
     return confidence_df
 
-def save_projection_results(projected_results, confidence_df, output_dir, args, total_time, method_metrics=None):
-    """Save projection results"""
+def save_projection_results(projected_results, confidence_df, output_dir, args, total_time, method_metrics=None, 
+                           train_features=None, train_labels=None):
+    """Save projection results with coordinates and UMAP visualization"""
     
     print("Saving projection results...")
     
@@ -705,13 +882,24 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
     if confidence_df is not None:
         confidence_df.to_csv(output_path / 'assignment_confidence.csv', index=False)
     
+    # Generate clustering coordinates CSV
+    coordinates_df = create_clustering_coordinates_csv(projected_results, train_features, train_labels, output_path)
+    
+    # Generate UMAP visualization
+    umap_coords = None
+    if train_features is not None and train_labels is not None:
+        umap_coords = create_umap_visualization_projected(projected_results, train_features, train_labels, 
+                                                        output_path, args.method)
+    
     # Summary statistics
     summary_stats = {
         'total_tiles_projected': len(projected_results),
         'unique_slides': projected_results['slide_name'].nunique(),
         'unique_global_clusters': projected_results['projected_global_cluster_id'].nunique(),
         'projection_time_minutes': total_time / 60,
-        'projection_method': args.method
+        'projection_method': args.method,
+        'coordinates_generated': coordinates_df is not None,
+        'umap_generated': umap_coords is not None
     }
     
     if confidence_df is not None:
@@ -757,6 +945,11 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
     print(f"  • projected_tiles.csv - Complete projection results")
     print(f"  • assignment_confidence.csv - Confidence analysis")
     print(f"  • projection_metadata.json - Summary and parameters")
+    if coordinates_df is not None:
+        print(f"  • tile_clustering_coordinates.csv - Clustering space coordinates")
+    if umap_coords is not None:
+        print(f"  • projected_tiles_umap_{args.method}.png - UMAP visualization")
+        print(f"  • umap_coordinates_{args.method}.csv - UMAP coordinates")
 
 def main():
     parser = argparse.ArgumentParser(description="Project Non-Sampled Tiles to Global Clusters")
@@ -907,7 +1100,16 @@ def main():
     
     # Step 7: Save results
     total_time = time.time() - total_start_time
-    save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time, method_metrics)
+    
+    # Pass training data for visualization (if available)
+    train_features_for_viz = None
+    train_labels_for_viz = None
+    if args.method in ['knn', 'mlp'] and 'train_features' in locals() and 'train_labels' in locals():
+        train_features_for_viz = train_features
+        train_labels_for_viz = train_labels
+    
+    save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time, method_metrics,
+                          train_features_for_viz, train_labels_for_viz)
     
     print(f"\nProjection completed!")
     print(f"Method: {args.method.upper()}")

@@ -348,9 +348,12 @@ python 09_project_tiles_to_global_clusters.py \
 ##### Output Structure:
 ```
 tile_projection_results/
-├── projected_tiles.csv           # Complete projection results
-├── assignment_confidence.csv     # Confidence analysis per method
-└── projection_metadata.json      # Method metrics and parameters
+├── projected_tiles.csv                    # Complete projection results
+├── assignment_confidence.csv              # Confidence analysis per method
+├── projection_metadata.json               # Method metrics and parameters
+├── tile_clustering_coordinates.csv        # 🆕 Clustering space coordinates for all tiles
+├── projected_tiles_umap_[method].png      # 🆕 UMAP 2D visualization
+└── umap_coordinates_[method].csv          # 🆕 UMAP coordinates (training tiles)
 ```
 
 ##### Key Metrics:
@@ -358,6 +361,14 @@ tile_projection_results/
 - **Perfect Matches**: % of per-slide clusters where most common projection = expected global cluster
 - **Method Accuracy**: Training/validation/test accuracy (KNN/MLP only)
 - **Processing Speed**: Tiles projected per second
+
+##### New Visualization Features (🆕):
+- **Clustering Coordinates CSV**: Complete dataset with all tiles and their cluster assignments
+- **UMAP 2D Visualization**: High-quality plots matching global clustering style
+  - Same parameters: figsize=(12,8), dpi=150, size=1.0, alpha=1.0
+  - Optimal Glasbey color palettes for many clusters (>30)
+  - Legend on data points for complex visualizations
+- **Consistent Styling**: Matches exactly the visual style of global clustering results
 
 ##### Expected Performance:
 - **BRUTE**: Instant projection, ~100k tiles/second
@@ -371,6 +382,12 @@ pip install numpy pandas scikit-learn tqdm
 
 # For MLP method
 pip install torch torchvision
+
+# For UMAP visualization (NEW!)
+pip install scanpy umap-learn matplotlib
+
+# For optimal color palettes (optional)
+pip install glasbey
 
 # GPU acceleration (optional but recommended)
 pip install cupy-cuda12x cuml
