@@ -200,19 +200,33 @@ def create_optimal_cluster_palette(n_clusters):
         return None
 
 class MLPClassifier(nn.Module):
-    """Multi-Layer Perceptron for tile classification"""
+    """Multi-Layer Perceptron for tile classification - Deeper Architecture"""
     
-    def __init__(self, input_dim, num_classes, hidden1=256, hidden2=128, dropout=0.3):
+    def __init__(self, input_dim, num_classes, hidden1=1024, hidden2=512, hidden3=256, dropout=0.3):
         super(MLPClassifier, self).__init__()
         
+        # Deeper architecture: input → 1024 → 512 → 256 → output
         self.network = nn.Sequential(
+            # First layer: input → 1024
             nn.Linear(input_dim, hidden1),
+            nn.BatchNorm1d(hidden1),
             nn.ReLU(),
             nn.Dropout(dropout),
+            
+            # Second layer: 1024 → 512
             nn.Linear(hidden1, hidden2),
+            nn.BatchNorm1d(hidden2),
             nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden2, num_classes)
+            nn.Dropout(dropout + 0.1),  # Slightly higher dropout
+            
+            # Third layer: 512 → 256
+            nn.Linear(hidden2, hidden3),
+            nn.BatchNorm1d(hidden3),
+            nn.ReLU(),
+            nn.Dropout(dropout + 0.2),  # Even higher dropout
+            
+            # Output layer: 256 → num_classes
+            nn.Linear(hidden3, num_classes)
         )
     
     def forward(self, x):
@@ -369,7 +383,7 @@ def train_knn_classifier(features, labels, n_neighbors=15, use_gpu=False):
     
     return knn
 
-def train_mlp_classifier(features, labels, use_gpu=False, epochs=100, batch_size=1024, learning_rate=0.001):
+def train_mlp_classifier(features, labels, use_gpu=False, epochs=200, batch_size=1024, learning_rate=0.01):
     """Train MLP classifier"""
     
     if not TORCH_AVAILABLE:
@@ -411,9 +425,14 @@ def train_mlp_classifier(features, labels, use_gpu=False, epochs=100, batch_size
     criterion = nn.CrossEntropyLoss()
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
     
+    # Learning rate scheduler - reduce LR when validation loss plateaus
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode='max', factor=0.5, patience=15, verbose=True, min_lr=1e-6
+    )
+    
     # Training loop
     best_val_acc = 0.0
-    patience = 10
+    patience = 25  # Increased patience for deeper network
     patience_counter = 0
     
     for epoch in range(epochs):
@@ -457,9 +476,13 @@ def train_mlp_classifier(features, labels, use_gpu=False, epochs=100, batch_size
         train_acc = 100. * train_correct / train_total
         val_acc = 100. * val_correct / val_total
         
+        # Step the learning rate scheduler
+        scheduler.step(val_acc)
+        
         # Print progress every 10 epochs
         if (epoch + 1) % 10 == 0:
-            print(f"Epoch {epoch+1}/{epochs}: Train Acc: {train_acc:.2f}%, Val Acc: {val_acc:.2f}%")
+            current_lr = optimizer.param_groups[0]['lr']
+            print(f"Epoch {epoch+1}/{epochs}: Train Acc: {train_acc:.2f}%, Val Acc: {val_acc:.2f}%, LR: {current_lr:.6f}")
         
         # Early stopping
         if val_acc > best_val_acc:
@@ -1178,9 +1201,9 @@ def main():
     parser.add_argument('--knn-neighbors', type=int, default=15, help='Number of neighbors for KNN (default: 15)')
     
     # MLP-specific parameters
-    parser.add_argument('--mlp-epochs', type=int, default=100, help='Number of training epochs for MLP (default: 100)')
+    parser.add_argument('--mlp-epochs', type=int, default=200, help='Number of training epochs for MLP (default: 200)')
     parser.add_argument('--mlp-batch-size', type=int, default=1024, help='Batch size for MLP training (default: 1024)')
-    parser.add_argument('--mlp-learning-rate', type=float, default=0.001, help='Learning rate for MLP (default: 0.001)')
+    parser.add_argument('--mlp-learning-rate', type=float, default=0.01, help='Learning rate for MLP (default: 0.01)')
     
     # Filtering parameters
     parser.add_argument('--diagnostics', nargs='+', help='Filter diagnostics')
