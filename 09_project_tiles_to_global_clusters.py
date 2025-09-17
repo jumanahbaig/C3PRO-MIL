@@ -3,39 +3,65 @@
 Project Non-Sampled Tiles to Global Clusters
 
 This script projects all non-sampled tiles from per-slide clustering results
-into the global clustering space using euclidean distance to cluster centroids.
+into the global clustering space using three different methods:
+
+1. BRUTE: Simple cluster-to-cluster majority mapping
+2. KNN: K-Nearest Neighbors classification  
+3. MLP: Multi-Layer Perceptron neural network
 
 Key Features:
-- GPU-accelerated distance computation
+- Three projection methods with different trade-offs
+- GPU acceleration for neural networks
 - Memory-efficient streaming processing
-- Cluster assignment confidence measurement
+- Comprehensive evaluation metrics
 - Test mode for quick validation
 
 Workflow:
-1. Load global clustering results and compute cluster centroids
-2. Stream through per-slide CSV files to load all original tiles
-3. Project tiles to nearest global cluster using euclidean distance
-4. Measure assignment confidence (% of per-slide cluster assigned to correct global cluster)
-5. Save complete projection results
+1. Load global clustering results and sampled tiles
+2. Choose projection method (brute/knn/mlp)
+3. Train classifier (if applicable) on sampled tiles
+4. Stream through per-slide CSV files to load all original tiles
+5. Project tiles using selected method
+6. Measure assignment confidence and performance metrics
+7. Save complete projection results
 
 Usage:
-    # Full projection
+    # Brute cluster-to-cluster mapping (fastest, least accurate)
     python 09_project_tiles_to_global_clusters.py \
         --phase1-dir phase1_results \
         --global-results global_clustering_results \
         --features-dir path/to/original/csvs \
+        --method brute
+
+    # KNN classification (balanced speed/accuracy)
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --method knn \
+        --knn-neighbors 15
+
+    # MLP neural network (slowest, most accurate)
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --method mlp \
         --gpu-mode
 
-    # Test mode (process only few slides)
+    # Test mode (5 slides only)
     python 09_project_tiles_to_global_clusters.py \
         --phase1-dir phase1_results \
         --global-results global_clustering_results \
         --features-dir path/to/original/csvs \
+        --method mlp \
         --test-mode \
         --gpu-mode
 
 Dependencies:
-    pip install numpy pandas cupy-cuda12x cuml scanpy tqdm
+    pip install numpy pandas scikit-learn tqdm
+    pip install torch torchvision  # For MLP method
+    pip install cupy-cuda12x cuml  # For GPU acceleration (optional)
 """
 
 import numpy as np
@@ -53,18 +79,28 @@ import re
 from tqdm import tqdm
 warnings.filterwarnings("ignore")
 
+# Core ML libraries
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from sklearn.model_selection import train_test_split
+
+# Neural network libraries
+try:
+    import torch
+    import torch.nn as nn
+    import torch.optim as optim
+    from torch.utils.data import DataLoader, TensorDataset
+    TORCH_AVAILABLE = True
+except ImportError:
+    TORCH_AVAILABLE = False
+
 # GPU acceleration (optional)
 try:
     import cupy as cp
-    from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
-    from cuml.metrics import pairwise_distances
+    from cuml.neighbors import KNeighborsClassifier as cuKNeighborsClassifier
     GPU_AVAILABLE = True
 except ImportError:
     GPU_AVAILABLE = False
-
-# CPU fallback
-from sklearn.neighbors import NearestNeighbors
-from sklearn.metrics import pairwise_distances
 
 class GPUMemoryManager:
     @staticmethod
@@ -76,9 +112,49 @@ class GPUMemoryManager:
                 gc.collect()
             except:
                 pass
+        
+        if TORCH_AVAILABLE:
+            try:
+                torch.cuda.empty_cache()
+                gc.collect()
+            except:
+                pass
+
+class MLPClassifier(nn.Module):
+    """Multi-Layer Perceptron for tile classification"""
+    
+    def __init__(self, input_dim, num_classes, hidden1=256, hidden2=128, dropout=0.3):
+        super(MLPClassifier, self).__init__()
+        
+        self.network = nn.Sequential(
+            nn.Linear(input_dim, hidden1),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden1, hidden2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden2, num_classes)
+        )
+    
+    def forward(self, x):
+        return self.network(x)
+
+def extract_diagnostic_category(diagnostic_name):
+    """Extract diagnostic category from diagnostic name"""
+    if diagnostic_name.startswith('Cancer'):
+        return 'Cancer'
+    elif diagnostic_name.startswith('NoCancer'):
+        return 'NoCancer'
+    else:
+        return 'Unknown'
+
+def extract_diagnostic_subtype(diagnostic_name):
+    """Extract diagnostic subtype from diagnostic name"""
+    match = re.search(r'(\d+)$', diagnostic_name)
+    return match.group(1) if match else 'Unknown'
 
 def load_global_clustering_results(global_results_dir):
-    """Load global clustering results and compute cluster centroids"""
+    """Load global clustering results"""
     
     print("Loading global clustering results...")
     global_results_path = Path(global_results_dir)
@@ -108,150 +184,247 @@ def load_global_clustering_results(global_results_dir):
     
     return global_df, cluster_mapping
 
-def compute_global_cluster_centroids(global_df, phase1_dir, use_gpu=True):
-    """Compute centroids for each global cluster from sampled tiles"""
+def load_sampled_tiles_features(global_df, phase1_dir):
+    """Load features for all sampled tiles used in global clustering"""
     
-    print("Computing global cluster centroids from sampled tiles...")
+    print("Loading sampled tile features for training...")
     phase1_path = Path(phase1_dir)
     
-    # Group by global cluster
-    global_clusters = global_df.groupby('global_cluster_id')
-    cluster_centroids = {}
-    cluster_sizes = {}
+    all_features = []
+    all_labels = []
+    all_metadata = []
     
-    all_features_list = []
-    all_cluster_ids = []
+    # Group by slide and phase1 cluster
+    groups = global_df.groupby(['slide_name', 'phase1_cluster_id'])
     
-    for global_cluster_id, cluster_group in tqdm(global_clusters, desc="Loading cluster features"):
-        cluster_features_list = []
+    for (slide_name, phase1_cluster_id), group in tqdm(groups, desc="Loading sampled features"):
+        # Load cluster data
+        cluster_dir = phase1_path / slide_name / f"cluster_{phase1_cluster_id:03d}"
+        cluster_npz = cluster_dir / 'cluster_data.npz'
         
-        # Load features for all tiles in this global cluster
-        for _, row in cluster_group.iterrows():
-            slide_name = row['slide_name']
-            phase1_cluster_id = row['phase1_cluster_id']
-            
-            # Load cluster data
-            cluster_dir = phase1_path / slide_name / f"cluster_{phase1_cluster_id:03d}"
-            cluster_npz = cluster_dir / 'cluster_data.npz'
-            
-            if cluster_npz.exists():
-                try:
-                    cluster_data = np.load(cluster_npz, allow_pickle=True)
-                    features = cluster_data['features']
-                    cluster_features_list.append(features)
-                except Exception as e:
-                    print(f"Warning: Failed to load {cluster_npz}: {e}")
-                    continue
-        
-        if cluster_features_list:
-            # Combine all features for this global cluster
-            combined_features = np.vstack(cluster_features_list)
-            all_features_list.append(combined_features)
-            all_cluster_ids.extend([global_cluster_id] * len(combined_features))
-            
-            # Compute centroid
-            if use_gpu and GPU_AVAILABLE:
-                features_gpu = cp.asarray(combined_features, dtype=cp.float32)
-                centroid = cp.mean(features_gpu, axis=0)
-                cluster_centroids[global_cluster_id] = cp.asnumpy(centroid)
-            else:
-                centroid = np.mean(combined_features, axis=0)
-                cluster_centroids[global_cluster_id] = centroid
-            
-            cluster_sizes[global_cluster_id] = len(combined_features)
-    
-    print(f"Computed centroids for {len(cluster_centroids)} global clusters")
-    print(f"Total sampled tiles used: {sum(cluster_sizes.values()):,}")
-    
-    # Create centroids matrix for efficient distance computation
-    sorted_cluster_ids = sorted(cluster_centroids.keys())
-    centroids_matrix = np.vstack([cluster_centroids[cid] for cid in sorted_cluster_ids])
-    
-    return centroids_matrix, sorted_cluster_ids, cluster_sizes
-
-def extract_diagnostic_category(diagnostic_name):
-    """Extract diagnostic category from diagnostic name"""
-    if diagnostic_name.startswith('Cancer'):
-        return 'Cancer'
-    elif diagnostic_name.startswith('NoCancer'):
-        return 'NoCancer'
-    else:
-        return 'Unknown'
-
-def extract_diagnostic_subtype(diagnostic_name):
-    """Extract diagnostic subtype from diagnostic name"""
-    match = re.search(r'(\d+)$', diagnostic_name)
-    return match.group(1) if match else 'Unknown'
-
-def load_slide_csv_with_clusters(csv_info, phase1_dir):
-    """Load original slide CSV and add per-slide cluster assignments"""
-    
-    try:
-        # Load original CSV
-        df = pd.read_csv(csv_info['path'])
-        
-        feature_cols = [col for col in df.columns if col.startswith('dim_')]
-        if not feature_cols:
-            return None, None
-        
-        features = df[feature_cols].values.astype('float32')
-        
-        # Create metadata
-        if 'filename' not in df.columns:
-            filenames = [f"{csv_info['slide_name']}_tile_{i:06d}" for i in range(len(df))]
-        else:
-            filenames = df['filename'].values
-        
-        metadata = pd.DataFrame({
-            'tile_filename': filenames,
-            'slide_name': csv_info['slide_name'],
-            'diagnostic': csv_info['diagnostic'],
-            'diagnostic_category': csv_info['diagnostic_category'],
-            'diagnostic_subtype': csv_info['diagnostic_subtype'],
-            'tile_index_in_slide': range(len(features)),
-        })
-        
-        # Load per-slide clustering results
-        phase1_path = Path(phase1_dir)
-        slide_dir = phase1_path / csv_info['slide_name']
-        slide_metadata_file = slide_dir / 'slide_metadata.json'
-        
-        phase1_cluster_assignments = None
-        if slide_metadata_file.exists():
+        if cluster_npz.exists():
             try:
-                # Try to reconstruct cluster assignments from saved data
-                cluster_dirs = [d for d in slide_dir.iterdir() if d.is_dir() and d.name.startswith('cluster_')]
+                cluster_data = np.load(cluster_npz, allow_pickle=True)
+                features = cluster_data['features']
                 
-                if cluster_dirs:
-                    # Load sampled tiles index to get cluster assignments
-                    sampled_index_file = slide_dir / 'sampled_tiles_index.csv'
-                    if sampled_index_file.exists():
-                        sampled_df = pd.read_csv(sampled_index_file)
-                        if 'cluster' in sampled_df.columns and 'tile_filename' in sampled_df.columns:
-                            # Create mapping from tile filename to cluster
-                            tile_to_cluster = dict(zip(sampled_df['tile_filename'], sampled_df['cluster']))
-                            
-                            # Apply mapping (this will only work for sampled tiles)
-                            metadata['phase1_cluster_id'] = metadata['tile_filename'].map(tile_to_cluster)
-                            metadata['phase1_cluster_id'] = metadata['phase1_cluster_id'].fillna(-1).astype(int)
-                        else:
-                            metadata['phase1_cluster_id'] = -1  # Unknown
-                    else:
-                        metadata['phase1_cluster_id'] = -1  # Unknown
+                # Get global cluster labels for these tiles
+                global_labels = group['global_cluster_id'].values
+                
+                # Ensure we have the right number of labels
+                if len(features) == len(global_labels):
+                    all_features.append(features)
+                    all_labels.extend(global_labels)
+                    
+                    # Add metadata
+                    for i in range(len(features)):
+                        all_metadata.append({
+                            'slide_name': slide_name,
+                            'phase1_cluster_id': phase1_cluster_id,
+                            'global_cluster_id': global_labels[i]
+                        })
                 else:
-                    metadata['phase1_cluster_id'] = -1  # Unknown
+                    print(f"Warning: Feature/label mismatch in {slide_name}/cluster_{phase1_cluster_id}")
                     
             except Exception as e:
-                print(f"Warning: Could not load per-slide clusters for {csv_info['slide_name']}: {e}")
-                metadata['phase1_cluster_id'] = -1  # Unknown
+                print(f"Warning: Failed to load {cluster_npz}: {e}")
+                continue
+    
+    if all_features:
+        combined_features = np.vstack(all_features)
+        combined_labels = np.array(all_labels)
+        combined_metadata = pd.DataFrame(all_metadata)
+        
+        print(f"Loaded training data: {len(combined_features):,} tiles, {len(np.unique(combined_labels))} global clusters")
+        return combined_features, combined_labels, combined_metadata
+    else:
+        print("Error: No training features loaded")
+        sys.exit(1)
+
+def create_brute_mapping(cluster_mapping):
+    """Create brute force cluster-to-cluster mapping"""
+    
+    print("Creating brute cluster-to-cluster mapping...")
+    
+    if cluster_mapping is None:
+        print("Error: Cluster mapping required for brute method")
+        sys.exit(1)
+    
+    # Create simple mapping: phase1_cluster -> primary_global_cluster
+    brute_map = {}
+    
+    for _, row in cluster_mapping.iterrows():
+        slide_name = row['slide_name']
+        phase1_cluster_id = row['phase1_cluster_id']
+        primary_global_cluster_id = row['primary_global_cluster_id']
+        confidence = row['assignment_confidence']
+        
+        key = (slide_name, phase1_cluster_id)
+        brute_map[key] = {
+            'global_cluster_id': primary_global_cluster_id,
+            'confidence': confidence
+        }
+    
+    print(f"Created brute mapping for {len(brute_map)} phase1 clusters")
+    
+    return brute_map
+
+def train_knn_classifier(features, labels, n_neighbors=15, use_gpu=False):
+    """Train KNN classifier"""
+    
+    print(f"Training KNN classifier (k={n_neighbors})...")
+    start_time = time.time()
+    
+    if use_gpu and GPU_AVAILABLE:
+        # GPU KNN
+        knn = cuKNeighborsClassifier(n_neighbors=n_neighbors)
+        knn.fit(features, labels)
+        method = "GPU"
+    else:
+        # CPU KNN
+        knn = KNeighborsClassifier(n_neighbors=n_neighbors, n_jobs=-1)
+        knn.fit(features, labels)
+        method = "CPU"
+    
+    training_time = time.time() - start_time
+    print(f"KNN training completed in {training_time:.1f}s ({method})")
+    
+    return knn
+
+def train_mlp_classifier(features, labels, use_gpu=False, epochs=100, batch_size=1024, learning_rate=0.001):
+    """Train MLP classifier"""
+    
+    if not TORCH_AVAILABLE:
+        print("Error: PyTorch not available for MLP method")
+        sys.exit(1)
+    
+    print("Training MLP classifier...")
+    start_time = time.time()
+    
+    # Convert to tensors
+    X = torch.FloatTensor(features)
+    y = torch.LongTensor(labels)
+    
+    # Split into train/val/test
+    X_temp, X_test, y_temp, y_test = train_test_split(X, y, test_size=0.15, random_state=42, stratify=y)
+    X_train, X_val, y_train, y_val = train_test_split(X_temp, y_temp, test_size=0.176, random_state=42, stratify=y_temp)  # 0.176 * 0.85 ≈ 0.15
+    
+    print(f"Split: Train={len(X_train):,}, Val={len(X_val):,}, Test={len(X_test):,}")
+    
+    # Setup device
+    device = torch.device('cuda' if use_gpu and torch.cuda.is_available() else 'cpu')
+    print(f"Using device: {device}")
+    
+    # Create model
+    input_dim = features.shape[1]
+    num_classes = len(np.unique(labels))
+    model = MLPClassifier(input_dim, num_classes).to(device)
+    
+    # Create data loaders
+    train_dataset = TensorDataset(X_train, y_train)
+    val_dataset = TensorDataset(X_val, y_val)
+    test_dataset = TensorDataset(X_test, y_test)
+    
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
+    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+    
+    # Setup training
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    
+    # Training loop
+    best_val_acc = 0.0
+    patience = 10
+    patience_counter = 0
+    
+    for epoch in range(epochs):
+        # Training
+        model.train()
+        train_loss = 0.0
+        train_correct = 0
+        train_total = 0
+        
+        for batch_X, batch_y in train_loader:
+            batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+            
+            optimizer.zero_grad()
+            outputs = model(batch_X)
+            loss = criterion(outputs, batch_y)
+            loss.backward()
+            optimizer.step()
+            
+            train_loss += loss.item()
+            _, predicted = outputs.max(1)
+            train_total += batch_y.size(0)
+            train_correct += predicted.eq(batch_y).sum().item()
+        
+        # Validation
+        model.eval()
+        val_loss = 0.0
+        val_correct = 0
+        val_total = 0
+        
+        with torch.no_grad():
+            for batch_X, batch_y in val_loader:
+                batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+                outputs = model(batch_X)
+                loss = criterion(outputs, batch_y)
+                
+                val_loss += loss.item()
+                _, predicted = outputs.max(1)
+                val_total += batch_y.size(0)
+                val_correct += predicted.eq(batch_y).sum().item()
+        
+        train_acc = 100. * train_correct / train_total
+        val_acc = 100. * val_correct / val_total
+        
+        # Print progress every 10 epochs
+        if (epoch + 1) % 10 == 0:
+            print(f"Epoch {epoch+1}/{epochs}: Train Acc: {train_acc:.2f}%, Val Acc: {val_acc:.2f}%")
+        
+        # Early stopping
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            patience_counter = 0
+            # Save best model
+            torch.save(model.state_dict(), 'best_mlp_model.pth')
         else:
-            metadata['phase1_cluster_id'] = -1  # Unknown
-        
-        return features, metadata
-        
-    except Exception as e:
-        print(f"Error loading {csv_info['path']}: {e}")
-        return None, None
+            patience_counter += 1
+            if patience_counter >= patience:
+                print(f"Early stopping at epoch {epoch+1}")
+                break
+    
+    # Load best model and test
+    model.load_state_dict(torch.load('best_mlp_model.pth'))
+    model.eval()
+    
+    test_correct = 0
+    test_total = 0
+    
+    with torch.no_grad():
+        for batch_X, batch_y in test_loader:
+            batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+            outputs = model(batch_X)
+            _, predicted = outputs.max(1)
+            test_total += batch_y.size(0)
+            test_correct += predicted.eq(batch_y).sum().item()
+    
+    test_acc = 100. * test_correct / test_total
+    training_time = time.time() - start_time
+    
+    print(f"MLP training completed in {training_time/60:.1f} minutes")
+    print(f"Final accuracies - Train: {train_acc:.2f}%, Val: {best_val_acc:.2f}%, Test: {test_acc:.2f}%")
+    
+    # Clean up temporary file
+    if os.path.exists('best_mlp_model.pth'):
+        os.remove('best_mlp_model.pth')
+    
+    return model, device, {
+        'train_accuracy': train_acc,
+        'val_accuracy': best_val_acc,
+        'test_accuracy': test_acc,
+        'training_time': training_time
+    }
 
 def scan_csv_files(features_dir, diagnostics_filter=None, slides_filter=None):
     """Scan CSV files for processing"""
@@ -290,71 +463,161 @@ def scan_csv_files(features_dir, diagnostics_filter=None, slides_filter=None):
     
     return csv_files
 
-def project_tiles_to_global_clusters(features, centroids_matrix, sorted_cluster_ids, use_gpu=True, batch_size=10000):
-    """Project tiles to global clusters using euclidean distance"""
+def load_slide_csv_with_clusters(csv_info, phase1_dir):
+    """Load original slide CSV and add per-slide cluster assignments"""
+    
+    try:
+        # Load original CSV
+        df = pd.read_csv(csv_info['path'])
+        
+        feature_cols = [col for col in df.columns if col.startswith('dim_')]
+        if not feature_cols:
+            return None, None
+        
+        features = df[feature_cols].values.astype('float32')
+        
+        # Create metadata
+        if 'filename' not in df.columns:
+            filenames = [f"{csv_info['slide_name']}_tile_{i:06d}" for i in range(len(df))]
+        else:
+            filenames = df['filename'].values
+        
+        metadata = pd.DataFrame({
+            'tile_filename': filenames,
+            'slide_name': csv_info['slide_name'],
+            'diagnostic': csv_info['diagnostic'],
+            'diagnostic_category': csv_info['diagnostic_category'],
+            'diagnostic_subtype': csv_info['diagnostic_subtype'],
+            'tile_index_in_slide': range(len(features)),
+        })
+        
+        # Try to load per-slide clustering results
+        phase1_path = Path(phase1_dir)
+        slide_dir = phase1_path / csv_info['slide_name']
+        
+        # Initialize with unknown clusters
+        metadata['phase1_cluster_id'] = -1
+        
+        # Try to get cluster assignments from sampled tiles index
+        sampled_index_file = slide_dir / 'sampled_tiles_index.csv'
+        if sampled_index_file.exists():
+            try:
+                sampled_df = pd.read_csv(sampled_index_file)
+                if 'cluster' in sampled_df.columns and 'tile_filename' in sampled_df.columns:
+                    # Create mapping from tile filename to cluster
+                    tile_to_cluster = dict(zip(sampled_df['tile_filename'], sampled_df['cluster']))
+                    
+                    # Apply mapping
+                    metadata['phase1_cluster_id'] = metadata['tile_filename'].map(tile_to_cluster)
+                    metadata['phase1_cluster_id'] = metadata['phase1_cluster_id'].fillna(-1).astype(int)
+                    
+                    # Count how many tiles have cluster assignments
+                    assigned_tiles = (metadata['phase1_cluster_id'] != -1).sum()
+                    print(f"  Found cluster assignments for {assigned_tiles:,}/{len(metadata):,} tiles")
+                    
+            except Exception as e:
+                print(f"  Warning: Could not load cluster assignments: {e}")
+        
+        return features, metadata
+        
+    except Exception as e:
+        print(f"Error loading {csv_info['path']}: {e}")
+        return None, None
+
+def project_tiles_brute(metadata, brute_map):
+    """Project tiles using brute cluster-to-cluster mapping"""
+    
+    projected_labels = []
+    confidences = []
+    
+    for _, row in metadata.iterrows():
+        slide_name = row['slide_name']
+        phase1_cluster_id = row['phase1_cluster_id']
+        
+        key = (slide_name, phase1_cluster_id)
+        
+        if key in brute_map and phase1_cluster_id != -1:
+            # Use mapping
+            projected_labels.append(brute_map[key]['global_cluster_id'])
+            confidences.append(brute_map[key]['confidence'])
+        else:
+            # Unknown cluster - assign to most common global cluster (fallback)
+            projected_labels.append(-1)  # Will be handled later
+            confidences.append(0.0)
+    
+    return np.array(projected_labels), np.array(confidences)
+
+def project_tiles_knn(features, knn_model, batch_size=10000):
+    """Project tiles using KNN classifier"""
     
     n_tiles = len(features)
-    n_clusters = len(centroids_matrix)
+    projected_labels = []
     
-    print(f"Projecting {n_tiles:,} tiles to {n_clusters} global clusters...")
+    for start_idx in tqdm(range(0, n_tiles, batch_size), desc="KNN projection"):
+        end_idx = min(start_idx + batch_size, n_tiles)
+        batch_features = features[start_idx:end_idx]
+        
+        # Predict
+        batch_predictions = knn_model.predict(batch_features)
+        projected_labels.extend(batch_predictions)
     
-    if use_gpu and GPU_AVAILABLE:
-        # GPU implementation
-        centroids_gpu = cp.asarray(centroids_matrix, dtype=cp.float32)
-        projected_clusters = []
-        distances = []
-        
-        for start_idx in tqdm(range(0, n_tiles, batch_size), desc="GPU projection"):
-            end_idx = min(start_idx + batch_size, n_tiles)
-            batch_features = features[start_idx:end_idx]
-            
-            # Move batch to GPU
-            batch_gpu = cp.asarray(batch_features, dtype=cp.float32)
-            
-            # Compute distances to all centroids
-            batch_distances = pairwise_distances(batch_gpu, centroids_gpu, metric='euclidean')
-            
-            # Find nearest cluster for each tile
-            nearest_clusters = cp.argmin(batch_distances, axis=1)
-            min_distances = cp.min(batch_distances, axis=1)
-            
-            # Convert back to CPU
-            projected_clusters.extend(cp.asnumpy(nearest_clusters))
-            distances.extend(cp.asnumpy(min_distances))
-            
-            # Clean up GPU memory
-            del batch_gpu, batch_distances, nearest_clusters, min_distances
-        
-        # Clean up
-        del centroids_gpu
-        GPUMemoryManager.cleanup_gpu_memory()
-        
-    else:
-        # CPU implementation
-        projected_clusters = []
-        distances = []
-        
-        for start_idx in tqdm(range(0, n_tiles, batch_size), desc="CPU projection"):
-            end_idx = min(start_idx + batch_size, n_tiles)
-            batch_features = features[start_idx:end_idx]
-            
-            # Compute distances to all centroids
-            batch_distances = pairwise_distances(batch_features, centroids_matrix, metric='euclidean')
-            
-            # Find nearest cluster for each tile
-            nearest_clusters = np.argmin(batch_distances, axis=1)
-            min_distances = np.min(batch_distances, axis=1)
-            
-            projected_clusters.extend(nearest_clusters)
-            distances.extend(min_distances)
-    
-    # Convert cluster indices to actual cluster IDs
-    projected_cluster_ids = [sorted_cluster_ids[idx] for idx in projected_clusters]
-    
-    return np.array(projected_cluster_ids), np.array(distances)
+    return np.array(projected_labels)
 
-def calculate_assignment_confidence(projected_results, cluster_mapping):
-    """Calculate cluster assignment confidence metrics"""
+def project_tiles_mlp(features, mlp_model, device, batch_size=10000):
+    """Project tiles using MLP classifier"""
+    
+    mlp_model.eval()
+    n_tiles = len(features)
+    projected_labels = []
+    
+    with torch.no_grad():
+        for start_idx in tqdm(range(0, n_tiles, batch_size), desc="MLP projection"):
+            end_idx = min(start_idx + batch_size, n_tiles)
+            batch_features = features[start_idx:end_idx]
+            
+            # Convert to tensor and move to device
+            batch_tensor = torch.FloatTensor(batch_features).to(device)
+            
+            # Predict
+            outputs = mlp_model(batch_tensor)
+            _, predicted = outputs.max(1)
+            
+            # Move back to CPU
+            batch_predictions = predicted.cpu().numpy()
+            projected_labels.extend(batch_predictions)
+    
+    return np.array(projected_labels)
+
+def select_test_slides(csv_files, n_slides=5):
+    """Select subset of slides for test mode"""
+    
+    print(f"Test mode: selecting {n_slides} slides for projection")
+    
+    # Try to get a diverse set
+    cancer_slides = [f for f in csv_files if 'cancer' in f['diagnostic'].lower() and 'nocancer' not in f['diagnostic'].lower()]
+    no_cancer_slides = [f for f in csv_files if 'nocancer' in f['diagnostic'].lower()]
+    
+    selected = []
+    
+    # Add cancer slides
+    selected.extend(cancer_slides[:n_slides//2])
+    
+    # Add no-cancer slides
+    selected.extend(no_cancer_slides[:n_slides//2])
+    
+    # Fill remaining with any slides
+    remaining_needed = n_slides - len(selected)
+    if remaining_needed > 0:
+        remaining_slides = [f for f in csv_files if f not in selected]
+        selected.extend(remaining_slides[:remaining_needed])
+    
+    selected_names = [f['slide_name'] for f in selected]
+    print(f"Selected slides: {selected_names}")
+    
+    return selected
+
+def calculate_assignment_confidence(projected_results, cluster_mapping, method):
+    """Calculate assignment confidence metrics"""
     
     print("Calculating assignment confidence...")
     
@@ -408,7 +671,8 @@ def calculate_assignment_confidence(projected_results, cluster_mapping):
             'most_common_projected_cluster': most_common_cluster,
             'most_common_count': most_common_count,
             'most_common_confidence': most_common_confidence,
-            'matches_expected': most_common_cluster == expected_global_cluster
+            'matches_expected': most_common_cluster == expected_global_cluster,
+            'projection_method': method
         })
     
     confidence_df = pd.DataFrame(confidence_results)
@@ -419,42 +683,14 @@ def calculate_assignment_confidence(projected_results, cluster_mapping):
         perfect_matches = confidence_df['matches_expected'].sum()
         total_clusters = len(confidence_df)
         
-        print(f"Assignment confidence summary:")
+        print(f"Assignment confidence summary ({method}):")
         print(f"  • Average assignment confidence: {avg_confidence:.1%}")
         print(f"  • Perfect matches (most common = expected): {perfect_matches}/{total_clusters} ({perfect_matches/total_clusters:.1%})")
         print(f"  • Clusters analyzed: {total_clusters}")
     
     return confidence_df
 
-def select_test_slides(csv_files, n_slides=5):
-    """Select subset of slides for test mode"""
-    
-    print(f"Test mode: selecting {n_slides} slides for projection")
-    
-    # Try to get a diverse set
-    cancer_slides = [f for f in csv_files if 'cancer' in f['diagnostic'].lower() and 'nocancer' not in f['diagnostic'].lower()]
-    no_cancer_slides = [f for f in csv_files if 'nocancer' in f['diagnostic'].lower()]
-    
-    selected = []
-    
-    # Add cancer slides
-    selected.extend(cancer_slides[:n_slides//2])
-    
-    # Add no-cancer slides
-    selected.extend(no_cancer_slides[:n_slides//2])
-    
-    # Fill remaining with any slides
-    remaining_needed = n_slides - len(selected)
-    if remaining_needed > 0:
-        remaining_slides = [f for f in csv_files if f not in selected]
-        selected.extend(remaining_slides[:remaining_needed])
-    
-    selected_names = [f['slide_name'] for f in selected]
-    print(f"Selected slides: {selected_names}")
-    
-    return selected
-
-def save_projection_results(projected_results, confidence_df, output_dir, args, total_time):
+def save_projection_results(projected_results, confidence_df, output_dir, args, total_time, method_metrics=None):
     """Save projection results"""
     
     print("Saving projection results...")
@@ -474,8 +710,8 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
         'total_tiles_projected': len(projected_results),
         'unique_slides': projected_results['slide_name'].nunique(),
         'unique_global_clusters': projected_results['projected_global_cluster_id'].nunique(),
-        'average_projection_distance': float(projected_results['projection_distance'].mean()),
-        'projection_time_minutes': total_time / 60
+        'projection_time_minutes': total_time / 60,
+        'projection_method': args.method
     }
     
     if confidence_df is not None:
@@ -486,6 +722,10 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
             'perfect_match_rate': float(confidence_df['matches_expected'].mean())
         })
     
+    # Add method-specific metrics
+    if method_metrics:
+        summary_stats['method_metrics'] = method_metrics
+    
     # Metadata
     metadata = {
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -493,12 +733,21 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
             'phase1_dir': args.phase1_dir,
             'global_results_dir': args.global_results,
             'features_dir': args.features_dir,
+            'projection_method': args.method,
             'gpu_mode': args.gpu_mode,
             'test_mode': args.test_mode,
             'batch_size': args.batch_size
         },
         'summary_statistics': summary_stats
     }
+    
+    # Add method-specific parameters
+    if args.method == 'knn':
+        metadata['parameters']['knn_neighbors'] = args.knn_neighbors
+    elif args.method == 'mlp':
+        metadata['parameters']['mlp_epochs'] = args.mlp_epochs
+        metadata['parameters']['mlp_batch_size'] = args.mlp_batch_size
+        metadata['parameters']['mlp_learning_rate'] = args.mlp_learning_rate
     
     with open(output_path / 'projection_metadata.json', 'w') as f:
         json.dump(metadata, f, indent=2)
@@ -515,10 +764,22 @@ def main():
     parser.add_argument('--phase1-dir', required=True, help='Phase 1 (per-slide) results directory')
     parser.add_argument('--global-results', required=True, help='Global clustering results directory')
     parser.add_argument('--features-dir', required=True, help='Original CSV features directory')
+    parser.add_argument('--method', required=True, choices=['brute', 'knn', 'mlp'], 
+                       help='Projection method: brute (cluster mapping), knn (K-NN classifier), mlp (neural network)')
     parser.add_argument('--output-dir', default='tile_projection_results', help='Output directory')
     parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
     parser.add_argument('--test-mode', action='store_true', help='Test mode: process only few slides')
     parser.add_argument('--batch-size', type=int, default=10000, help='Batch size for projection (default: 10000)')
+    
+    # KNN-specific parameters
+    parser.add_argument('--knn-neighbors', type=int, default=15, help='Number of neighbors for KNN (default: 15)')
+    
+    # MLP-specific parameters
+    parser.add_argument('--mlp-epochs', type=int, default=100, help='Number of training epochs for MLP (default: 100)')
+    parser.add_argument('--mlp-batch-size', type=int, default=1024, help='Batch size for MLP training (default: 1024)')
+    parser.add_argument('--mlp-learning-rate', type=float, default=0.001, help='Learning rate for MLP (default: 0.001)')
+    
+    # Filtering parameters
     parser.add_argument('--diagnostics', nargs='+', help='Filter diagnostics')
     parser.add_argument('--slides-subset', nargs='+', help='Filter slides')
     
@@ -528,24 +789,63 @@ def main():
     print(f"Phase 1 directory: {args.phase1_dir}")
     print(f"Global results: {args.global_results}")
     print(f"Features directory: {args.features_dir}")
+    print(f"Projection method: {args.method.upper()}")
     print(f"Output directory: {args.output_dir}")
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Test mode: {args.test_mode}")
     print(f"Batch size: {args.batch_size}")
     
-    if args.gpu_mode and not GPU_AVAILABLE:
-        print("Warning: GPU mode requested but CuPy/CuML not available. Using CPU.")
-        args.gpu_mode = False
+    # Check method-specific requirements
+    if args.method == 'mlp' and not TORCH_AVAILABLE:
+        print("Error: PyTorch not available. Install with: pip install torch torchvision")
+        sys.exit(1)
+    
+    if args.gpu_mode:
+        if args.method in ['knn'] and not GPU_AVAILABLE:
+            print("Warning: GPU mode requested for KNN but CuPy/CuML not available. Using CPU.")
+            args.gpu_mode = False
+        elif args.method == 'mlp' and not torch.cuda.is_available():
+            print("Warning: GPU mode requested for MLP but CUDA not available. Using CPU.")
+            args.gpu_mode = False
     
     total_start_time = time.time()
     
     # Step 1: Load global clustering results
     global_df, cluster_mapping = load_global_clustering_results(args.global_results)
     
-    # Step 2: Compute global cluster centroids
-    centroids_matrix, sorted_cluster_ids, cluster_sizes = compute_global_cluster_centroids(
-        global_df, args.phase1_dir, use_gpu=args.gpu_mode
-    )
+    # Step 2: Load sampled tiles features (for KNN and MLP methods)
+    method_metrics = {}
+    classifier = None
+    brute_map = None
+    device = None
+    
+    if args.method == 'brute':
+        # Create brute mapping
+        brute_map = create_brute_mapping(cluster_mapping)
+        
+    elif args.method in ['knn', 'mlp']:
+        # Load training data
+        train_features, train_labels, train_metadata = load_sampled_tiles_features(global_df, args.phase1_dir)
+        
+        if args.method == 'knn':
+            # Train KNN classifier
+            classifier = train_knn_classifier(train_features, train_labels, 
+                                            n_neighbors=args.knn_neighbors, use_gpu=args.gpu_mode)
+            method_metrics['knn_neighbors'] = args.knn_neighbors
+            
+        elif args.method == 'mlp':
+            # Train MLP classifier
+            classifier, device, mlp_metrics = train_mlp_classifier(
+                train_features, train_labels, use_gpu=args.gpu_mode,
+                epochs=args.mlp_epochs, batch_size=args.mlp_batch_size,
+                learning_rate=args.mlp_learning_rate
+            )
+            method_metrics.update(mlp_metrics)
+            method_metrics.update({
+                'mlp_epochs': args.mlp_epochs,
+                'mlp_batch_size': args.mlp_batch_size,
+                'mlp_learning_rate': args.mlp_learning_rate
+            })
     
     # Step 3: Scan CSV files
     csv_files = scan_csv_files(args.features_dir, diagnostics_filter=args.diagnostics, slides_filter=args.slides_subset)
@@ -570,25 +870,29 @@ def main():
         
         print(f"  Loaded {len(features):,} tiles")
         
-        # Project tiles to global clusters
-        projected_cluster_ids, distances = project_tiles_to_global_clusters(
-            features, centroids_matrix, sorted_cluster_ids, 
-            use_gpu=args.gpu_mode, batch_size=args.batch_size
-        )
+        # Project tiles using selected method
+        if args.method == 'brute':
+            projected_labels, confidences = project_tiles_brute(metadata, brute_map)
+            metadata['projection_confidence'] = confidences
+            
+        elif args.method == 'knn':
+            projected_labels = project_tiles_knn(features, classifier, batch_size=args.batch_size)
+            
+        elif args.method == 'mlp':
+            projected_labels = project_tiles_mlp(features, classifier, device, batch_size=args.batch_size)
         
         # Add projection results to metadata
-        metadata['projected_global_cluster_id'] = projected_cluster_ids
-        metadata['projection_distance'] = distances
+        metadata['projected_global_cluster_id'] = projected_labels
+        metadata['projection_method'] = args.method
         
         all_projected_results.append(metadata)
         
-        print(f"  Projected to {len(np.unique(projected_cluster_ids))} global clusters")
+        print(f"  Projected to {len(np.unique(projected_labels[projected_labels != -1]))} global clusters")
         
         # Memory cleanup
         del features, metadata
         gc.collect()
-        if GPU_AVAILABLE:
-            GPUMemoryManager.cleanup_gpu_memory()
+        GPUMemoryManager.cleanup_gpu_memory()
     
     # Step 5: Combine results
     if all_projected_results:
@@ -599,15 +903,24 @@ def main():
         sys.exit(1)
     
     # Step 6: Calculate assignment confidence
-    confidence_df = calculate_assignment_confidence(projected_results, cluster_mapping)
+    confidence_df = calculate_assignment_confidence(projected_results, cluster_mapping, args.method)
     
     # Step 7: Save results
     total_time = time.time() - total_start_time
-    save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time)
+    save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time, method_metrics)
     
     print(f"\nProjection completed!")
+    print(f"Method: {args.method.upper()}")
     print(f"Total processing time: {total_time/60:.1f} minutes")
-    print(f"Average projection distance: {projected_results['projection_distance'].mean():.3f}")
+    
+    # Print method-specific summary
+    if args.method == 'brute':
+        print(f"Brute mapping used for projection")
+    elif args.method == 'knn':
+        print(f"KNN classifier (k={args.knn_neighbors}) used for projection")
+    elif args.method == 'mlp':
+        if 'test_accuracy' in method_metrics:
+            print(f"MLP classifier achieved {method_metrics['test_accuracy']:.2f}% test accuracy")
 
 if __name__ == "__main__":
     main()

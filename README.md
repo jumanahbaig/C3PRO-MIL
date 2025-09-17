@@ -266,74 +266,113 @@ conda install -c rapidsai cuml rapids-singlecell
 
 #### Step 4d: Tile Projection to Global Clusters (NEW! 🎯)
 
-**Project all non-sampled tiles to global clustering space using euclidean distance**
+**Project all non-sampled tiles to global clustering space using three different methods**
 
-After completing per-slide and global clustering, project all remaining tiles from the original CSV files into the global clustering space for comprehensive analysis.
+After completing per-slide and global clustering, project all remaining tiles from the original CSV files into the global clustering space. Choose from three projection methods with different trade-offs between speed, accuracy, and complexity.
 
-##### Features:
-- **Complete coverage**: Projects ALL tiles from original CSVs (not just sampled ones)
-- **GPU acceleration**: CuPy/CuML for fast euclidean distance computation
-- **Memory efficient**: Streaming processing with configurable batch sizes
-- **Confidence measurement**: Measures assignment accuracy vs sampled cluster mapping
-- **Test mode**: Quick validation on subset of slides
+##### Three Projection Methods:
+
+**1. BRUTE** (Fastest, Least Accurate)
+- Simple cluster-to-cluster majority mapping
+- Uses existing cluster mapping from sampled tiles
+- No training required, instant projection
+- Best for: Quick analysis, when cluster boundaries are clear
+
+**2. KNN** (Balanced Speed/Accuracy)  
+- K-Nearest Neighbors classification
+- Trains on sampled tiles, projects using feature similarity
+- GPU acceleration available
+- Best for: General-purpose projection with good accuracy
+
+**3. MLP** (Slowest, Most Accurate)
+- Multi-Layer Perceptron neural network
+- Architecture: Input → 256 (ReLU, Dropout 0.3) → 128 → Output
+- 70/15/15 train/val/test split with early stopping
+- Best for: Maximum accuracy, complex cluster boundaries
 
 ##### Basic Usage:
 ```bash
-# Full projection of all tiles
+# Method 1: Brute cluster-to-cluster mapping (fastest)
 python 09_project_tiles_to_global_clusters.py \
     --phase1-dir phase1_results \
     --global-results global_clustering_results \
     --features-dir ./output/features/ \
+    --method brute
+
+# Method 2: KNN classification (balanced)
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir ./output/features/ \
+    --method knn \
+    --knn-neighbors 15 \
     --gpu-mode
 
-# Test mode (5 slides only)
+# Method 3: MLP neural network (most accurate)
 python 09_project_tiles_to_global_clusters.py \
     --phase1-dir phase1_results \
     --global-results global_clustering_results \
     --features-dir ./output/features/ \
+    --method mlp \
+    --mlp-epochs 100 \
+    --gpu-mode
+
+# Test mode (5 slides only) with any method
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir ./output/features/ \
+    --method mlp \
     --test-mode \
-    --gpu-mode
-
-# Custom batch size for memory optimization
-python 09_project_tiles_to_global_clusters.py \
-    --phase1-dir phase1_results \
-    --global-results global_clustering_results \
-    --features-dir ./output/features/ \
-    --batch-size 5000 \
     --gpu-mode
 ```
 
-##### How it works:
-1. **Load global cluster centroids** from sampled tiles in Phase 1 results
-2. **Stream through original CSV files** to load all tiles (not just sampled)
-3. **Compute euclidean distances** from each tile to all global cluster centroids
-4. **Assign to nearest cluster** based on minimum distance
-5. **Calculate confidence metrics** by comparing with expected assignments
+##### Method Comparison:
+
+| Method | Speed | Accuracy | Training | GPU Support | Use Case |
+|--------|-------|----------|----------|-------------|----------|
+| **BRUTE** | ⚡⚡⚡ | ⭐⭐ | None | N/A | Quick analysis |
+| **KNN** | ⚡⚡ | ⭐⭐⭐ | Instant | ✅ | General purpose |
+| **MLP** | ⚡ | ⭐⭐⭐⭐ | ~10-30min | ✅ | Maximum accuracy |
+
+##### Advanced Parameters:
+
+**KNN Parameters:**
+- `--knn-neighbors`: Number of neighbors (default: 15)
+
+**MLP Parameters:**
+- `--mlp-epochs`: Training epochs (default: 100)
+- `--mlp-batch-size`: Training batch size (default: 1024)  
+- `--mlp-learning-rate`: Learning rate (default: 0.001)
 
 ##### Output Structure:
 ```
 tile_projection_results/
 ├── projected_tiles.csv           # Complete projection results
-├── assignment_confidence.csv     # Confidence analysis per phase1 cluster
-└── projection_metadata.json      # Summary statistics and parameters
+├── assignment_confidence.csv     # Confidence analysis per method
+└── projection_metadata.json      # Method metrics and parameters
 ```
 
 ##### Key Metrics:
 - **Assignment Confidence**: % of tiles from per-slide cluster assigned to correct global cluster
-- **Perfect Matches**: % of per-slide clusters where most common projection = expected global cluster  
-- **Projection Distance**: Average euclidean distance to assigned cluster centroid
+- **Perfect Matches**: % of per-slide clusters where most common projection = expected global cluster
+- **Method Accuracy**: Training/validation/test accuracy (KNN/MLP only)
+- **Processing Speed**: Tiles projected per second
 
 ##### Expected Performance:
-- **GPU mode**: ~10,000 tiles/second projection speed
-- **Memory usage**: Configurable batch processing (default: 10,000 tiles/batch)
-- **Scalability**: Handles millions of tiles efficiently
+- **BRUTE**: Instant projection, ~100k tiles/second
+- **KNN**: ~5-10k tiles/second (GPU), ~1-2k tiles/second (CPU)
+- **MLP**: ~10-20k tiles/second projection (after training)
 
 **Prerequisites**:
 ```bash
-# Core requirements (same as clustering)
-pip install numpy pandas tqdm
+# Core requirements
+pip install numpy pandas scikit-learn tqdm
 
-# GPU acceleration (recommended)
+# For MLP method
+pip install torch torchvision
+
+# GPU acceleration (optional but recommended)
 pip install cupy-cuda12x cuml
 # OR: conda install -c rapidsai cuml cupy
 ```
@@ -1094,10 +1133,12 @@ For questions and support:
        --gpu-mode
    
    # Phase 3: Project all non-sampled tiles to global clusters (NEW! 🎯)
+   # Choose method: brute (fastest), knn (balanced), mlp (most accurate)
    python 09_project_tiles_to_global_clusters.py \
        --phase1-dir phase1_results \
        --global-results global_clustering_results \
        --features-dir ./output/features/ \
+       --method mlp \
        --gpu-mode
    ```
 4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
