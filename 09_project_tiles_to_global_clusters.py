@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""
+Project Non-Sampled Tiles to Global Clusters
+
+This script projects all non-sampled tiles from per-slide clustering results
+into the global clustering space using euclidean distance to cluster centroids.
+
+Key Features:
+- GPU-accelerated distance computation
+- Memory-efficient streaming processing
+- Cluster assignment confidence measurement
+- Test mode for quick validation
+
+Workflow:
+1. Load global clustering results and compute cluster centroids
+2. Stream through per-slide CSV files to load all original tiles
+3. Project tiles to nearest global cluster using euclidean distance
+4. Measure assignment confidence (% of per-slide cluster assigned to correct global cluster)
+5. Save complete projection results
+
+Usage:
+    # Full projection
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --gpu-mode
+
+    # Test mode (process only few slides)
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --test-mode \
+        --gpu-mode
+
+Dependencies:
+    pip install numpy pandas cupy-cuda12x cuml scanpy tqdm
+"""
+
+import numpy as np
+import pandas as pd
+import sys
+import time
+import json
+import argparse
+from pathlib import Path
+import warnings
+import os
+import gc
+from collections import defaultdict
+import re
+from tqdm import tqdm
+warnings.filterwarnings("ignore")
+
+# GPU acceleration (optional)
+try:
+    import cupy as cp
+    from cuml.neighbors import NearestNeighbors as cuNearestNeighbors
+    from cuml.metrics import pairwise_distances
+    GPU_AVAILABLE = True
+except ImportError:
+    GPU_AVAILABLE = False
+
+# CPU fallback
+from sklearn.neighbors import NearestNeighbors
+from sklearn.metrics import pairwise_distances
+
+class GPUMemoryManager:
+    @staticmethod
+    def cleanup_gpu_memory():
+        if GPU_AVAILABLE:
+            try:
+                cp.get_default_memory_pool().free_all_blocks()
+                cp.cuda.runtime.deviceSynchronize()
+                gc.collect()
+            except:
+                pass
+
+def load_global_clustering_results(global_results_dir):
+    """Load global clustering results and compute cluster centroids"""
+    
+    print("Loading global clustering results...")
+    global_results_path = Path(global_results_dir)
+    
+    # Load final clusters CSV
+    final_clusters_file = global_results_path / 'final_clusters.csv'
+    if not final_clusters_file.exists():
+        print(f"Error: Global clustering results not found: {final_clusters_file}")
+        sys.exit(1)
+    
+    global_df = pd.read_csv(final_clusters_file)
+    print(f"Loaded {len(global_df):,} globally clustered tiles")
+    
+    # Check required columns
+    required_cols = ['global_cluster_id', 'slide_name', 'phase1_cluster_id']
+    missing_cols = [col for col in required_cols if col not in global_df.columns]
+    if missing_cols:
+        print(f"Error: Missing columns in global results: {missing_cols}")
+        sys.exit(1)
+    
+    # Load cluster mapping for confidence calculation
+    cluster_mapping_file = global_results_path / 'cluster_mapping.csv'
+    cluster_mapping = None
+    if cluster_mapping_file.exists():
+        cluster_mapping = pd.read_csv(cluster_mapping_file)
+        print(f"Loaded cluster mapping: {len(cluster_mapping)} local→global mappings")
+    
+    return global_df, cluster_mapping
+
+def compute_global_cluster_centroids(global_df, phase1_dir, use_gpu=True):
+    """Compute centroids for each global cluster from sampled tiles"""
+    
+    print("Computing global cluster centroids from sampled tiles...")
+    phase1_path = Path(phase1_dir)
+    
+    # Group by global cluster
+    global_clusters = global_df.groupby('global_cluster_id')
+    cluster_centroids = {}
+    cluster_sizes = {}
+    
+    all_features_list = []
+    all_cluster_ids = []
+    
+    for global_cluster_id, cluster_group in tqdm(global_clusters, desc="Loading cluster features"):
+        cluster_features_list = []
+        
+        # Load features for all tiles in this global cluster
+        for _, row in cluster_group.iterrows():
+            slide_name = row['slide_name']
+            phase1_cluster_id = row['phase1_cluster_id']
+            
+            # Load cluster data
+            cluster_dir = phase1_path / slide_name / f"cluster_{phase1_cluster_id:03d}"
+            cluster_npz = cluster_dir / 'cluster_data.npz'
+            
+            if cluster_npz.exists():
+                try:
+                    cluster_data = np.load(cluster_npz, allow_pickle=True)
+                    features = cluster_data['features']
+                    cluster_features_list.append(features)
+                except Exception as e:
+                    print(f"Warning: Failed to load {cluster_npz}: {e}")
+                    continue
+        
+        if cluster_features_list:
+            # Combine all features for this global cluster
+            combined_features = np.vstack(cluster_features_list)
+            all_features_list.append(combined_features)
+            all_cluster_ids.extend([global_cluster_id] * len(combined_features))
+            
+            # Compute centroid
+            if use_gpu and GPU_AVAILABLE:
+                features_gpu = cp.asarray(combined_features, dtype=cp.float32)
+                centroid = cp.mean(features_gpu, axis=0)
+                cluster_centroids[global_cluster_id] = cp.asnumpy(centroid)
+            else:
+                centroid = np.mean(combined_features, axis=0)
+                cluster_centroids[global_cluster_id] = centroid
+            
+            cluster_sizes[global_cluster_id] = len(combined_features)
+    
+    print(f"Computed centroids for {len(cluster_centroids)} global clusters")
+    print(f"Total sampled tiles used: {sum(cluster_sizes.values()):,}")
+    
+    # Create centroids matrix for efficient distance computation
+    sorted_cluster_ids = sorted(cluster_centroids.keys())
+    centroids_matrix = np.vstack([cluster_centroids[cid] for cid in sorted_cluster_ids])
+    
+    return centroids_matrix, sorted_cluster_ids, cluster_sizes
+
+def extract_diagnostic_category(diagnostic_name):
+    """Extract diagnostic category from diagnostic name"""
+    if diagnostic_name.startswith('Cancer'):
+        return 'Cancer'
+    elif diagnostic_name.startswith('NoCancer'):
+        return 'NoCancer'
+    else:
+        return 'Unknown'
+
+def extract_diagnostic_subtype(diagnostic_name):
+    """Extract diagnostic subtype from diagnostic name"""
+    match = re.search(r'(\d+)$', diagnostic_name)
+    return match.group(1) if match else 'Unknown'
+
+def load_slide_csv_with_clusters(csv_info, phase1_dir):
+    """Load original slide CSV and add per-slide cluster assignments"""
+    
+    try:
+        # Load original CSV
+        df = pd.read_csv(csv_info['path'])
+        
+        feature_cols = [col for col in df.columns if col.startswith('dim_')]
+        if not feature_cols:
+            return None, None
+        
+        features = df[feature_cols].values.astype('float32')
+        
+        # Create metadata
+        if 'filename' not in df.columns:
+            filenames = [f"{csv_info['slide_name']}_tile_{i:06d}" for i in range(len(df))]
+        else:
+            filenames = df['filename'].values
+        
+        metadata = pd.DataFrame({
+            'tile_filename': filenames,
+            'slide_name': csv_info['slide_name'],
+            'diagnostic': csv_info['diagnostic'],
+            'diagnostic_category': csv_info['diagnostic_category'],
+            'diagnostic_subtype': csv_info['diagnostic_subtype'],
+            'tile_index_in_slide': range(len(features)),
+        })
+        
+        # Load per-slide clustering results
+        phase1_path = Path(phase1_dir)
+        slide_dir = phase1_path / csv_info['slide_name']
+        slide_metadata_file = slide_dir / 'slide_metadata.json'
+        
+        phase1_cluster_assignments = None
+        if slide_metadata_file.exists():
+            try:
+                # Try to reconstruct cluster assignments from saved data
+                cluster_dirs = [d for d in slide_dir.iterdir() if d.is_dir() and d.name.startswith('cluster_')]
+                
+                if cluster_dirs:
+                    # Load sampled tiles index to get cluster assignments
+                    sampled_index_file = slide_dir / 'sampled_tiles_index.csv'
+                    if sampled_index_file.exists():
+                        sampled_df = pd.read_csv(sampled_index_file)
+                        if 'cluster' in sampled_df.columns and 'tile_filename' in sampled_df.columns:
+                            # Create mapping from tile filename to cluster
+                            tile_to_cluster = dict(zip(sampled_df['tile_filename'], sampled_df['cluster']))
+                            
+                            # Apply mapping (this will only work for sampled tiles)
+                            metadata['phase1_cluster_id'] = metadata['tile_filename'].map(tile_to_cluster)
+                            metadata['phase1_cluster_id'] = metadata['phase1_cluster_id'].fillna(-1).astype(int)
+                        else:
+                            metadata['phase1_cluster_id'] = -1  # Unknown
+                    else:
+                        metadata['phase1_cluster_id'] = -1  # Unknown
+                else:
+                    metadata['phase1_cluster_id'] = -1  # Unknown
+                    
+            except Exception as e:
+                print(f"Warning: Could not load per-slide clusters for {csv_info['slide_name']}: {e}")
+                metadata['phase1_cluster_id'] = -1  # Unknown
+        else:
+            metadata['phase1_cluster_id'] = -1  # Unknown
+        
+        return features, metadata
+        
+    except Exception as e:
+        print(f"Error loading {csv_info['path']}: {e}")
+        return None, None
+
+def scan_csv_files(features_dir, diagnostics_filter=None, slides_filter=None):
+    """Scan CSV files for processing"""
+    
+    features_path = Path(features_dir)
+    if not features_path.exists():
+        print(f"Error: Directory not found: {features_dir}")
+        sys.exit(1)
+    
+    csv_files = []
+    
+    for diagnostic_dir in features_path.iterdir():
+        if diagnostic_dir.is_dir():
+            diagnostic_name = diagnostic_dir.name
+            
+            if diagnostics_filter and diagnostic_name not in diagnostics_filter:
+                continue
+            
+            for csv_file in diagnostic_dir.glob("*.csv"):
+                slide_name = csv_file.stem
+                
+                if slides_filter and slide_name not in slides_filter:
+                    continue
+                
+                csv_files.append({
+                    'path': csv_file,
+                    'slide_name': slide_name,
+                    'diagnostic': diagnostic_name,
+                    'diagnostic_category': extract_diagnostic_category(diagnostic_name),
+                    'diagnostic_subtype': extract_diagnostic_subtype(diagnostic_name)
+                })
+    
+    if not csv_files:
+        print(f"Error: No CSV files found")
+        sys.exit(1)
+    
+    return csv_files
+
+def project_tiles_to_global_clusters(features, centroids_matrix, sorted_cluster_ids, use_gpu=True, batch_size=10000):
+    """Project tiles to global clusters using euclidean distance"""
+    
+    n_tiles = len(features)
+    n_clusters = len(centroids_matrix)
+    
+    print(f"Projecting {n_tiles:,} tiles to {n_clusters} global clusters...")
+    
+    if use_gpu and GPU_AVAILABLE:
+        # GPU implementation
+        centroids_gpu = cp.asarray(centroids_matrix, dtype=cp.float32)
+        projected_clusters = []
+        distances = []
+        
+        for start_idx in tqdm(range(0, n_tiles, batch_size), desc="GPU projection"):
+            end_idx = min(start_idx + batch_size, n_tiles)
+            batch_features = features[start_idx:end_idx]
+            
+            # Move batch to GPU
+            batch_gpu = cp.asarray(batch_features, dtype=cp.float32)
+            
+            # Compute distances to all centroids
+            batch_distances = pairwise_distances(batch_gpu, centroids_gpu, metric='euclidean')
+            
+            # Find nearest cluster for each tile
+            nearest_clusters = cp.argmin(batch_distances, axis=1)
+            min_distances = cp.min(batch_distances, axis=1)
+            
+            # Convert back to CPU
+            projected_clusters.extend(cp.asnumpy(nearest_clusters))
+            distances.extend(cp.asnumpy(min_distances))
+            
+            # Clean up GPU memory
+            del batch_gpu, batch_distances, nearest_clusters, min_distances
+        
+        # Clean up
+        del centroids_gpu
+        GPUMemoryManager.cleanup_gpu_memory()
+        
+    else:
+        # CPU implementation
+        projected_clusters = []
+        distances = []
+        
+        for start_idx in tqdm(range(0, n_tiles, batch_size), desc="CPU projection"):
+            end_idx = min(start_idx + batch_size, n_tiles)
+            batch_features = features[start_idx:end_idx]
+            
+            # Compute distances to all centroids
+            batch_distances = pairwise_distances(batch_features, centroids_matrix, metric='euclidean')
+            
+            # Find nearest cluster for each tile
+            nearest_clusters = np.argmin(batch_distances, axis=1)
+            min_distances = np.min(batch_distances, axis=1)
+            
+            projected_clusters.extend(nearest_clusters)
+            distances.extend(min_distances)
+    
+    # Convert cluster indices to actual cluster IDs
+    projected_cluster_ids = [sorted_cluster_ids[idx] for idx in projected_clusters]
+    
+    return np.array(projected_cluster_ids), np.array(distances)
+
+def calculate_assignment_confidence(projected_results, cluster_mapping):
+    """Calculate cluster assignment confidence metrics"""
+    
+    print("Calculating assignment confidence...")
+    
+    if cluster_mapping is None:
+        print("Warning: No cluster mapping available, skipping confidence calculation")
+        return None
+    
+    confidence_results = []
+    
+    # Group by slide and phase1 cluster
+    groups = projected_results.groupby(['slide_name', 'phase1_cluster_id'])
+    
+    for (slide_name, phase1_cluster_id), group in groups:
+        if phase1_cluster_id == -1:  # Skip unknown clusters
+            continue
+        
+        # Find expected global cluster from mapping
+        mapping_row = cluster_mapping[
+            (cluster_mapping['slide_name'] == slide_name) & 
+            (cluster_mapping['phase1_cluster_id'] == phase1_cluster_id)
+        ]
+        
+        if len(mapping_row) == 0:
+            continue
+        
+        expected_global_cluster = mapping_row['primary_global_cluster_id'].iloc[0]
+        expected_confidence = mapping_row['assignment_confidence'].iloc[0]
+        
+        # Count actual assignments
+        actual_assignments = group['projected_global_cluster_id'].values
+        unique_assignments, counts = np.unique(actual_assignments, return_counts=True)
+        
+        # Calculate confidence metrics
+        total_tiles = len(actual_assignments)
+        correct_assignments = np.sum(actual_assignments == expected_global_cluster)
+        assignment_confidence = correct_assignments / total_tiles if total_tiles > 0 else 0
+        
+        # Most common assignment
+        most_common_cluster = unique_assignments[np.argmax(counts)]
+        most_common_count = np.max(counts)
+        most_common_confidence = most_common_count / total_tiles
+        
+        confidence_results.append({
+            'slide_name': slide_name,
+            'phase1_cluster_id': phase1_cluster_id,
+            'expected_global_cluster_id': expected_global_cluster,
+            'expected_confidence_from_sampling': expected_confidence,
+            'total_tiles_projected': total_tiles,
+            'correct_assignments': correct_assignments,
+            'assignment_confidence': assignment_confidence,
+            'most_common_projected_cluster': most_common_cluster,
+            'most_common_count': most_common_count,
+            'most_common_confidence': most_common_confidence,
+            'matches_expected': most_common_cluster == expected_global_cluster
+        })
+    
+    confidence_df = pd.DataFrame(confidence_results)
+    
+    if len(confidence_df) > 0:
+        # Summary statistics
+        avg_confidence = confidence_df['assignment_confidence'].mean()
+        perfect_matches = confidence_df['matches_expected'].sum()
+        total_clusters = len(confidence_df)
+        
+        print(f"Assignment confidence summary:")
+        print(f"  • Average assignment confidence: {avg_confidence:.1%}")
+        print(f"  • Perfect matches (most common = expected): {perfect_matches}/{total_clusters} ({perfect_matches/total_clusters:.1%})")
+        print(f"  • Clusters analyzed: {total_clusters}")
+    
+    return confidence_df
+
+def select_test_slides(csv_files, n_slides=5):
+    """Select subset of slides for test mode"""
+    
+    print(f"Test mode: selecting {n_slides} slides for projection")
+    
+    # Try to get a diverse set
+    cancer_slides = [f for f in csv_files if 'cancer' in f['diagnostic'].lower() and 'nocancer' not in f['diagnostic'].lower()]
+    no_cancer_slides = [f for f in csv_files if 'nocancer' in f['diagnostic'].lower()]
+    
+    selected = []
+    
+    # Add cancer slides
+    selected.extend(cancer_slides[:n_slides//2])
+    
+    # Add no-cancer slides
+    selected.extend(no_cancer_slides[:n_slides//2])
+    
+    # Fill remaining with any slides
+    remaining_needed = n_slides - len(selected)
+    if remaining_needed > 0:
+        remaining_slides = [f for f in csv_files if f not in selected]
+        selected.extend(remaining_slides[:remaining_needed])
+    
+    selected_names = [f['slide_name'] for f in selected]
+    print(f"Selected slides: {selected_names}")
+    
+    return selected
+
+def save_projection_results(projected_results, confidence_df, output_dir, args, total_time):
+    """Save projection results"""
+    
+    print("Saving projection results...")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Main results
+    projected_results.to_csv(output_path / 'projected_tiles.csv', index=False)
+    
+    # Confidence results
+    if confidence_df is not None:
+        confidence_df.to_csv(output_path / 'assignment_confidence.csv', index=False)
+    
+    # Summary statistics
+    summary_stats = {
+        'total_tiles_projected': len(projected_results),
+        'unique_slides': projected_results['slide_name'].nunique(),
+        'unique_global_clusters': projected_results['projected_global_cluster_id'].nunique(),
+        'average_projection_distance': float(projected_results['projection_distance'].mean()),
+        'projection_time_minutes': total_time / 60
+    }
+    
+    if confidence_df is not None:
+        summary_stats.update({
+            'average_assignment_confidence': float(confidence_df['assignment_confidence'].mean()),
+            'perfect_matches': int(confidence_df['matches_expected'].sum()),
+            'total_phase1_clusters_analyzed': len(confidence_df),
+            'perfect_match_rate': float(confidence_df['matches_expected'].mean())
+        })
+    
+    # Metadata
+    metadata = {
+        'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'parameters': {
+            'phase1_dir': args.phase1_dir,
+            'global_results_dir': args.global_results,
+            'features_dir': args.features_dir,
+            'gpu_mode': args.gpu_mode,
+            'test_mode': args.test_mode,
+            'batch_size': args.batch_size
+        },
+        'summary_statistics': summary_stats
+    }
+    
+    with open(output_path / 'projection_metadata.json', 'w') as f:
+        json.dump(metadata, f, indent=2)
+    
+    print(f"Results saved to: {output_dir}")
+    print(f"Files created:")
+    print(f"  • projected_tiles.csv - Complete projection results")
+    print(f"  • assignment_confidence.csv - Confidence analysis")
+    print(f"  • projection_metadata.json - Summary and parameters")
+
+def main():
+    parser = argparse.ArgumentParser(description="Project Non-Sampled Tiles to Global Clusters")
+    
+    parser.add_argument('--phase1-dir', required=True, help='Phase 1 (per-slide) results directory')
+    parser.add_argument('--global-results', required=True, help='Global clustering results directory')
+    parser.add_argument('--features-dir', required=True, help='Original CSV features directory')
+    parser.add_argument('--output-dir', default='tile_projection_results', help='Output directory')
+    parser.add_argument('--gpu-mode', action='store_true', help='Enable GPU acceleration')
+    parser.add_argument('--test-mode', action='store_true', help='Test mode: process only few slides')
+    parser.add_argument('--batch-size', type=int, default=10000, help='Batch size for projection (default: 10000)')
+    parser.add_argument('--diagnostics', nargs='+', help='Filter diagnostics')
+    parser.add_argument('--slides-subset', nargs='+', help='Filter slides')
+    
+    args = parser.parse_args()
+    
+    print("Tile Projection to Global Clusters")
+    print(f"Phase 1 directory: {args.phase1_dir}")
+    print(f"Global results: {args.global_results}")
+    print(f"Features directory: {args.features_dir}")
+    print(f"Output directory: {args.output_dir}")
+    print(f"GPU mode: {args.gpu_mode}")
+    print(f"Test mode: {args.test_mode}")
+    print(f"Batch size: {args.batch_size}")
+    
+    if args.gpu_mode and not GPU_AVAILABLE:
+        print("Warning: GPU mode requested but CuPy/CuML not available. Using CPU.")
+        args.gpu_mode = False
+    
+    total_start_time = time.time()
+    
+    # Step 1: Load global clustering results
+    global_df, cluster_mapping = load_global_clustering_results(args.global_results)
+    
+    # Step 2: Compute global cluster centroids
+    centroids_matrix, sorted_cluster_ids, cluster_sizes = compute_global_cluster_centroids(
+        global_df, args.phase1_dir, use_gpu=args.gpu_mode
+    )
+    
+    # Step 3: Scan CSV files
+    csv_files = scan_csv_files(args.features_dir, diagnostics_filter=args.diagnostics, slides_filter=args.slides_subset)
+    
+    if args.test_mode:
+        csv_files = select_test_slides(csv_files, n_slides=5)
+    
+    print(f"Processing {len(csv_files)} slides...")
+    
+    # Step 4: Process slides and project tiles
+    all_projected_results = []
+    
+    for slide_idx, csv_info in enumerate(csv_files, 1):
+        print(f"\n[{slide_idx}/{len(csv_files)}] Processing {csv_info['slide_name']}")
+        
+        # Load slide data
+        features, metadata = load_slide_csv_with_clusters(csv_info, args.phase1_dir)
+        
+        if features is None:
+            print(f"  Skipped: Could not load slide data")
+            continue
+        
+        print(f"  Loaded {len(features):,} tiles")
+        
+        # Project tiles to global clusters
+        projected_cluster_ids, distances = project_tiles_to_global_clusters(
+            features, centroids_matrix, sorted_cluster_ids, 
+            use_gpu=args.gpu_mode, batch_size=args.batch_size
+        )
+        
+        # Add projection results to metadata
+        metadata['projected_global_cluster_id'] = projected_cluster_ids
+        metadata['projection_distance'] = distances
+        
+        all_projected_results.append(metadata)
+        
+        print(f"  Projected to {len(np.unique(projected_cluster_ids))} global clusters")
+        
+        # Memory cleanup
+        del features, metadata
+        gc.collect()
+        if GPU_AVAILABLE:
+            GPUMemoryManager.cleanup_gpu_memory()
+    
+    # Step 5: Combine results
+    if all_projected_results:
+        projected_results = pd.concat(all_projected_results, ignore_index=True)
+        print(f"\nTotal tiles projected: {len(projected_results):,}")
+    else:
+        print("Error: No tiles were successfully projected")
+        sys.exit(1)
+    
+    # Step 6: Calculate assignment confidence
+    confidence_df = calculate_assignment_confidence(projected_results, cluster_mapping)
+    
+    # Step 7: Save results
+    total_time = time.time() - total_start_time
+    save_projection_results(projected_results, confidence_df, args.output_dir, args, total_time)
+    
+    print(f"\nProjection completed!")
+    print(f"Total processing time: {total_time/60:.1f} minutes")
+    print(f"Average projection distance: {projected_results['projection_distance'].mean():.3f}")
+
+if __name__ == "__main__":
+    main()

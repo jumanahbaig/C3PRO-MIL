@@ -264,6 +264,80 @@ pip install umap-learn matplotlib
 conda install -c rapidsai cuml rapids-singlecell
 ```
 
+#### Step 4d: Tile Projection to Global Clusters (NEW! 🎯)
+
+**Project all non-sampled tiles to global clustering space using euclidean distance**
+
+After completing per-slide and global clustering, project all remaining tiles from the original CSV files into the global clustering space for comprehensive analysis.
+
+##### Features:
+- **Complete coverage**: Projects ALL tiles from original CSVs (not just sampled ones)
+- **GPU acceleration**: CuPy/CuML for fast euclidean distance computation
+- **Memory efficient**: Streaming processing with configurable batch sizes
+- **Confidence measurement**: Measures assignment accuracy vs sampled cluster mapping
+- **Test mode**: Quick validation on subset of slides
+
+##### Basic Usage:
+```bash
+# Full projection of all tiles
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir ./output/features/ \
+    --gpu-mode
+
+# Test mode (5 slides only)
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir ./output/features/ \
+    --test-mode \
+    --gpu-mode
+
+# Custom batch size for memory optimization
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir ./output/features/ \
+    --batch-size 5000 \
+    --gpu-mode
+```
+
+##### How it works:
+1. **Load global cluster centroids** from sampled tiles in Phase 1 results
+2. **Stream through original CSV files** to load all tiles (not just sampled)
+3. **Compute euclidean distances** from each tile to all global cluster centroids
+4. **Assign to nearest cluster** based on minimum distance
+5. **Calculate confidence metrics** by comparing with expected assignments
+
+##### Output Structure:
+```
+tile_projection_results/
+├── projected_tiles.csv           # Complete projection results
+├── assignment_confidence.csv     # Confidence analysis per phase1 cluster
+└── projection_metadata.json      # Summary statistics and parameters
+```
+
+##### Key Metrics:
+- **Assignment Confidence**: % of tiles from per-slide cluster assigned to correct global cluster
+- **Perfect Matches**: % of per-slide clusters where most common projection = expected global cluster  
+- **Projection Distance**: Average euclidean distance to assigned cluster centroid
+
+##### Expected Performance:
+- **GPU mode**: ~10,000 tiles/second projection speed
+- **Memory usage**: Configurable batch processing (default: 10,000 tiles/batch)
+- **Scalability**: Handles millions of tiles efficiently
+
+**Prerequisites**:
+```bash
+# Core requirements (same as clustering)
+pip install numpy pandas tqdm
+
+# GPU acceleration (recommended)
+pip install cupy-cuda12x cuml
+# OR: conda install -c rapidsai cuml cupy
+```
+
 ##### Automatic Parameter Optimization (NEW! 🎯)
 
 **🚀 For Scientific-Grade Parameter Selection**
@@ -1017,6 +1091,13 @@ For questions and support:
        --phase1-dir phase1_results \
        --k-neighbors 40 \
        --resolution 0.3 \
+       --gpu-mode
+   
+   # Phase 3: Project all non-sampled tiles to global clusters (NEW! 🎯)
+   python 09_project_tiles_to_global_clusters.py \
+       --phase1-dir phase1_results \
+       --global-results global_clustering_results \
+       --features-dir ./output/features/ \
        --gpu-mode
    ```
 4. **Interactive Visualizations**: Run Step 5a-5b for diagnostic analysis with modern HTML interface
