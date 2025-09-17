@@ -427,7 +427,7 @@ def train_mlp_classifier(features, labels, use_gpu=False, epochs=200, batch_size
     
     # Learning rate scheduler - reduce LR when validation loss plateaus
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode='max', factor=0.5, patience=15, verbose=True, min_lr=1e-6
+        optimizer, mode='max', factor=0.5, patience=15, min_lr=1e-6
     )
     
     # Training loop
