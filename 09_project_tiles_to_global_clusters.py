@@ -809,72 +809,149 @@ def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size
         return None
 
 def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name, n_components=2):
-    """Create UMAP visualization using projected coordinates (2D or 3D)"""
+    """Create UMAP visualization combining original global clustering with projected tiles"""
     
     if all_umap_coords is None or not VISUALIZATION_AVAILABLE:
         print("Warning: Cannot create UMAP visualization")
         return None
     
-    print(f"Creating UMAP {n_components}D visualization for projected tiles...")
+    print(f"Creating combined UMAP {n_components}D visualization...")
     start_time = time.time()
     
     try:
+        # Load original UMAP coordinates from global clustering
+        global_results_path = Path(global_results_dir)
+        original_coords_file = global_results_path / f'umap_coordinates.csv'
+        
+        if n_components >= 3:
+            # Try to load 3D coordinates first
+            original_coords_3d_file = global_results_path / f'umap_3d_coordinates.csv'
+            if original_coords_3d_file.exists():
+                original_coords_file = original_coords_3d_file
+        
+        if not original_coords_file.exists():
+            print(f"Warning: Original UMAP coordinates not found at {original_coords_file}")
+            print("Creating visualization with projected tiles only...")
+            original_umap_df = None
+        else:
+            original_umap_df = pd.read_csv(original_coords_file)
+            print(f"Loaded {len(original_umap_df):,} original UMAP coordinates from global clustering")
+        
+        # Prepare projected tiles data
         unique_clusters = np.unique(projected_results['projected_global_cluster_id'].values)
-        n_clusters = len(unique_clusters)
+        n_clusters_projected = len(unique_clusters)
         
-        print(f"Creating {n_components}D UMAP visualization for {n_clusters} clusters, {len(all_umap_coords):,} tiles")
+        print(f"Combining {len(all_umap_coords):,} projected tiles with original global clustering data")
         
-        # Create DataFrame with UMAP coordinates and cluster assignments
-        umap_data = {
+        # Create DataFrame with projected tiles UMAP coordinates
+        projected_umap_data = {
             'umap_x': all_umap_coords[:, 0],
             'umap_y': all_umap_coords[:, 1],
             'global_cluster_id': projected_results['projected_global_cluster_id'].values,
-            'slide_name': projected_results['slide_name'].values
+            'slide_name': projected_results['slide_name'].values,
+            'tile_type': 'projected'  # Mark as projected
         }
         
         if n_components >= 3:
-            umap_data['umap_z'] = all_umap_coords[:, 2]
+            projected_umap_data['umap_z'] = all_umap_coords[:, 2]
         
-        umap_df = pd.DataFrame(umap_data)
+        projected_umap_df = pd.DataFrame(projected_umap_data)
+        
+        # Combine with original coordinates if available
+        if original_umap_df is not None:
+            # Add tile_type column to original data
+            original_umap_df['tile_type'] = 'original'
+            
+            # Ensure compatible column names
+            if 'umap_z' not in original_umap_df.columns and n_components >= 3:
+                # If we want 3D but original only has 2D, skip 3D for original
+                print("Warning: Original coordinates are 2D, but 3D requested. Using 2D for original tiles.")
+            
+            # Combine datasets
+            combined_umap_df = pd.concat([original_umap_df, projected_umap_df], ignore_index=True)
+            total_tiles = len(combined_umap_df)
+            n_original = len(original_umap_df)
+            n_projected = len(projected_umap_df)
+            
+            print(f"Combined dataset: {n_original:,} original + {n_projected:,} projected = {total_tiles:,} total tiles")
+        else:
+            combined_umap_df = projected_umap_df
+            total_tiles = len(combined_umap_df)
+            print(f"Using projected tiles only: {total_tiles:,} tiles")
+        
+        # Get all unique clusters from combined data
+        unique_clusters_all = np.unique(combined_umap_df['global_cluster_id'].values)
+        n_clusters = len(unique_clusters_all)
         
         # Save all UMAP coordinates
         suffix = '3d' if n_components >= 3 else '2d'
-        umap_coords_path = Path(output_dir) / f'umap_coordinates_all_tiles_{suffix}_{method_name}.csv'
-        umap_df.to_csv(umap_coords_path, index=False)
+        umap_coords_path = Path(output_dir) / f'umap_coordinates_combined_{suffix}_{method_name}.csv'
+        combined_umap_df.to_csv(umap_coords_path, index=False)
         
         # Generate optimal color palette (same as global clustering)
         custom_palette = create_optimal_cluster_palette(n_clusters)
         
         if n_components >= 3:
-            # Create 3D visualization
-            create_3d_visualization_projected(umap_df, unique_clusters, custom_palette, n_clusters, 
-                                            projected_results, method_name, output_dir)
+            # Create 3D visualization with combined data
+            create_3d_visualization_projected(combined_umap_df, unique_clusters_all, custom_palette, n_clusters, 
+                                            None, method_name, output_dir)  # Pass None for projected_results since we have combined_umap_df
         
         # Always create 2D visualization (using first 2 components)
-        fig, ax = plt.subplots(1, 1, figsize=(12, 8))
+        fig, ax = plt.subplots(1, 1, figsize=(15, 10))  # Larger figure for combined data
         
-        # Create scatter plot manually for better control
-        if custom_palette is not None and len(custom_palette) >= n_clusters:
-            # Use custom palette
-            for i, cluster_id in enumerate(unique_clusters):
-                cluster_mask = umap_df['global_cluster_id'] == cluster_id
-                cluster_coords = umap_df[cluster_mask]
-                
-                color = custom_palette[i % len(custom_palette)]
-                ax.scatter(cluster_coords['umap_x'], cluster_coords['umap_y'], 
-                          c=color, s=1.0, alpha=1.0, label=f'Cluster {cluster_id}')
+        # Create scatter plot with different styles for original vs projected
+        if original_umap_df is not None:
+            # Plot original tiles first (background)
+            original_data = combined_umap_df[combined_umap_df['tile_type'] == 'original']
+            projected_data = combined_umap_df[combined_umap_df['tile_type'] == 'projected']
+            
+            if custom_palette is not None and len(custom_palette) >= n_clusters:
+                # Use custom palette
+                for i, cluster_id in enumerate(unique_clusters_all):
+                    # Original tiles (smaller, more transparent)
+                    orig_cluster = original_data[original_data['global_cluster_id'] == cluster_id]
+                    if len(orig_cluster) > 0:
+                        color = custom_palette[i % len(custom_palette)]
+                        ax.scatter(orig_cluster['umap_x'], orig_cluster['umap_y'], 
+                                  c=color, s=0.5, alpha=0.3, label=f'Cluster {cluster_id}' if i == 0 else "")
+                    
+                    # Projected tiles (larger, more opaque)
+                    proj_cluster = projected_data[projected_data['global_cluster_id'] == cluster_id]
+                    if len(proj_cluster) > 0:
+                        color = custom_palette[i % len(custom_palette)]
+                        ax.scatter(proj_cluster['umap_x'], proj_cluster['umap_y'], 
+                                  c=color, s=2.0, alpha=0.8, edgecolors='black', linewidths=0.1)
+            else:
+                # Use default matplotlib colors
+                ax.scatter(original_data['umap_x'], original_data['umap_y'], 
+                          c=original_data['global_cluster_id'], s=0.5, alpha=0.3, cmap='tab20')
+                scatter = ax.scatter(projected_data['umap_x'], projected_data['umap_y'], 
+                                   c=projected_data['global_cluster_id'], s=2.0, alpha=0.8, 
+                                   cmap='tab20', edgecolors='black', linewidths=0.1)
+                plt.colorbar(scatter, ax=ax, label='Cluster ID')
         else:
-            # Use default matplotlib colors
-            scatter = ax.scatter(umap_df['umap_x'], umap_df['umap_y'], 
-                               c=umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
-            plt.colorbar(scatter, ax=ax, label='Cluster ID')
+            # Only projected tiles
+            if custom_palette is not None and len(custom_palette) >= n_clusters:
+                for i, cluster_id in enumerate(unique_clusters_all):
+                    cluster_data = combined_umap_df[combined_umap_df['global_cluster_id'] == cluster_id]
+                    color = custom_palette[i % len(custom_palette)]
+                    ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], 
+                              c=color, s=1.0, alpha=1.0, label=f'Cluster {cluster_id}')
+            else:
+                scatter = ax.scatter(combined_umap_df['umap_x'], combined_umap_df['umap_y'], 
+                                   c=combined_umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
+                plt.colorbar(scatter, ax=ax, label='Cluster ID')
         
-        # Set title matching global clustering style
-        total_tiles = len(projected_results)
-        title_suffix = f" ({n_components}D projection)" if n_components >= 3 else ""
-        ax.set_title(f'Projected Tiles UMAP Visualization ({method_name.upper()}){title_suffix}\n'
-                    f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
-                    f'Using fitted UMAP model from global clustering')
+        # Set title for combined visualization
+        if original_umap_df is not None:
+            title = f'Combined UMAP: Global Clustering + Projected Tiles ({method_name.upper()})'
+            subtitle = f'{n_clusters} clusters, {len(original_umap_df):,} original + {len(projected_umap_df):,} projected = {total_tiles:,} total tiles'
+        else:
+            title = f'Projected Tiles UMAP Visualization ({method_name.upper()})'
+            subtitle = f'{n_clusters} clusters, {total_tiles:,} projected tiles'
+        
+        title_suffix = f" ({n_components}D space)" if n_components >= 3 else ""
+        ax.set_title(f'{title}{title_suffix}\n{subtitle}\nOriginal tiles (small, transparent) + Projected tiles (larger, opaque)')
         
         ax.set_xlabel('UMAP 1')
         ax.set_ylabel('UMAP 2')
@@ -883,18 +960,15 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         # Add legend with appropriate settings
         if custom_palette is not None and n_clusters <= 30:
             ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=6)
-        elif n_clusters > 30:
-            # For many clusters, no legend to avoid clutter
-            pass
         
         plt.tight_layout()
         suffix = '3d' if n_components >= 3 else '2d'
-        plot_path = Path(output_dir) / f'projected_tiles_umap_{suffix}_{method_name}.png'
+        plot_path = Path(output_dir) / f'combined_umap_{suffix}_{method_name}.png'
         plt.savefig(plot_path, dpi=150, bbox_inches='tight')
         plt.close()
         
         umap_time = time.time() - start_time
-        print(f"UMAP visualization completed in {umap_time:.1f}s")
+        print(f"Combined UMAP visualization completed in {umap_time:.1f}s")
         print(f"Saved: {plot_path.name} and {umap_coords_path.name}")
         
         return all_umap_coords
