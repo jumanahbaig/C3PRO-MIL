@@ -899,48 +899,20 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         # Always create 2D visualization (using first 2 components)
         fig, ax = plt.subplots(1, 1, figsize=(15, 10))  # Larger figure for combined data
         
-        # Create scatter plot with different styles for original vs projected
-        if original_umap_df is not None:
-            # Plot original tiles first (background)
-            original_data = combined_umap_df[combined_umap_df['tile_type'] == 'original']
-            projected_data = combined_umap_df[combined_umap_df['tile_type'] == 'projected']
-            
-            if custom_palette is not None and len(custom_palette) >= n_clusters:
-                # Use custom palette
-                for i, cluster_id in enumerate(unique_clusters_all):
-                    # Original tiles (smaller, more transparent)
-                    orig_cluster = original_data[original_data['global_cluster_id'] == cluster_id]
-                    if len(orig_cluster) > 0:
-                        color = custom_palette[i % len(custom_palette)]
-                        ax.scatter(orig_cluster['umap_x'], orig_cluster['umap_y'], 
-                                  c=color, s=0.5, alpha=0.3, label=f'Cluster {cluster_id}' if i == 0 else "")
-                    
-                    # Projected tiles (larger, more opaque)
-                    proj_cluster = projected_data[projected_data['global_cluster_id'] == cluster_id]
-                    if len(proj_cluster) > 0:
-                        color = custom_palette[i % len(custom_palette)]
-                        ax.scatter(proj_cluster['umap_x'], proj_cluster['umap_y'], 
-                                  c=color, s=2.0, alpha=0.8, edgecolors='black', linewidths=0.1)
-            else:
-                # Use default matplotlib colors
-                ax.scatter(original_data['umap_x'], original_data['umap_y'], 
-                          c=original_data['global_cluster_id'], s=0.5, alpha=0.3, cmap='tab20')
-                scatter = ax.scatter(projected_data['umap_x'], projected_data['umap_y'], 
-                                   c=projected_data['global_cluster_id'], s=2.0, alpha=0.8, 
-                                   cmap='tab20', edgecolors='black', linewidths=0.1)
-                plt.colorbar(scatter, ax=ax, label='Cluster ID')
-        else:
-            # Only projected tiles
-            if custom_palette is not None and len(custom_palette) >= n_clusters:
-                for i, cluster_id in enumerate(unique_clusters_all):
-                    cluster_data = combined_umap_df[combined_umap_df['global_cluster_id'] == cluster_id]
+        # Create scatter plot with same style for all tiles
+        if custom_palette is not None and len(custom_palette) >= n_clusters:
+            # Use custom palette - same style for all tiles
+            for i, cluster_id in enumerate(unique_clusters_all):
+                cluster_data = combined_umap_df[combined_umap_df['global_cluster_id'] == cluster_id]
+                if len(cluster_data) > 0:
                     color = custom_palette[i % len(custom_palette)]
                     ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], 
                               c=color, s=1.0, alpha=1.0, label=f'Cluster {cluster_id}')
-            else:
-                scatter = ax.scatter(combined_umap_df['umap_x'], combined_umap_df['umap_y'], 
-                                   c=combined_umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
-                plt.colorbar(scatter, ax=ax, label='Cluster ID')
+        else:
+            # Use default matplotlib colors - same style for all tiles
+            scatter = ax.scatter(combined_umap_df['umap_x'], combined_umap_df['umap_y'], 
+                               c=combined_umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
+            plt.colorbar(scatter, ax=ax, label='Cluster ID')
         
         # Set title for combined visualization
         if original_umap_df is not None:
@@ -951,7 +923,7 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
             subtitle = f'{n_clusters} clusters, {total_tiles:,} projected tiles'
         
         title_suffix = f" ({n_components}D space)" if n_components >= 3 else ""
-        ax.set_title(f'{title}{title_suffix}\n{subtitle}\nOriginal tiles (small, transparent) + Projected tiles (larger, opaque)')
+        ax.set_title(f'{title}{title_suffix}\n{subtitle}')
         
         ax.set_xlabel('UMAP 1')
         ax.set_ylabel('UMAP 2')
