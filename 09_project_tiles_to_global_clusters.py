@@ -766,12 +766,31 @@ def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size
     start_time = time.time()
     
     try:
+        # Check for NaN values and clean them
+        nan_mask = np.isnan(all_features).any(axis=1)
+        n_nan = np.sum(nan_mask)
+        
+        if n_nan > 0:
+            print(f"Warning: Found {n_nan:,} tiles with NaN values ({n_nan/len(all_features)*100:.2f}%)")
+            print("Replacing NaN values with feature means...")
+            
+            # Replace NaN with column means
+            col_means = np.nanmean(all_features, axis=0)
+            all_features_clean = all_features.copy()
+            
+            for i in range(all_features.shape[1]):
+                col_nan_mask = np.isnan(all_features_clean[:, i])
+                all_features_clean[col_nan_mask, i] = col_means[i]
+        else:
+            all_features_clean = all_features
+            print("No NaN values found in features")
+        
         # Project all features in batches to manage memory
         all_umap_coords = []
         
-        for start_idx in tqdm(range(0, len(all_features), batch_size), desc="UMAP projection"):
-            end_idx = min(start_idx + batch_size, len(all_features))
-            batch_features = all_features[start_idx:end_idx]
+        for start_idx in tqdm(range(0, len(all_features_clean), batch_size), desc="UMAP projection"):
+            end_idx = min(start_idx + batch_size, len(all_features_clean))
+            batch_features = all_features_clean[start_idx:end_idx]
             
             # Transform using the fitted UMAP model
             batch_umap = umap_model.transform(batch_features)
