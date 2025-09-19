@@ -1112,7 +1112,118 @@ def perform_shap_analysis(df, output_dir):
         import traceback
         traceback.print_exc()
     
-    # --- GRAPHIQUE 5 : SHAP Waterfall Plots for Extreme Cases ---
+    # --- GRAPHIQUE 5 : ROC Curve for Model Performance ---
+    print("Generating ROC curve for XGBoost model performance...")
+    try:
+        from sklearn.metrics import roc_curve, auc
+        
+        # Get predictions for ROC curve
+        if X_train is not X_test:
+            # Use test set predictions for ROC curve
+            y_pred_proba_roc = model.predict_proba(X_test)[:, 1]
+            y_true_roc = y_test
+            dataset_name = "Test Set"
+        else:
+            # Use all data predictions
+            y_pred_proba_roc = model.predict_proba(X_slides)[:, 1]
+            y_true_roc = y_slides
+            dataset_name = "All Data"
+        
+        # Calculate ROC curve
+        fpr, tpr, thresholds = roc_curve(y_true_roc, y_pred_proba_roc)
+        roc_auc = auc(fpr, tpr)
+        
+        # Create ROC curve plot
+        plt.figure(figsize=(10, 8))
+        
+        # Plot ROC curve
+        plt.plot(fpr, tpr, color='#2E86AB', linewidth=2, 
+                label=f'ROC Curve (AUC = {roc_auc:.3f})')
+        
+        # Plot diagonal line (random classifier)
+        plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
+                label='Random Classifier (AUC = 0.500)')
+        
+        # Styling
+        plt.xlim([0.0, 1.0])
+        plt.ylim([0.0, 1.05])
+        plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
+        plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
+        plt.title(f'ROC Curve - XGBoost Model Performance\n{dataset_name} ({len(y_true_roc)} slides)', 
+                 fontsize=14, pad=20)
+        plt.legend(loc="lower right", fontsize=11)
+        plt.grid(True, alpha=0.3)
+        
+        # Add performance metrics as text
+        cancer_count = y_true_roc.sum()
+        no_cancer_count = (y_true_roc == 0).sum()
+        plt.text(0.6, 0.2, f'Cancer slides: {cancer_count}\nNo cancer slides: {no_cancer_count}', 
+                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
+                fontsize=10, transform=plt.gca().transAxes)
+        
+        plt.tight_layout()
+        plt.savefig(output_path / f'roc_curve_{dataset_name.lower().replace(" ", "_")}.png', 
+                   dpi=150, bbox_inches='tight')
+        plt.close()
+        
+        print(f"  • ROC curve saved (AUC = {roc_auc:.3f})")
+        
+        # Also create a combined ROC curve showing both train and test if we have separate sets
+        if X_train is not X_test:
+            print("Generating combined ROC curve (Train vs Test)...")
+            
+            # Get train set predictions
+            y_pred_proba_train = model.predict_proba(X_train)[:, 1]
+            fpr_train, tpr_train, _ = roc_curve(y_train, y_pred_proba_train)
+            roc_auc_train = auc(fpr_train, tpr_train)
+            
+            plt.figure(figsize=(10, 8))
+            
+            # Plot both curves
+            plt.plot(fpr_train, tpr_train, color='#E63946', linewidth=2, 
+                    label=f'Train ROC (AUC = {roc_auc_train:.3f})')
+            plt.plot(fpr, tpr, color='#2E86AB', linewidth=2, 
+                    label=f'Test ROC (AUC = {roc_auc:.3f})')
+            
+            # Plot diagonal line
+            plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
+                    label='Random Classifier (AUC = 0.500)')
+            
+            # Styling
+            plt.xlim([0.0, 1.0])
+            plt.ylim([0.0, 1.05])
+            plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
+            plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
+            plt.title('ROC Curves Comparison - Train vs Test\nXGBoost Model Performance', 
+                     fontsize=14, pad=20)
+            plt.legend(loc="lower right", fontsize=11)
+            plt.grid(True, alpha=0.3)
+            
+            # Add sample sizes
+            train_cancer = y_train.sum()
+            train_no_cancer = (y_train == 0).sum()
+            test_cancer = y_test.sum()
+            test_no_cancer = (y_test == 0).sum()
+            
+            plt.text(0.6, 0.2, 
+                    f'Train: {len(y_train)} slides (C:{train_cancer}, NC:{train_no_cancer})\n'
+                    f'Test: {len(y_test)} slides (C:{test_cancer}, NC:{test_no_cancer})', 
+                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
+                    fontsize=10, transform=plt.gca().transAxes)
+            
+            plt.tight_layout()
+            plt.savefig(output_path / 'roc_curve_train_vs_test.png', 
+                       dpi=150, bbox_inches='tight')
+            plt.close()
+            
+            print(f"  • Combined ROC curve saved (Train AUC = {roc_auc_train:.3f}, Test AUC = {roc_auc:.3f})")
+        
+    except Exception as e:
+        print(f"Error creating ROC curve: {e}")
+        import traceback
+        traceback.print_exc()
+
+    # --- GRAPHIQUE 6 : SHAP Waterfall Plots for Extreme Cases ---
     print("Generating SHAP waterfall plots for extreme prediction cases...")
     try:
         # Get predictions to find most extreme cases
@@ -1268,6 +1379,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
             print(f"  • shap_feature_importance.png - SHAP feature importance")
             print(f"  • shap_clustered_global_force_plot_test_set.png - Clustered global SHAP force plot (test set)")
             print(f"  • shap_clustered_global_force_plot_all_data.png - Clustered global SHAP force plot (all data)")
+            print(f"  • roc_curve_test_set.png - ROC curve for test set performance")
+            print(f"  • roc_curve_train_vs_test.png - ROC curves comparison (train vs test)")
             print(f"  • shap_waterfall_*.png - SHAP waterfall plots for extreme cases")
             print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")

@@ -15,6 +15,8 @@ Key Features:
 - Memory-efficient streaming processing
 - Comprehensive evaluation metrics
 - Test mode for quick validation
+- Optional smart sampling for large-scale visualization (default: show all points)
+- Optimized point rendering for better readability
 
 Workflow:
 1. Load global clustering results and sampled tiles
@@ -56,6 +58,24 @@ Usage:
         --features-dir path/to/original/csvs \
         --method mlp \
         --test-mode \
+        --gpu-mode
+
+    # Default: Show all points (no sampling)
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --method mlp \
+        --gpu-mode
+
+    # Large-scale visualization with custom sampling (for 27M+ tiles)
+    python 09_project_tiles_to_global_clusters.py \
+        --phase1-dir phase1_results \
+        --global-results global_clustering_results \
+        --features-dir path/to/original/csvs \
+        --method mlp \
+        --max-visualization-points 1000000 \
+        --min-points-per-cluster 200 \
         --gpu-mode
 
 Dependencies:
@@ -808,7 +828,53 @@ def project_tiles_to_umap(all_features, projected_labels, umap_model, batch_size
         print(f"UMAP projection failed: {e}")
         return None
 
-def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name, n_components=2):
+def smart_sample_for_visualization(df, max_points=None, min_points_per_cluster=100):
+    """Smart sampling for visualization - maintain cluster proportions while limiting total points"""
+    
+    total_points = len(df)
+    
+    # If max_points is None, show all points
+    if max_points is None:
+        print(f"No sampling: showing all {total_points:,} points")
+        return df
+    
+    # If dataset is smaller than max_points, no sampling needed
+    if total_points <= max_points:
+        print(f"No sampling needed: {total_points:,} points <= {max_points:,} max")
+        return df
+    
+    print(f"Smart sampling: {total_points:,} → {max_points:,} points")
+    
+    # Get cluster distribution
+    cluster_counts = df['global_cluster_id'].value_counts()
+    n_clusters = len(cluster_counts)
+    
+    # Calculate sampling ratio per cluster
+    sampled_df_list = []
+    
+    for cluster_id, cluster_count in cluster_counts.items():
+        cluster_data = df[df['global_cluster_id'] == cluster_id]
+        
+        # Calculate target points for this cluster (proportional)
+        target_points = max(min_points_per_cluster, int(max_points * cluster_count / total_points))
+        target_points = min(target_points, cluster_count)  # Don't exceed actual count
+        
+        if target_points < cluster_count:
+            # Sample randomly
+            sampled_cluster = cluster_data.sample(n=target_points, random_state=42)
+        else:
+            sampled_cluster = cluster_data
+        
+        sampled_df_list.append(sampled_cluster)
+    
+    # Combine and shuffle
+    sampled_df = pd.concat(sampled_df_list, ignore_index=True)
+    sampled_df = sampled_df.sample(frac=1, random_state=42).reset_index(drop=True)
+    
+    print(f"Sampling complete: {len(sampled_df):,} points across {sampled_df['global_cluster_id'].nunique()} clusters")
+    return sampled_df
+
+def create_umap_visualization_projected(projected_results, all_umap_coords, global_results_dir, output_dir, method_name, n_components=2, max_points=500000):
     """Create UMAP visualization combining original global clustering with projected tiles"""
     
     if all_umap_coords is None or not VISUALIZATION_AVAILABLE:
@@ -879,14 +945,24 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
             total_tiles = len(combined_umap_df)
             print(f"Using projected tiles only: {total_tiles:,} tiles")
         
+        # Apply smart sampling for visualization if dataset is too large
+        viz_umap_df = smart_sample_for_visualization(combined_umap_df, max_points=max_points, min_points_per_cluster=100)
+        
         # Get all unique clusters from combined data
         unique_clusters_all = np.unique(combined_umap_df['global_cluster_id'].values)
         n_clusters = len(unique_clusters_all)
         
-        # Save all UMAP coordinates
+        # Save all UMAP coordinates (both full and sampled)
         suffix = '3d' if n_components >= 3 else '2d'
+        
+        # Save full coordinates
         umap_coords_path = Path(output_dir) / f'umap_coordinates_combined_{suffix}_{method_name}.csv'
         combined_umap_df.to_csv(umap_coords_path, index=False)
+        
+        # Save sampled coordinates for visualization
+        if len(viz_umap_df) < total_tiles:
+            viz_coords_path = Path(output_dir) / f'umap_coordinates_sampled_{suffix}_{method_name}.csv'
+            viz_umap_df.to_csv(viz_coords_path, index=False)
         
         # Generate optimal color palette (same as global clustering)
         custom_palette = create_optimal_cluster_palette(n_clusters)
@@ -894,24 +970,27 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         if n_components >= 3:
             # Create 3D visualization with combined data
             create_3d_visualization_projected(combined_umap_df, unique_clusters_all, custom_palette, n_clusters, 
-                                            None, method_name, output_dir)  # Pass None for projected_results since we have combined_umap_df
+                                            None, method_name, output_dir, max_points)  # Pass None for projected_results since we have combined_umap_df
         
         # Always create 2D visualization (using first 2 components)
         fig, ax = plt.subplots(1, 1, figsize=(15, 10))  # Larger figure for combined data
         
-        # Create scatter plot with same style for all tiles
+        # Create scatter plot with optimized settings for large datasets
+        point_size = 0.3  # Much smaller points for better visibility with millions of tiles
+        point_alpha = 0.6  # Reduced opacity to avoid overplotting
+        
         if custom_palette is not None and len(custom_palette) >= n_clusters:
             # Use custom palette - same style for all tiles
             for i, cluster_id in enumerate(unique_clusters_all):
-                cluster_data = combined_umap_df[combined_umap_df['global_cluster_id'] == cluster_id]
+                cluster_data = viz_umap_df[viz_umap_df['global_cluster_id'] == cluster_id]
                 if len(cluster_data) > 0:
                     color = custom_palette[i % len(custom_palette)]
                     ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], 
-                              c=color, s=1.0, alpha=1.0, label=f'Cluster {cluster_id}')
+                              c=color, s=point_size, alpha=point_alpha, label=f'Cluster {cluster_id}')
         else:
             # Use default matplotlib colors - same style for all tiles
-            scatter = ax.scatter(combined_umap_df['umap_x'], combined_umap_df['umap_y'], 
-                               c=combined_umap_df['global_cluster_id'], s=1.0, alpha=1.0, cmap='tab20')
+            scatter = ax.scatter(viz_umap_df['umap_x'], viz_umap_df['umap_y'], 
+                               c=viz_umap_df['global_cluster_id'], s=point_size, alpha=point_alpha, cmap='tab20')
             plt.colorbar(scatter, ax=ax, label='Cluster ID')
         
         # Set title for combined visualization
@@ -921,6 +1000,10 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         else:
             title = f'Projected Tiles UMAP Visualization ({method_name.upper()})'
             subtitle = f'{n_clusters} clusters, {total_tiles:,} projected tiles'
+        
+        # Add sampling info to subtitle
+        if len(viz_umap_df) < total_tiles:
+            subtitle += f' (showing {len(viz_umap_df):,} sampled points)'
         
         title_suffix = f" ({n_components}D space)" if n_components >= 3 else ""
         ax.set_title(f'{title}{title_suffix}\n{subtitle}')
@@ -951,56 +1034,69 @@ def create_umap_visualization_projected(projected_results, all_umap_coords, glob
         return None
 
 def create_3d_visualization_projected(umap_df, unique_clusters, custom_palette, n_clusters, 
-                                    projected_results, method_name, output_dir):
+                                    projected_results, method_name, output_dir, max_points=500000):
     """Create 3D UMAP visualization for projected tiles"""
     
     try:
-        total_tiles = len(projected_results)
+        total_tiles = len(umap_df)
+        
+        # Apply smart sampling for 3D visualization if dataset is too large
+        viz_umap_df = smart_sample_for_visualization(umap_df, max_points=max_points, min_points_per_cluster=100)
         
         if PLOTLY_AVAILABLE:
             # Create interactive 3D plot with Plotly
             fig = go.Figure()
             
+            # Optimized point settings for large datasets
+            point_size = 1.5  # Smaller points for better performance
+            point_opacity = 0.6  # Reduced opacity to avoid overplotting
+            
             if custom_palette and len(custom_palette) >= n_clusters:
                 # Use custom colors
                 for i, cluster_id in enumerate(unique_clusters):
-                    cluster_data = umap_df[umap_df['global_cluster_id'] == cluster_id]
-                    color = custom_palette[i % len(custom_palette)]
-                    
-                    fig.add_trace(go.Scatter3d(
-                        x=cluster_data['umap_x'],
-                        y=cluster_data['umap_y'], 
-                        z=cluster_data['umap_z'],
-                        mode='markers',
-                        marker=dict(
-                            size=2,
-                            color=color,
-                            opacity=0.8
-                        ),
-                        name=f'Cluster {cluster_id}',
-                        showlegend=(n_clusters <= 30)  # Only show legend for reasonable number of clusters
-                    ))
+                    cluster_data = viz_umap_df[viz_umap_df['global_cluster_id'] == cluster_id]
+                    if len(cluster_data) > 0:
+                        color = custom_palette[i % len(custom_palette)]
+                        
+                        fig.add_trace(go.Scatter3d(
+                            x=cluster_data['umap_x'],
+                            y=cluster_data['umap_y'], 
+                            z=cluster_data['umap_z'],
+                            mode='markers',
+                            marker=dict(
+                                size=point_size,
+                                color=color,
+                                opacity=point_opacity
+                            ),
+                            name=f'Cluster {cluster_id}',
+                            showlegend=(n_clusters <= 30)  # Only show legend for reasonable number of clusters
+                        ))
             else:
                 # Use default plotly colors
                 fig.add_trace(go.Scatter3d(
-                    x=umap_df['umap_x'],
-                    y=umap_df['umap_y'],
-                    z=umap_df['umap_z'],
+                    x=viz_umap_df['umap_x'],
+                    y=viz_umap_df['umap_y'],
+                    z=viz_umap_df['umap_z'],
                     mode='markers',
                     marker=dict(
-                        size=2,
-                        color=umap_df['global_cluster_id'],
+                        size=point_size,
+                        color=viz_umap_df['global_cluster_id'],
                         colorscale='tab20',
-                        opacity=0.8,
+                        opacity=point_opacity,
                         colorbar=dict(title="Cluster ID")
                     ),
                     showlegend=False
                 ))
             
+            # Update title with sampling information
+            title_text = f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})<br>'
+            title_text += f'{n_clusters} clusters, {total_tiles:,} total tiles projected<br>'
+            if len(viz_umap_df) < total_tiles:
+                title_text += f'Showing {len(viz_umap_df):,} sampled points for visualization<br>'
+            title_text += f'Using fitted 3D UMAP model from global clustering'
+            
             fig.update_layout(
-                title=f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})<br>'
-                      f'{n_clusters} clusters, {total_tiles:,} total tiles projected<br>'
-                      f'Using fitted 3D UMAP model from global clustering',
+                title=title_text,
                 scene=dict(
                     xaxis_title='UMAP 1',
                     yaxis_title='UMAP 2',
@@ -1020,23 +1116,33 @@ def create_3d_visualization_projected(umap_df, unique_clusters, custom_palette, 
             fig = plt.figure(figsize=(12, 10))
             ax = fig.add_subplot(111, projection='3d')
             
+            # Optimized point settings for large datasets
+            point_size = 0.5  # Much smaller points
+            point_alpha = 0.6  # Reduced opacity
+            
             if custom_palette and len(custom_palette) >= n_clusters:
                 for i, cluster_id in enumerate(unique_clusters):
-                    cluster_data = umap_df[umap_df['global_cluster_id'] == cluster_id]
-                    color = custom_palette[i % len(custom_palette)]
-                    ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], cluster_data['umap_z'],
-                             c=color, s=1.0, alpha=0.8, label=f'Cluster {cluster_id}')
+                    cluster_data = viz_umap_df[viz_umap_df['global_cluster_id'] == cluster_id]
+                    if len(cluster_data) > 0:
+                        color = custom_palette[i % len(custom_palette)]
+                        ax.scatter(cluster_data['umap_x'], cluster_data['umap_y'], cluster_data['umap_z'],
+                                 c=color, s=point_size, alpha=point_alpha, label=f'Cluster {cluster_id}')
             else:
-                scatter = ax.scatter(umap_df['umap_x'], umap_df['umap_y'], umap_df['umap_z'],
-                                   c=umap_df['global_cluster_id'], s=1.0, alpha=0.8, cmap='tab20')
+                scatter = ax.scatter(viz_umap_df['umap_x'], viz_umap_df['umap_y'], viz_umap_df['umap_z'],
+                                   c=viz_umap_df['global_cluster_id'], s=point_size, alpha=point_alpha, cmap='tab20')
                 plt.colorbar(scatter, ax=ax, label='Cluster ID')
             
             ax.set_xlabel('UMAP 1')
             ax.set_ylabel('UMAP 2') 
             ax.set_zlabel('UMAP 3')
-            ax.set_title(f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})\n'
-                        f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
-                        f'Using fitted 3D UMAP model from global clustering')
+            
+            # Update title with sampling information
+            title_text = f'Projected Tiles 3D UMAP Visualization ({method_name.upper()})\n'
+            title_text += f'{n_clusters} clusters, {total_tiles:,} total tiles projected\n'
+            if len(viz_umap_df) < total_tiles:
+                title_text += f'Showing {len(viz_umap_df):,} sampled points for visualization\n'
+            title_text += f'Using fitted 3D UMAP model from global clustering'
+            ax.set_title(title_text)
             
             if custom_palette and n_clusters <= 30:
                 ax.legend(bbox_to_anchor=(1.05, 1), loc='upper left', fontsize=6)
@@ -1187,7 +1293,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
             
             # Create visualization
             umap_coords = create_umap_visualization_projected(projected_results, all_umap_coords, 
-                                                            args.global_results, output_path, args.method, n_components)
+                                                            args.global_results, output_path, args.method, n_components, args.max_visualization_points)
     
     # Summary statistics
     summary_stats = {
@@ -1276,6 +1382,10 @@ def main():
     
     # UMAP parameters
     parser.add_argument('--umap-3d', action='store_true', help='Use 3D UMAP instead of 2D (must match global clustering)')
+    parser.add_argument('--max-visualization-points', type=int, default=None, 
+                       help='Maximum points to display in UMAP visualization (default: None = show all points)')
+    parser.add_argument('--min-points-per-cluster', type=int, default=100,
+                       help='Minimum points per cluster in visualization sampling (default: 100)')
     
     args = parser.parse_args()
     
@@ -1288,6 +1398,11 @@ def main():
     print(f"GPU mode: {args.gpu_mode}")
     print(f"Test mode: {args.test_mode}")
     print(f"Batch size: {args.batch_size}")
+    if args.max_visualization_points is not None:
+        print(f"Max visualization points: {args.max_visualization_points:,}")
+    else:
+        print("Max visualization points: None (showing all points)")
+    print(f"Min points per cluster: {args.min_points_per_cluster}")
     
     # Check method-specific requirements
     if args.method == 'mlp' and not TORCH_AVAILABLE:
