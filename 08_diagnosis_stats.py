@@ -4,6 +4,7 @@ Diagnosis Statistics Analysis
 
 Performs comprehensive statistical analysis of cluster-diagnosis associations using global clustering results.
 Includes both univariate and multivariate analysis with enhanced visualizations.
+Automatically creates survival data Excel file combining clinical outcomes with cluster proportions.
 
 Usage:
     # Univariate analysis only
@@ -18,10 +19,17 @@ Usage:
         --output-dir diagnosis_stats_results \
         --multivariate
     
-    # Both analyses
+    # Both analyses with custom clinical file
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
+        --univariate --multivariate \
+        --clinical-file path/to/clinical_data.xlsx
+    
+    # Analysis on projected tiles (from script 09)
+    python 08_diagnosis_stats.py \
+        --clustering-results tile_projection_results/projected_tiles.csv \
+        --output-dir diagnosis_stats_projected \
         --univariate --multivariate
 """
 
@@ -39,6 +47,15 @@ import traceback
 from itertools import combinations
 from collections import defaultdict
 warnings.filterwarnings("ignore")
+
+# Excel file handling
+try:
+    import openpyxl
+    EXCEL_AVAILABLE = True
+except ImportError:
+    EXCEL_AVAILABLE = False
+    print("Warning: openpyxl not available - Excel file creation will be skipped")
+    print("Install with: pip install openpyxl")
 
 # Statistical analysis
 try:
@@ -769,6 +786,153 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     
     return diagnostic_cluster_props, difference
 
+def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_file='data_clinical_outcomes.xlsx'):
+    """Create survival data Excel file combining clinical data with cluster proportions"""
+    
+    if not EXCEL_AVAILABLE:
+        print("Warning: openpyxl not available - skipping survival data Excel creation")
+        return None
+    
+    print("Creating survival data Excel file...")
+    
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Check if clinical file exists
+    clinical_path = Path(clinical_file)
+    if not clinical_path.exists():
+        print(f"Warning: Clinical outcomes file not found: {clinical_file}")
+        print("Creating survival data with cluster proportions only...")
+        
+        # Create survival data with only cluster proportions
+        survival_data = slide_composition_data.copy()
+        survival_data.reset_index(inplace=True)
+        survival_data.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+        
+        # Add empty clinical columns
+        survival_data['Gender'] = ''
+        survival_data['DOB'] = ''
+        survival_data['SURGERY_SPECIMEN'] = ''
+        survival_data['DATE_DIAGNOSIS'] = ''
+        
+        # Reorder columns
+        clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
+        cluster_cols = [col for col in survival_data.columns if col not in clinical_cols]
+        survival_data = survival_data[clinical_cols + cluster_cols]
+        
+    else:
+        try:
+            # Load clinical data
+            print(f"Loading clinical data from: {clinical_file}")
+            clinical_df = pd.read_excel(clinical_path)
+            
+            print(f"Clinical data columns: {list(clinical_df.columns)}")
+            print(f"Clinical data shape: {clinical_df.shape}")
+            
+            # Check if PATH_ID column exists (should be second column)
+            if len(clinical_df.columns) < 2:
+                print("Error: Clinical file must have at least 2 columns")
+                return None
+            
+            # Use second column as PATH_ID (index 1)
+            path_id_col = clinical_df.columns[1]
+            print(f"Using column '{path_id_col}' as PATH_ID")
+            
+            # Rename the PATH_ID column for consistency
+            clinical_df = clinical_df.rename(columns={path_id_col: 'PATH_ID'})
+            
+            # Get cluster composition data
+            slide_composition_df = slide_composition_data.copy()
+            slide_composition_df.reset_index(inplace=True)
+            slide_composition_df.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+            
+            print(f"Slide composition data shape: {slide_composition_df.shape}")
+            print(f"Slide composition columns: {list(slide_composition_df.columns)}")
+            
+            # Merge clinical data with cluster proportions
+            survival_data = clinical_df.merge(slide_composition_df, on='PATH_ID', how='left')
+            
+            print(f"Merged data shape: {survival_data.shape}")
+            
+            # Check for slides not found in clinical data
+            missing_slides = slide_composition_df[~slide_composition_df['PATH_ID'].isin(clinical_df['PATH_ID'])]
+            if len(missing_slides) > 0:
+                print(f"Warning: {len(missing_slides)} slides not found in clinical data:")
+                for slide in missing_slides['PATH_ID'].head(10):
+                    print(f"  • {slide}")
+                if len(missing_slides) > 10:
+                    print(f"  ... and {len(missing_slides) - 10} more")
+            
+            # Check for clinical records not found in slide data
+            missing_clinical = clinical_df[~clinical_df['PATH_ID'].isin(slide_composition_df['PATH_ID'])]
+            if len(missing_clinical) > 0:
+                print(f"Warning: {len(missing_clinical)} clinical records not found in slide data:")
+                for path_id in missing_clinical['PATH_ID'].head(10):
+                    print(f"  • {path_id}")
+                if len(missing_clinical) > 10:
+                    print(f"  ... and {len(missing_clinical) - 10} more")
+            
+            # Fill missing cluster proportions with 0
+            cluster_cols = [col for col in slide_composition_df.columns if col != 'PATH_ID']
+            for col in cluster_cols:
+                survival_data[col] = survival_data[col].fillna(0)
+            
+        except Exception as e:
+            print(f"Error loading clinical data: {e}")
+            print("Creating survival data with cluster proportions only...")
+            
+            # Fallback: create survival data with only cluster proportions
+            survival_data = slide_composition_data.copy()
+            survival_data.reset_index(inplace=True)
+            survival_data.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+            
+            # Add empty clinical columns
+            survival_data['Gender'] = ''
+            survival_data['DOB'] = ''
+            survival_data['SURGERY_SPECIMEN'] = ''
+            survival_data['DATE_DIAGNOSIS'] = ''
+    
+    # Ensure proper column order
+    clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
+    cluster_cols = [col for col in survival_data.columns if col not in clinical_cols]
+    
+    # Sort cluster columns numerically
+    cluster_nums = []
+    for col in cluster_cols:
+        try:
+            cluster_nums.append(int(col))
+        except ValueError:
+            cluster_nums.append(float('inf'))  # Put non-numeric columns at the end
+    
+    cluster_cols_sorted = [col for _, col in sorted(zip(cluster_nums, cluster_cols))]
+    survival_data = survival_data[clinical_cols + cluster_cols_sorted]
+    
+    # Rename cluster columns to Cluster1, Cluster2, etc.
+    cluster_rename_dict = {}
+    for i, col in enumerate(cluster_cols_sorted):
+        cluster_rename_dict[col] = f'Cluster{i+1}'
+    
+    survival_data = survival_data.rename(columns=cluster_rename_dict)
+    
+    # Save to Excel
+    excel_path = output_path / 'survival_data.xlsx'
+    survival_data.to_excel(excel_path, index=False)
+    
+    print(f"Survival data Excel file saved: {excel_path}")
+    print(f"Shape: {survival_data.shape}")
+    print(f"Columns: {list(survival_data.columns)}")
+    
+    # Print summary statistics
+    cluster_cols_final = [col for col in survival_data.columns if col.startswith('Cluster')]
+    print(f"Cluster columns: {len(cluster_cols_final)}")
+    
+    # Show sample of data
+    print("\nSample of survival data:")
+    print(survival_data.head())
+    
+    return survival_data
+
 def perform_shap_analysis(df, output_dir):
     """
     Agrège les données par lame, entraîne un modèle XGBoost, et génère des plots SHAP.
@@ -1287,7 +1451,7 @@ def perform_shap_analysis(df, output_dir):
         'auc_score': auc_score
     }
 
-def save_results(df, univariate_results, multivariate_results, crosstab_data, output_dir, args):
+def save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, output_dir, args):
     """Save all analysis results"""
     print("Saving results...")
     
@@ -1338,6 +1502,10 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
     if crosstab_data is not None:
         crosstab_data[0].to_csv(output_path / 'cluster_proportions_by_diagnosis.csv')
         crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
+    
+    # Create survival data Excel file
+    if slide_composition_data is not None:
+        survival_data = create_survival_data_excel(df, slide_composition_data[0], output_dir, args.clinical_file)
     
     # Save comprehensive metadata
     metadata = {
@@ -1391,6 +1559,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
     print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap (flipped)")
     print(f"  • diagnostic_composition_matrix.csv - Diagnostic composition data")
     print(f"  • diagnostic_difference_matrix.csv - Diagnostic difference data")
+    if EXCEL_AVAILABLE:
+        print(f"  • survival_data.xlsx - Clinical data combined with cluster proportions")
     print(f"  • analysis_metadata.json - Analysis metadata and summary")
 
 def main():
@@ -1408,6 +1578,8 @@ def main():
                        help='Significance level (default: 0.05)')
     parser.add_argument('--min-cluster-size', type=int, default=1000, 
                        help='Minimum cluster size for multivariate analysis (default: 1000)')
+    parser.add_argument('--clinical-file', default='data_clinical_outcomes.xlsx',
+                       help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
     
     args = parser.parse_args()
     
@@ -1453,7 +1625,7 @@ def main():
         shap_results = perform_shap_analysis(df, args.output_dir)
     
     # Save results
-    save_results(df, univariate_results, multivariate_results, crosstab_data, args.output_dir, args)
+    save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, args.output_dir, args)
     
     print(f"\nAnalysis completed! Results saved to: {args.output_dir}")
 

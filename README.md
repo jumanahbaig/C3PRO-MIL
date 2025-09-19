@@ -1182,6 +1182,85 @@ For questions and support:
 
 For detailed examples and troubleshooting, see the comprehensive guides above.
 
+## 📊 Advanced Analysis Scripts
+
+### 08_diagnosis_stats.py - Diagnosis Statistics Analysis
+
+Performs comprehensive statistical analysis of cluster-diagnosis associations with automatic survival data creation.
+
+**Key Features:**
+- **Univariate Analysis**: Fisher's exact test for each cluster
+- **Multivariate Analysis**: Logistic regression and cluster combinations
+- **SHAP Analysis**: Interpretable machine learning explanations
+- **Survival Data Creation**: Automatic Excel file generation combining clinical data with cluster proportions
+- **Comprehensive Visualizations**: Heatmaps, volcano plots, ROC curves
+
+**Usage:**
+```bash
+# Basic analysis
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --univariate --multivariate
+
+# With custom clinical file
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --univariate --multivariate \
+    --clinical-file path/to/clinical_data.xlsx
+
+# Analysis on projected tiles (from script 09)
+python 08_diagnosis_stats.py \
+    --clustering-results tile_projection_results/projected_tiles.csv \
+    --output-dir diagnosis_stats_projected \
+    --univariate --multivariate
+```
+
+**Output Files:**
+- `survival_data.xlsx` - Clinical data combined with cluster proportions (PATH_ID, Gender, DOB, SURGERY_SPECIMEN, DATE_DIAGNOSIS, Cluster1, Cluster2, ...)
+- `univariate_analysis.csv` - Fisher's exact test results
+- `multivariate_coefficients.csv` - Logistic regression coefficients
+- `shap_summary_plot.png` - SHAP feature importance
+- `slide_composition_heatmap.png` - Cluster abundance per slide
+- `diagnostic_composition_heatmap.png` - Cluster abundance by diagnosis
+
+### 09_project_tiles_to_global_clusters.py - Tile Projection
+
+Projects all non-sampled tiles from per-slide clustering results into the global clustering space.
+
+**Key Features:**
+- **Three Projection Methods**: Brute mapping, KNN classification, MLP neural network
+- **GPU Acceleration**: CUDA support for neural networks
+- **Memory-Efficient Processing**: Streaming processing for large datasets
+- **UMAP Visualization**: Projects tiles to UMAP space using fitted model
+- **Compatible Output**: Results compatible with diagnosis statistics analysis
+
+**Usage:**
+```bash
+# MLP neural network (most accurate)
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir path/to/original/csvs \
+    --method mlp \
+    --gpu-mode
+
+# KNN classification (balanced speed/accuracy)
+python 09_project_tiles_to_global_clusters.py \
+    --phase1-dir phase1_results \
+    --global-results global_clustering_results \
+    --features-dir path/to/original/csvs \
+    --method knn \
+    --knn-neighbors 15
+
+# Follow-up diagnostic analysis
+python 08_diagnosis_stats.py \
+    --clustering-results tile_projection_results/projected_tiles.csv \
+    --output-dir diagnosis_stats_projected \
+    --univariate --multivariate
+```
+
 ### Step 5: Interactive Cluster Visualization
 
 Analyze and visualize clustering results with interactive HTML interface:

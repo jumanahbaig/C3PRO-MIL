@@ -17,6 +17,7 @@ Key Features:
 - Test mode for quick validation
 - Optional smart sampling for large-scale visualization (default: show all points)
 - Optimized point rendering for better readability
+- Output compatible with diagnosis statistics analysis (08_diagnosis_stats.py)
 
 Workflow:
 1. Load global clustering results and sampled tiles
@@ -77,6 +78,12 @@ Usage:
         --max-visualization-points 1000000 \
         --min-points-per-cluster 200 \
         --gpu-mode
+
+    # Follow-up diagnostic analysis (compatible output)
+    python 08_diagnosis_stats.py \
+        --clustering-results tile_projection_results/projected_tiles.csv \
+        --output-dir diagnosis_stats_projected \
+        --univariate --multivariate
 
 Dependencies:
     pip install numpy pandas scikit-learn tqdm
@@ -1346,7 +1353,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
     
     print(f"Results saved to: {output_dir}")
     print(f"Files created:")
-    print(f"  • projected_tiles.csv - Complete projection results")
+    print(f"  • projected_tiles.csv - Complete projection results (compatible with 08_diagnosis_stats.py)")
     print(f"  • assignment_confidence.csv - Confidence analysis")
     print(f"  • projection_metadata.json - Summary and parameters")
     if coordinates_df is not None:
@@ -1493,6 +1500,7 @@ def main():
         
         # Add projection results to metadata
         metadata['projected_global_cluster_id'] = projected_labels
+        metadata['global_cluster_id'] = projected_labels  # Add compatibility column
         metadata['projection_method'] = args.method
         
         all_projected_results.append(metadata)
