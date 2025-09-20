@@ -133,9 +133,7 @@ def check_gpu_availability():
             y_test = np.random.randint(0, 2, 10)
             test_model.fit(X_test, y_test)
             gpu_info['xgboost_gpu_support'] = True
-            print("✓ XGBoost GPU support confirmed (modern syntax)")
         except Exception as e:
-            print(f"✗ XGBoost GPU support not available: {e}")
             gpu_info['xgboost_gpu_support'] = False
     
     return gpu_info
@@ -149,29 +147,29 @@ def print_gpu_status():
     gpu_info = check_gpu_availability()
     
     if gpu_info['cuda_available']:
-        print(f"✓ NVIDIA GPU detected: {gpu_info['gpu_name']}")
-        print(f"✓ GPU Memory: {gpu_info['gpu_memory']}")
+        print(f"NVIDIA GPU detected: {gpu_info['gpu_name']}")
+        print(f"GPU Memory: {gpu_info['gpu_memory']}")
     else:
-        print("✗ No NVIDIA GPU detected or nvidia-smi not available")
+        print("No NVIDIA GPU detected or nvidia-smi not available")
     
     if gpu_info['xgboost_gpu_support']:
-        print("✓ XGBoost GPU acceleration available")
-        print("🚀 Performance boost: 10x-50x faster training expected!")
+        print("XGBoost GPU acceleration available")
+        print("Performance boost: 10x-50x faster training expected")
     else:
-        print("✗ XGBoost GPU acceleration not available")
-        print("💡 To enable GPU acceleration:")
-        print("   conda install -c conda-forge py-xgboost-gpu")
-        print("   OR")
-        print("   pip uninstall xgboost && pip install xgboost")
+        print("XGBoost GPU acceleration not available")
+        print("To enable GPU acceleration:")
+        print("  conda install -c conda-forge py-xgboost-gpu")
+        print("  OR")
+        print("  pip uninstall xgboost && pip install xgboost")
     
     # Check cuDF availability
     if CUDF_AVAILABLE:
-        print("✓ cuDF available - GPU data preparation enabled")
-        print("🚀 End-to-end GPU pipeline: data prep + training!")
+        print("cuDF available - GPU data preparation enabled")
+        print("End-to-end GPU pipeline: data prep + training")
     else:
-        print("✗ cuDF not available - data preparation on CPU")
-        print("💡 To enable GPU data preparation:")
-        print("   conda install -c conda-forge cudf")
+        print("cuDF not available - data preparation on CPU")
+        print("To enable GPU data preparation:")
+        print("  conda install -c conda-forge cudf")
     
     print("="*60)
     return gpu_info
@@ -850,7 +848,6 @@ def perform_shap_analysis(df, output_dir):
     # 1. Agréger les données : Créer une matrice où chaque ligne est une lame
     # Use GPU acceleration if available
     if CUDF_AVAILABLE:
-        print("🚀 Using GPU-accelerated data preparation with cuDF...")
         try:
             # Convert to cuDF for GPU operations
             df_gpu = cudf.from_pandas(df)
@@ -874,10 +871,8 @@ def perform_shap_analysis(df, output_dir):
             X_slides = slide_level_proportions_gpu
             y_slides = (slide_diagnostics_gpu[X_slides.index] == 'cancer').astype(int)
             
-            print("✅ GPU data preparation successful")
-            
         except Exception as e:
-            print(f"⚠️  GPU data preparation failed ({e}), falling back to CPU...")
+            print(f"GPU data preparation failed ({e}), falling back to CPU...")
             # Fallback to CPU
             slide_level_counts = df.pivot_table(index='slide_name', 
                                                 columns='global_cluster_id', 
@@ -892,7 +887,6 @@ def perform_shap_analysis(df, output_dir):
             X_slides = slide_level_proportions
             y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
     else:
-        print("💻 Using CPU data preparation...")
         # CPU version
         slide_level_counts = df.pivot_table(index='slide_name', 
                                             columns='global_cluster_id', 
@@ -947,7 +941,7 @@ def perform_shap_analysis(df, output_dir):
         
         # Try GPU acceleration first, fallback to CPU if GPU not available
         if gpu_info['xgboost_gpu_support']:
-            print("🚀 Training XGBoost model on GPU (modern syntax)...")
+            print("Training XGBoost model on GPU...")
             import time
             start_time = time.time()
             
@@ -970,9 +964,9 @@ def perform_shap_analysis(df, output_dir):
             )
             model.fit(X_train, y_train)
             training_time = time.time() - start_time
-            print(f"✅ XGBoost trained successfully on GPU in {training_time:.2f} seconds")
+            print(f"XGBoost trained successfully on GPU in {training_time:.2f} seconds")
         else:
-            print("💻 Training XGBoost model on CPU (GPU not available)...")
+            print("Training XGBoost model on CPU...")
             import time
             start_time = time.time()
             
@@ -992,14 +986,13 @@ def perform_shap_analysis(df, output_dir):
             )
             model.fit(X_train, y_train)
             training_time = time.time() - start_time
-            print(f"✅ XGBoost trained successfully on CPU in {training_time:.2f} seconds")
+            print(f"XGBoost trained successfully on CPU in {training_time:.2f} seconds")
         
         # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
         if X_train is not X_test:  # Only if we actually have a separate test set
             # Convert test data to GPU format to avoid device mismatch
             if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
-                print("🔄 Converting test data to GPU format for predictions...")
                 X_test_gpu = cudf.DataFrame(X_test)
                 y_pred_proba_test = model.predict_proba(X_test_gpu)[:, 1]
                 
@@ -1021,7 +1014,6 @@ def perform_shap_analysis(df, output_dir):
         else:
             # Fallback when no split was possible
             if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
-                print("🔄 Converting data to GPU format for predictions...")
                 X_slides_gpu = cudf.DataFrame(X_slides)
                 y_pred_proba = model.predict_proba(X_slides_gpu)[:, 1]
             else:
@@ -1311,16 +1303,16 @@ def perform_shap_analysis(df, output_dir):
                     try:
                         # Define parameter grid for hyperparameter optimization
                         param_grid = {
-                            'max_depth': [3, 4, 5],
-                            'n_estimators': [100, 200],
-                            'learning_rate': [0.05, 0.1, 0.15],
-                            'subsample': [0.8, 0.9, 1.0],
-                            'colsample_bytree': [0.8, 0.9, 1.0]
+                            'max_depth': [4, 5],
+                            'n_estimators': [200],
+                            'learning_rate': [0.1, 0.15],
+                            'subsample': [0.9, 1.0],
+                            'colsample_bytree': [0.9, 1.0]
                         }
                         
                         # Use GPU if available, fallback to CPU (modern syntax)
-                        gpu_info_cv = check_gpu_availability()
-                        if gpu_info_cv['xgboost_gpu_support']:
+                        # Check GPU availability once at the beginning
+                        if gpu_info['xgboost_gpu_support']:
                             base_model = xgboost.XGBClassifier(
                                 tree_method='hist',
                                 device='cuda',
@@ -1358,7 +1350,7 @@ def perform_shap_analysis(df, output_dir):
                         fold_model = grid_search.best_estimator_
                         
                         # Predict probabilities - convert to GPU format if needed
-                        if CUDF_AVAILABLE and gpu_info_cv['xgboost_gpu_support']:
+                        if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
                             X_test_fold_gpu = cudf.DataFrame(X_test_fold)
                             y_pred_proba_fold = fold_model.predict_proba(X_test_fold_gpu)[:, 1]
                         else:

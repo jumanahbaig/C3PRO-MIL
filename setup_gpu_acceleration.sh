@@ -2,44 +2,44 @@
 # GPU Setup Script for Diagnosis Statistics Analysis
 # This script helps set up GPU acceleration for XGBoost and cuDF
 
-echo "🔧 GPU Setup Script for Diagnosis Statistics Analysis"
+echo "GPU Setup Script for Diagnosis Statistics Analysis"
 echo "=================================================="
 
 # Check if conda is available
 if command -v conda &> /dev/null; then
-    echo "✅ Conda detected"
+    echo "Conda detected"
     USE_CONDA=true
 else
-    echo "⚠️  Conda not detected, will use pip"
+    echo "Conda not detected, will use pip"
     USE_CONDA=false
 fi
 
 # Check NVIDIA GPU
 echo ""
-echo "🔍 Checking NVIDIA GPU..."
+echo "Checking NVIDIA GPU..."
 if command -v nvidia-smi &> /dev/null; then
-    echo "✅ nvidia-smi available"
+    echo "nvidia-smi available"
     nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits
 else
-    echo "❌ nvidia-smi not found"
-    echo "💡 Please install NVIDIA drivers first"
+    echo "nvidia-smi not found"
+    echo "Please install NVIDIA drivers first"
     exit 1
 fi
 
 # Check CUDA
 echo ""
-echo "🔍 Checking CUDA..."
+echo "Checking CUDA..."
 if command -v nvcc &> /dev/null; then
-    echo "✅ CUDA compiler available"
+    echo "CUDA compiler available"
     nvcc --version | grep "release"
 else
-    echo "⚠️  CUDA compiler not found"
-    echo "💡 CUDA toolkit installation recommended for optimal performance"
+    echo "CUDA compiler not found"
+    echo "CUDA toolkit installation recommended for optimal performance"
 fi
 
 # Install XGBoost with GPU support
 echo ""
-echo "📦 Installing XGBoost with GPU support..."
+echo "Installing XGBoost with GPU support..."
 if [ "$USE_CONDA" = true ]; then
     echo "Using conda to install XGBoost GPU..."
     conda install -c conda-forge py-xgboost-gpu -y
@@ -51,7 +51,7 @@ fi
 
 # Install cuDF (optional but recommended)
 echo ""
-echo "📦 Installing cuDF for GPU data preparation..."
+echo "Installing cuDF for GPU data preparation..."
 if [ "$USE_CONDA" = true ]; then
     echo "Using conda to install cuDF..."
     conda install -c conda-forge cudf -y
@@ -64,14 +64,14 @@ else
     elif [[ $CUDA_VERSION == 12.* ]]; then
         pip install cudf-cu12
     else
-        echo "⚠️  CUDA version not detected, trying default cuDF installation"
+        echo "CUDA version not detected, trying default cuDF installation"
         pip install cudf
     fi
 fi
 
 # Install other required packages
 echo ""
-echo "📦 Installing other required packages..."
+echo "Installing other required packages..."
 if [ "$USE_CONDA" = true ]; then
     conda install -c conda-forge shap scikit-learn pandas numpy matplotlib seaborn openpyxl -y
 else
@@ -80,7 +80,7 @@ fi
 
 # Test installation
 echo ""
-echo "🧪 Testing GPU installation..."
+echo "Testing GPU installation..."
 python3 -c "
 import sys
 print('Python version:', sys.version)
@@ -88,7 +88,7 @@ print('Python version:', sys.version)
 # Test XGBoost GPU with modern syntax
 try:
     import xgboost as xgb
-    print('✅ XGBoost version:', xgb.__version__)
+    print('XGBoost version:', xgb.__version__)
     
     # Test GPU support with modern syntax
     import numpy as np
@@ -98,37 +98,37 @@ try:
     try:
         model = xgb.XGBClassifier(tree_method='hist', device='cuda', n_estimators=10)
         model.fit(X, y)
-        print('✅ XGBoost GPU support working (modern syntax)!')
+        print('XGBoost GPU support working (modern syntax)!')
     except Exception as e:
-        print('❌ XGBoost GPU support failed:', str(e))
-        print('💡 Try: conda install -c conda-forge py-xgboost-gpu')
+        print('XGBoost GPU support failed:', str(e))
+        print('Try: conda install -c conda-forge py-xgboost-gpu')
         
 except ImportError as e:
-    print('❌ XGBoost import failed:', str(e))
+    print('XGBoost import failed:', str(e))
 
 # Test cuDF
 try:
     import cudf
-    print('✅ cuDF available')
+    print('cuDF available')
     
     # Test cuDF functionality
     df = cudf.DataFrame({'a': [1, 2, 3], 'b': [4, 5, 6]})
     result = df.sum()
-    print('✅ cuDF functionality working!')
+    print('cuDF functionality working!')
 except ImportError as e:
-    print('❌ cuDF not available:', str(e))
-    print('💡 Try: conda install -c conda-forge cudf')
+    print('cuDF not available:', str(e))
+    print('Try: conda install -c conda-forge cudf')
 
 # Test SHAP
 try:
     import shap
-    print('✅ SHAP version:', shap.__version__)
+    print('SHAP version:', shap.__version__)
 except ImportError as e:
-    print('❌ SHAP not available:', str(e))
+    print('SHAP not available:', str(e))
 "
 
 echo ""
-echo "🎉 GPU setup complete!"
+echo "GPU setup complete!"
 echo ""
 echo "Next steps:"
 echo "1. Run: python test_gpu_config.py"
@@ -139,6 +139,6 @@ echo "• XGBoost training: 10x-50x faster"
 echo "• Data preparation: 2x-5x faster (with cuDF)"
 echo "• End-to-end pipeline: 5x-20x faster"
 echo ""
-echo "🚀 Modern XGBoost GPU syntax:"
+echo "MODERN XGBOOST GPU SYNTAX:"
 echo "   tree_method='hist' + device='cuda'"
 echo "   (No more tree_method='gpu_hist')"
