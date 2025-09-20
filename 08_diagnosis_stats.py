@@ -1098,7 +1098,7 @@ def perform_shap_analysis(df, output_dir):
         n_splits = 10
         n_iterations = 10
         training_ratios = [1.0, 0.75, 0.5]  # 100%, 75%, 50%
-        colors = ['#2E8B57', '#4169E1', '#DC143C']  # Green, Blue, Red
+        colors = ['#DC143C', '#4169E1', '#2E8B57']  # Red, Blue, Green
         labels = ['100% training', '75% training', '50% training']
         
         plt.figure(figsize=(12, 10))
