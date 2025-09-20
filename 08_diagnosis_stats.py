@@ -735,6 +735,19 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
             # Rename the PATH_ID column for consistency
             clinical_df = clinical_df.rename(columns={path_id_col: 'PATH_ID'})
             
+            # Standardize column names for compatibility
+            column_mapping = {
+                'GENDER': 'Gender',
+                'DOB': 'DOB',
+                'SURGERY_SPECIMEN': 'SURGERY_SPECIMEN',
+                'DATE_DIAGNOSIS': 'DATE_DIAGNOSIS'
+            }
+            
+            # Apply column mapping for existing columns
+            for old_name, new_name in column_mapping.items():
+                if old_name in clinical_df.columns:
+                    clinical_df = clinical_df.rename(columns={old_name: new_name})
+            
             # Get cluster composition data
             slide_composition_df = slide_composition_data.copy()
             slide_composition_df.reset_index(inplace=True)
@@ -786,8 +799,9 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
             survival_data['SURGERY_SPECIMEN'] = ''
             survival_data['DATE_DIAGNOSIS'] = ''
     
-    # Ensure proper column order
-    clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
+    # Ensure proper column order - check which clinical columns actually exist
+    expected_clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
+    clinical_cols = [col for col in expected_clinical_cols if col in survival_data.columns]
     cluster_cols = [col for col in survival_data.columns if col not in clinical_cols]
     
     # Sort cluster columns numerically
