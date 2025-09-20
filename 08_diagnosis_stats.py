@@ -849,14 +849,16 @@ def perform_shap_analysis(df, output_dir):
     # Use GPU acceleration if available
     if CUDF_AVAILABLE:
         try:
-            # Convert to cuDF for GPU operations
+            # Convert to cuDF for GPU operations with proper data types
             df_gpu = cudf.from_pandas(df)
             
-            # Create pivot table on GPU
-            slide_level_counts_gpu = df_gpu.pivot_table(index='slide_name', 
-                                                        columns='global_cluster_id', 
-                                                        aggfunc='size', 
-                                                        fill_value=0)
+            # Ensure proper data types for pivot table operations
+            df_gpu['slide_name'] = df_gpu['slide_name'].astype('str')
+            df_gpu['global_cluster_id'] = df_gpu['global_cluster_id'].astype('int32')
+            df_gpu['diagnostic_category'] = df_gpu['diagnostic_category'].astype('str')
+            
+            # Create pivot table on GPU using groupby instead of pivot_table for better cuDF compatibility
+            slide_level_counts_gpu = df_gpu.groupby(['slide_name', 'global_cluster_id']).size().unstack(fill_value=0)
             
             # Normalize on GPU
             slide_level_proportions_gpu = slide_level_counts_gpu.div(slide_level_counts_gpu.sum(axis=1), axis=0)
