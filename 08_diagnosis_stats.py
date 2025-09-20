@@ -291,7 +291,7 @@ def create_proportion_plot(df, output_dir):
     print("Proportion plots saved")
     return crosstab, None
 
-def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
+def perform_multivariate_analysis(df, min_cluster_size=4500, alpha=0.05):
     """Perform multivariate analysis using logistic regression"""
     if not SKLEARN_AVAILABLE:
         print("Scikit-learn not available - skipping multivariate analysis")
