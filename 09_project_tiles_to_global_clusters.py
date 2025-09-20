@@ -1353,7 +1353,7 @@ def save_projection_results(projected_results, confidence_df, output_dir, args, 
     
     print(f"Results saved to: {output_dir}")
     print(f"Files created:")
-    print(f"  • projected_tiles.csv - Complete projection results (compatible with 08_diagnosis_stats.py)")
+    print(f"  • projected_tiles.csv - Complete projection results")
     print(f"  • assignment_confidence.csv - Confidence analysis")
     print(f"  • projection_metadata.json - Summary and parameters")
     if coordinates_df is not None:

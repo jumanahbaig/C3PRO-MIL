@@ -135,6 +135,20 @@ def load_clustering_results(clustering_file):
     
     # Load main results
     df = pd.read_csv(clustering_path)
+    
+    # Handle different column names for cluster ID
+    cluster_id_col = None
+    if 'global_cluster_id' in df.columns:
+        cluster_id_col = 'global_cluster_id'
+    elif 'projected_global_cluster_id' in df.columns:
+        cluster_id_col = 'projected_global_cluster_id'
+        # Add compatibility column
+        df['global_cluster_id'] = df['projected_global_cluster_id']
+    else:
+        print("Error: No cluster ID column found. Expected 'global_cluster_id' or 'projected_global_cluster_id'")
+        print(f"Available columns: {list(df.columns)}")
+        sys.exit(1)
+    
     print(f"Loaded: {len(df):,} tiles with {df['global_cluster_id'].nunique()} clusters")
     
     # Extract diagnostic categories
