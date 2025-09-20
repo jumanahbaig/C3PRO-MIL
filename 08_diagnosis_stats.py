@@ -921,18 +921,34 @@ def perform_shap_analysis(df, output_dir):
     # stratify=y_slides est important pour garder la même proportion de cancer/no_cancer dans les deux sets
     from sklearn.model_selection import train_test_split
     
+    # Convert cuDF objects to pandas DataFrames for better compatibility
+    if CUDF_AVAILABLE and isinstance(X_slides, cudf.DataFrame):
+        X_slides_pandas = X_slides.to_pandas()
+        y_slides_pandas = y_slides.to_pandas()
+        print("Converted cuDF objects to pandas DataFrames for scikit-learn compatibility")
+    else:
+        X_slides_pandas = X_slides
+        y_slides_pandas = y_slides
+    
+    # Convert to NumPy arrays for train_test_split
+    X_slides_numpy = X_slides_pandas.values
+    y_slides_numpy = y_slides_pandas.values
+    
     # Check if we have enough samples for stratified split (minimum 2 per class)
     if cancer_count < 4 or no_cancer_count < 4:
         print("Not enough samples for stratified train/test split - using all data (no split)")
-        X_train, X_test = X_slides, X_slides
-        y_train, y_test = y_slides, y_slides
-        print(f"Using all {X_slides.shape[0]} slides (no train/test split due to small sample size)")
+        X_train, X_test = X_slides_numpy, X_slides_numpy
+        y_train, y_test = y_slides_numpy, y_slides_numpy
+        train_indices = test_indices = np.arange(len(X_slides_numpy))
+        print(f"Using all {X_slides_numpy.shape[0]} slides (no train/test split due to small sample size)")
     else:
-        X_train, X_test, y_train, y_test = train_test_split(
-            X_slides, y_slides, 
+        # Get indices for proper mapping back to original data
+        indices = np.arange(len(X_slides_numpy))
+        X_train, X_test, y_train, y_test, train_indices, test_indices = train_test_split(
+            X_slides_numpy, y_slides_numpy, indices,
             test_size=0.2,
             random_state=42,     # Pour la reproductibilité
-            stratify=y_slides    # Garde la même proportion cancer/no_cancer
+            stratify=y_slides_numpy    # Garde la même proportion cancer/no_cancer
         )
         
         print(f"Training set: {X_train.shape[0]} slides (Cancer: {y_train.sum()}, No cancer: {(y_train == 0).sum()})")
@@ -1004,7 +1020,7 @@ def perform_shap_analysis(df, output_dir):
                 X_train_gpu = cudf.DataFrame(X_train)
                 y_pred_proba_train = model.predict_proba(X_train_gpu)[:, 1]
             else:
-                # CPU fallback
+                # CPU fallback - ensure data is in correct format
                 y_pred_proba_test = model.predict_proba(X_test)[:, 1]
                 y_pred_proba_train = model.predict_proba(X_train)[:, 1]
             
@@ -1035,17 +1051,22 @@ def perform_shap_analysis(df, output_dir):
     try:
         explainer = shap.TreeExplainer(model)
         if X_train is not X_test:
-            shap_values = explainer(X_test)
+            # Convert back to pandas DataFrame for SHAP analysis using stored indices
+            test_slide_names = X_slides_pandas.index[test_indices]
+            X_test_df = pd.DataFrame(X_test, columns=X_slides_pandas.columns, index=test_slide_names)
+            shap_values = explainer(X_test_df)
             print(f"SHAP values computed successfully on test set ({X_test.shape[0]} slides)")
             # Use test set for analysis
-            X_analysis = X_test
-            y_analysis = y_test
+            X_analysis = X_test_df
+            y_analysis = pd.Series(y_test, index=X_test_df.index)
         else:
-            shap_values = explainer(X_slides)
+            # Convert back to pandas DataFrame for SHAP analysis
+            X_slides_df = pd.DataFrame(X_slides_numpy, columns=X_slides_pandas.columns, index=X_slides_pandas.index)
+            shap_values = explainer(X_slides_df)
             print("SHAP values computed successfully on all data (no train/test split)")
             # Use all data for analysis
-            X_analysis = X_slides
-            y_analysis = y_slides
+            X_analysis = X_slides_df
+            y_analysis = pd.Series(y_slides_numpy, index=X_slides_df.index)
     except Exception as e:
         print(f"Error computing SHAP values: {e}")
         return None
@@ -1239,8 +1260,10 @@ def perform_shap_analysis(df, output_dir):
             
             # 2. Create force plot for ALL DATA (compute SHAP for entire dataset)
             print("  Computing SHAP values for entire dataset...")
-            shap_values_all = explainer(X_slides)
-            create_clustered_force_plot(shap_values_all, X_slides, y_slides, "All Data", "all_data")
+            X_slides_df_all = pd.DataFrame(X_slides_numpy, columns=X_slides_pandas.columns, index=X_slides_pandas.index)
+            shap_values_all = explainer(X_slides_df_all)
+            y_slides_series_all = pd.Series(y_slides_numpy, index=X_slides_pandas.index)
+            create_clustered_force_plot(shap_values_all, X_slides_df_all, y_slides_series_all, "All Data", "all_data")
         else:
             # If no split was made, just create one plot
             create_clustered_force_plot(shap_values, X_analysis, y_analysis, "All Data (No Split)", "all_data")
@@ -1257,8 +1280,8 @@ def perform_shap_analysis(df, output_dir):
         from sklearn.model_selection import StratifiedKFold, GridSearchCV
         
         # Prepare data for cross-validation
-        X_cv = X_slides.values
-        y_cv = y_slides.values
+        X_cv = X_slides_numpy
+        y_cv = y_slides_numpy
         
         # Monte Carlo Cross-Validation parameters
         n_splits = 10
@@ -1520,8 +1543,8 @@ def perform_shap_analysis(df, output_dir):
         'model': model,
         'explainer': explainer,
         'shap_values': shap_values,
-        'X_slides': X_slides,
-        'y_slides': y_slides,
+        'X_slides': X_slides_pandas,
+        'y_slides': y_slides_pandas,
         'X_train': X_train,
         'X_test': X_test,
         'y_train': y_train,
