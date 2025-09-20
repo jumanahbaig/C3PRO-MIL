@@ -44,7 +44,6 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
 import traceback
-from itertools import combinations
 from collections import defaultdict
 warnings.filterwarnings("ignore")
 
@@ -321,7 +320,7 @@ def create_proportion_plot(df, output_dir):
     return crosstab, crosstab_inv
 
 def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
-    """Perform multivariate analysis for cluster combinations"""
+    """Perform multivariate analysis using logistic regression"""
     if not SKLEARN_AVAILABLE:
         print("Scikit-learn not available - skipping multivariate analysis")
         return None
@@ -384,74 +383,8 @@ def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
         direction = "cancer" if row['coefficient'] > 0 else "no_cancer"
         print(f"  • Cluster {int(row['cluster_id']):3d}: {row['coefficient']:+.3f} ({direction})")
     
-    # Test cluster combinations (pairs)
-    print("\nTesting cluster pair combinations...")
-    combination_results = []
-    
-    # Test all pairs of large clusters
-    for cluster1, cluster2 in combinations(large_clusters, 2):
-        # Create combined feature (both clusters)
-        combined_feature = ((df_mv['global_cluster_id'] == cluster1) | 
-                           (df_mv['global_cluster_id'] == cluster2)).astype(int)
-        
-        # Create contingency table
-        cancer_in_combo = sum(combined_feature & (y == 1))
-        no_cancer_in_combo = sum(combined_feature & (y == 0))
-        cancer_not_in_combo = sum((~combined_feature.astype(bool)) & (y == 1))
-        no_cancer_not_in_combo = sum((~combined_feature.astype(bool)) & (y == 0))
-        
-        if (cancer_in_combo + no_cancer_in_combo > 0 and 
-            cancer_not_in_combo + no_cancer_not_in_combo > 0):
-            
-            try:
-                odds_ratio, p_fisher = fisher_exact([[cancer_in_combo, no_cancer_in_combo],
-                                                   [cancer_not_in_combo, no_cancer_not_in_combo]])
-                
-                combo_cancer_prop = cancer_in_combo / (cancer_in_combo + no_cancer_in_combo)
-                overall_cancer_prop = y.mean()
-                
-                enriched_in = 'cancer' if combo_cancer_prop > overall_cancer_prop else 'no_cancer'
-                
-                combination_results.append({
-                    'cluster_1': cluster1,
-                    'cluster_2': cluster2,
-                    'combination': f"{cluster1}+{cluster2}",
-                    'combo_cancer': cancer_in_combo,
-                    'combo_no_cancer': no_cancer_in_combo,
-                    'combo_total': cancer_in_combo + no_cancer_in_combo,
-                    'combo_cancer_prop': combo_cancer_prop,
-                    'odds_ratio': odds_ratio,
-                    'p_fisher': p_fisher,
-                    'enriched_in': enriched_in,
-                    'significant': p_fisher < alpha
-                })
-                
-            except Exception as e:
-                print(f"Failed to test combination {cluster1}+{cluster2}: {e}")
-    
-    if combination_results:
-        combo_df = pd.DataFrame(combination_results)
-        
-        # Multiple testing correction
-        _, p_corrected, _, _ = multipletests(combo_df['p_fisher'], alpha=alpha, method='bonferroni')
-        combo_df['p_bonferroni'] = p_corrected
-        combo_df['significant_bonferroni'] = p_corrected < alpha
-        
-        n_significant = combo_df['significant'].sum()
-        n_significant_bonferroni = combo_df['significant_bonferroni'].sum()
-        
-        print(f"Combination results:")
-        print(f"  • Tested combinations: {len(combo_df)}")
-        print(f"  • Significant combinations (p < {alpha}): {n_significant}")
-        print(f"  • Significant after Bonferroni: {n_significant_bonferroni}")
-        
-        if n_significant_bonferroni > 0:
-            print("Top significant combinations:")
-            top_combos = combo_df[combo_df['significant_bonferroni']].sort_values('p_fisher').head(5)
-            for _, row in top_combos.iterrows():
-                print(f"  • {row['combination']}: OR={row['odds_ratio']:.2f}, p={row['p_fisher']:.2e} ({row['enriched_in']})")
-    else:
-        combo_df = None
+    # Cluster pair analysis removed
+    combo_df = None
     
     return {
         'logistic_regression': {
@@ -460,7 +393,6 @@ def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
             'model': lr,
             'scaler': scaler
         },
-        'combinations': combo_df,
         'large_clusters': large_clusters
     }
 
@@ -557,60 +489,7 @@ def create_multivariate_visualizations(mv_results, output_dir):
     plt.savefig(Path(output_dir) / 'multivariate_coefficients.png', dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Combination results if available
-    if mv_results['combinations'] is not None and not mv_results['combinations'].empty:
-        combo_df = mv_results['combinations']
-        
-        # --- NOUVELLE APPROCHE POUR LE GRAPHIQUE DES COMBINAISONS ---
-        # Au lieu de tracer la p-value, nous allons tracer la taille de l'effet (Odds Ratio)
-        # pour les combinaisons les plus significatives (après correction).
-        
-        # 1. Filtrer les combinaisons significatives après correction Bonferroni
-        significant_combos = combo_df[combo_df['significant_bonferroni']].copy()
-        
-        if not significant_combos.empty:
-            # 2. Gérer les OR infinis pour la visualisation
-            OR_max_display = 200  # Plafond pour une meilleure lisibilité
-            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio'].replace([np.inf, -np.inf], OR_max_display)
-            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio_display'].clip(upper=OR_max_display)
-
-            # 3. Trier par taille de l'effet (Odds Ratio) pour trouver les plus impactantes
-            # On prend les 20 plus extrêmes (les plus élevées et les plus basses)
-            top_cancer = significant_combos.nlargest(10, 'odds_ratio_display')
-            top_no_cancer = significant_combos.nsmallest(10, 'odds_ratio_display')
-            top_combos = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio_display', ascending=True)
-            top_combos.drop_duplicates(inplace=True)
-
-            plt.figure(figsize=(12, max(6, len(top_combos) * 0.4)))
-            
-            y_positions = range(len(top_combos))
-            colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
-                      for enriched in top_combos['enriched_in']]
-            
-            plt.barh(y_positions, top_combos['odds_ratio_display'], color=colors, alpha=0.7, edgecolor='black')
-            plt.axvline(x=1, color='black', linestyle='--', alpha=0.7, label='OR = 1 (pas d\'effet)')
-            
-            plt.yticks(y_positions, top_combos['combination'])
-            plt.xlabel('Odds Ratio (échelle log, plafonné à 200 pour affichage)\n← Enrichi en "No Cancer" | Enrichi en "Cancer" →')
-            plt.ylabel('Combinaison de Clusters')
-            plt.title('Top Combinaisons de Clusters par Taille d\'Effet (Odds Ratio)')
-            plt.xscale('log')  # Une échelle log est parfaite pour les Odds Ratios
-            plt.grid(True, alpha=0.3, axis='x')
-            
-            # Ajouter une note sur le plafonnement si nécessaire
-            if (significant_combos['odds_ratio'] > OR_max_display).any():
-                plt.text(0.02, 0.98, f'Note: ORs plafonnés à {OR_max_display} pour la visualisation', 
-                        transform=plt.gca().transAxes, verticalalignment='top', 
-                        bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
-
-            plt.tight_layout()
-            plt.savefig(Path(output_dir) / 'cluster_combinations_by_effect_size.png', dpi=150, bbox_inches='tight')
-            plt.close()
-            print("  • Saved new plot: cluster_combinations_by_effect_size.png")
-        else:
-            print("No significant combinations found after Bonferroni correction to plot.")
-        
-    
+    # Cluster pair analysis removed - no combination plots
     print("Multivariate visualizations saved")
 
 def create_slide_composition_heatmap(df, output_dir):
@@ -1498,19 +1377,11 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
         multivariate_results['logistic_regression']['coefficients'].to_csv(
             output_path / 'multivariate_coefficients.csv', index=False)
         
-        # Combinations if available
-        if multivariate_results['combinations'] is not None:
-            multivariate_results['combinations'].to_csv(
-                output_path / 'cluster_combinations.csv', index=False)
-            
-            multivariate_summary = {
-                'logistic_regression_auc': float(multivariate_results['logistic_regression']['auc_score']),
-                'large_clusters_count': len(multivariate_results['large_clusters']),
-                'large_clusters': multivariate_results['large_clusters'],
-                'combinations_tested': len(multivariate_results['combinations']),
-                'significant_combinations': int(multivariate_results['combinations']['significant'].sum()),
-                'significant_combinations_bonferroni': int(multivariate_results['combinations']['significant_bonferroni'].sum())
-            }
+        multivariate_summary = {
+            'logistic_regression_auc': float(multivariate_results['logistic_regression']['auc_score']),
+            'large_clusters_count': len(multivariate_results['large_clusters']),
+            'large_clusters': multivariate_results['large_clusters']
+        }
     
     # Save cross-tabulation data
     if crosstab_data is not None:
@@ -1553,9 +1424,6 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
     if args.multivariate:
         print(f"  • multivariate_coefficients.csv - Logistic regression coefficients")
         print(f"  • multivariate_coefficients.png - Coefficient plot")
-        if multivariate_results and multivariate_results['combinations'] is not None:
-            print(f"  • cluster_combinations.csv - Combination analysis")
-            print(f"  • cluster_combinations_by_effect_size.png - Combination plot (Odds Ratios)")
         if SHAP_AVAILABLE:
             print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
@@ -1587,7 +1455,7 @@ def main():
     parser.add_argument('--univariate', action='store_true', 
                        help='Perform univariate analysis (Fisher\'s exact test)')
     parser.add_argument('--multivariate', action='store_true', 
-                       help='Perform multivariate analysis (logistic regression + combinations)')
+                       help='Perform multivariate analysis (logistic regression)')
     parser.add_argument('--alpha', type=float, default=0.05, 
                        help='Significance level (default: 0.05)')
     parser.add_argument('--min-cluster-size', type=int, default=1000, 
