@@ -860,9 +860,10 @@ def perform_shap_analysis(df, output_dir):
             # Create pivot table on GPU using crosstab for better cuDF compatibility
             slide_level_counts_gpu = cudf.crosstab(df_gpu['slide_name'], df_gpu['global_cluster_id'])
             
-            # Normalize on GPU (cuDF limitation workaround)
-            row_sums = slide_level_counts_gpu.sum(axis=1)
-            slide_level_proportions_gpu = slide_level_counts_gpu.div(row_sums, axis=0)
+            # Normalize using pandas (cuDF limitation workaround)
+            slide_level_counts_pandas = slide_level_counts_gpu.to_pandas()
+            slide_level_proportions_pandas = slide_level_counts_pandas.div(slide_level_counts_pandas.sum(axis=1), axis=0)
+            slide_level_proportions_gpu = cudf.from_pandas(slide_level_proportions_pandas)
             
             # Convert column names to strings for SHAP compatibility
             slide_level_proportions_gpu.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions_gpu.columns]
