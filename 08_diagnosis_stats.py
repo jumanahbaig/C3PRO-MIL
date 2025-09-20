@@ -919,40 +919,117 @@ def perform_shap_analysis(df, output_dir):
     # --- SÉPARATION DES DONNÉES ---
     # On sépare les lames en un ensemble d'entraînement et un de test
     # stratify=y_slides est important pour garder la même proportion de cancer/no_cancer dans les deux sets
-    from sklearn.model_selection import train_test_split
     
-    # Convert cuDF objects to pandas DataFrames for better compatibility
+    # GPU-FIRST APPROACH: Keep cuDF objects as long as possible
     if CUDF_AVAILABLE and isinstance(X_slides, cudf.DataFrame):
-        X_slides_pandas = X_slides.to_pandas()
-        y_slides_pandas = y_slides.to_pandas()
-        print("Converted cuDF objects to pandas DataFrames for scikit-learn compatibility")
-    else:
-        X_slides_pandas = X_slides
-        y_slides_pandas = y_slides
-    
-    # Convert to NumPy arrays for train_test_split
-    X_slides_numpy = X_slides_pandas.values
-    y_slides_numpy = y_slides_pandas.values
-    
-    # Check if we have enough samples for stratified split (minimum 2 per class)
-    if cancer_count < 4 or no_cancer_count < 4:
-        print("Not enough samples for stratified train/test split - using all data (no split)")
-        X_train, X_test = X_slides_numpy, X_slides_numpy
-        y_train, y_test = y_slides_numpy, y_slides_numpy
-        train_indices = test_indices = np.arange(len(X_slides_numpy))
-        print(f"Using all {X_slides_numpy.shape[0]} slides (no train/test split due to small sample size)")
-    else:
-        # Get indices for proper mapping back to original data
-        indices = np.arange(len(X_slides_numpy))
-        X_train, X_test, y_train, y_test, train_indices, test_indices = train_test_split(
-            X_slides_numpy, y_slides_numpy, indices,
-            test_size=0.2,
-            random_state=42,     # Pour la reproductibilité
-            stratify=y_slides_numpy    # Garde la même proportion cancer/no_cancer
-        )
+        print("Using GPU-accelerated data preparation with cuDF")
         
-        print(f"Training set: {X_train.shape[0]} slides (Cancer: {y_train.sum()}, No cancer: {(y_train == 0).sum()})")
-        print(f"Test set:     {X_test.shape[0]} slides (Cancer: {y_test.sum()}, No cancer: {(y_test == 0).sum()})")
+        # Create indices for train/test split
+        n_samples = len(X_slides)
+        indices = cudf.Series(range(n_samples))
+        
+        # Check if we have enough samples for stratified split (minimum 2 per class)
+        if cancer_count < 4 or no_cancer_count < 4:
+            print("Not enough samples for stratified train/test split - using all data (no split)")
+            X_train_gpu = X_slides
+            X_test_gpu = X_slides
+            y_train_gpu = y_slides
+            y_test_gpu = y_slides
+            train_indices = test_indices = indices
+            print(f"Using all {n_samples} slides (no train/test split due to small sample size)")
+        else:
+            # Manual stratified split on GPU using cuDF
+            print("Performing stratified train/test split on GPU...")
+            
+            # Get cancer and no_cancer indices
+            cancer_mask = y_slides == 1
+            no_cancer_mask = y_slides == 0
+            
+            cancer_indices = indices[cancer_mask]
+            no_cancer_indices = indices[no_cancer_mask]
+            
+            # Split each class separately
+            n_cancer_train = int(len(cancer_indices) * 0.8)
+            n_no_cancer_train = int(len(no_cancer_indices) * 0.8)
+            
+            # Shuffle indices (cuDF doesn't have random_state, so we use numpy for reproducibility)
+            np.random.seed(42)
+            cancer_indices_shuffled = cancer_indices.to_pandas().values
+            no_cancer_indices_shuffled = no_cancer_indices.to_pandas().values
+            
+            np.random.shuffle(cancer_indices_shuffled)
+            np.random.shuffle(no_cancer_indices_shuffled)
+            
+            # Create train/test splits
+            cancer_train_indices = cancer_indices_shuffled[:n_cancer_train]
+            cancer_test_indices = cancer_indices_shuffled[n_cancer_train:]
+            
+            no_cancer_train_indices = no_cancer_indices_shuffled[:n_no_cancer_train]
+            no_cancer_test_indices = no_cancer_indices_shuffled[n_no_cancer_train:]
+            
+            # Combine indices
+            train_indices = np.concatenate([cancer_train_indices, no_cancer_train_indices])
+            test_indices = np.concatenate([cancer_test_indices, no_cancer_test_indices])
+            
+            # Convert back to cuDF Series
+            train_indices = cudf.Series(train_indices)
+            test_indices = cudf.Series(test_indices)
+            
+            # Create train/test sets
+            X_train_gpu = X_slides.iloc[train_indices]
+            X_test_gpu = X_slides.iloc[test_indices]
+            y_train_gpu = y_slides.iloc[train_indices]
+            y_test_gpu = y_slides.iloc[test_indices]
+            
+            print(f"Training set: {len(X_train_gpu)} slides (Cancer: {y_train_gpu.sum()}, No cancer: {(y_train_gpu == 0).sum()})")
+            print(f"Test set:     {len(X_test_gpu)} slides (Cancer: {y_test_gpu.sum()}, No cancer: {(y_test_gpu == 0).sum()})")
+        
+        # Convert to NumPy only for XGBoost training (XGBoost can handle cuDF directly)
+        X_train_numpy = X_train_gpu.to_pandas().values
+        X_test_numpy = X_test_gpu.to_pandas().values
+        y_train_numpy = y_train_gpu.to_pandas().values
+        y_test_numpy = y_test_gpu.to_pandas().values
+        
+        # Keep GPU objects for later use
+        X_slides_gpu = X_slides
+        y_slides_gpu = y_slides
+        
+    else:
+        # CPU fallback
+        print("Using CPU data preparation with pandas")
+        from sklearn.model_selection import train_test_split
+        
+        # Convert to NumPy arrays for train_test_split
+        X_slides_numpy = X_slides.values if hasattr(X_slides, 'values') else X_slides
+        y_slides_numpy = y_slides.values if hasattr(y_slides, 'values') else y_slides
+        
+        # Check if we have enough samples for stratified split (minimum 2 per class)
+        if cancer_count < 4 or no_cancer_count < 4:
+            print("Not enough samples for stratified train/test split - using all data (no split)")
+            X_train_numpy, X_test_numpy = X_slides_numpy, X_slides_numpy
+            y_train_numpy, y_test_numpy = y_slides_numpy, y_slides_numpy
+            train_indices = test_indices = np.arange(len(X_slides_numpy))
+            print(f"Using all {X_slides_numpy.shape[0]} slides (no train/test split due to small sample size)")
+        else:
+            # Get indices for proper mapping back to original data
+            indices = np.arange(len(X_slides_numpy))
+            X_train_numpy, X_test_numpy, y_train_numpy, y_test_numpy, train_indices, test_indices = train_test_split(
+                X_slides_numpy, y_slides_numpy, indices,
+                test_size=0.2,
+                random_state=42,     # Pour la reproductibilité
+                stratify=y_slides_numpy    # Garde la même proportion cancer/no_cancer
+            )
+            
+            print(f"Training set: {X_train_numpy.shape[0]} slides (Cancer: {y_train_numpy.sum()}, No cancer: {(y_train_numpy == 0).sum()})")
+            print(f"Test set:     {X_test_numpy.shape[0]} slides (Cancer: {y_test_numpy.sum()}, No cancer: {(y_test_numpy == 0).sum()})")
+        
+        # Set GPU objects to None for CPU mode
+        X_slides_gpu = None
+        y_slides_gpu = None
+        X_train_gpu = None
+        X_test_gpu = None
+        y_train_gpu = None
+        y_test_gpu = None
 
     # 2. Entraîner un modèle XGBoost UNIQUEMENT sur le set d'entraînement
     try:
@@ -960,8 +1037,8 @@ def perform_shap_analysis(df, output_dir):
         gpu_info = check_gpu_availability()
         
         # Try GPU acceleration first, fallback to CPU if GPU not available
-        if gpu_info['xgboost_gpu_support']:
-            print("Training XGBoost model on GPU...")
+        if gpu_info['xgboost_gpu_support'] and X_slides_gpu is not None:
+            print("Training XGBoost model on GPU with cuDF data...")
             import time
             start_time = time.time()
             
@@ -982,9 +1059,10 @@ def perform_shap_analysis(df, output_dir):
                 # Modern GPU optimizations
                 enable_categorical=False  # Disable categorical features for better GPU performance
             )
-            model.fit(X_train, y_train)
+            # Use GPU data directly - XGBoost supports cuDF
+            model.fit(X_train_gpu, y_train_gpu)
             training_time = time.time() - start_time
-            print(f"XGBoost trained successfully on GPU in {training_time:.2f} seconds")
+            print(f"XGBoost trained successfully on GPU with cuDF data in {training_time:.2f} seconds")
         else:
             print("Training XGBoost model on CPU...")
             import time
@@ -1004,41 +1082,37 @@ def perform_shap_analysis(df, output_dir):
                 reg_alpha=0.1,
                 reg_lambda=1.0
             )
-            model.fit(X_train, y_train)
+            model.fit(X_train_numpy, y_train_numpy)
             training_time = time.time() - start_time
             print(f"XGBoost trained successfully on CPU in {training_time:.2f} seconds")
         
         # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
-        if X_train is not X_test:  # Only if we actually have a separate test set
-            # Convert test data to GPU format to avoid device mismatch
-            if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
-                X_test_gpu = cudf.DataFrame(X_test)
+        if X_train_numpy is not X_test_numpy:  # Only if we actually have a separate test set
+            # Use GPU data if available, otherwise use NumPy arrays
+            if X_test_gpu is not None and gpu_info['xgboost_gpu_support']:
+                # Use GPU data directly
                 y_pred_proba_test = model.predict_proba(X_test_gpu)[:, 1]
-                
-                # Also convert training data for comparison
-                X_train_gpu = cudf.DataFrame(X_train)
                 y_pred_proba_train = model.predict_proba(X_train_gpu)[:, 1]
             else:
-                # CPU fallback - ensure data is in correct format
-                y_pred_proba_test = model.predict_proba(X_test)[:, 1]
-                y_pred_proba_train = model.predict_proba(X_train)[:, 1]
+                # CPU fallback - use NumPy arrays
+                y_pred_proba_test = model.predict_proba(X_test_numpy)[:, 1]
+                y_pred_proba_train = model.predict_proba(X_train_numpy)[:, 1]
             
-            auc_score_test = roc_auc_score(y_test, y_pred_proba_test)
+            auc_score_test = roc_auc_score(y_test_numpy, y_pred_proba_test)
             print(f"XGBoost model AUC on TEST set: {auc_score_test:.3f}")  # <- C'est cette métrique qui compte !
             
-            auc_score_train = roc_auc_score(y_train, y_pred_proba_train)
+            auc_score_train = roc_auc_score(y_train_numpy, y_pred_proba_train)
             print(f"XGBoost model AUC on TRAIN set: {auc_score_train:.3f} (for comparison)")
             
             auc_score = auc_score_test  # Use test AUC as the main metric
         else:
             # Fallback when no split was possible
-            if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
-                X_slides_gpu = cudf.DataFrame(X_slides)
+            if X_slides_gpu is not None and gpu_info['xgboost_gpu_support']:
                 y_pred_proba = model.predict_proba(X_slides_gpu)[:, 1]
             else:
-                y_pred_proba = model.predict_proba(X_slides)[:, 1]
-            auc_score = roc_auc_score(y_slides, y_pred_proba)
+                y_pred_proba = model.predict_proba(X_slides_numpy)[:, 1]
+            auc_score = roc_auc_score(y_slides_numpy, y_pred_proba)
             print(f"XGBoost model AUC (no train/test split): {auc_score:.3f}")
         
     except Exception as e:
@@ -1050,23 +1124,39 @@ def perform_shap_analysis(df, output_dir):
     # comment le modèle généralise
     try:
         explainer = shap.TreeExplainer(model)
-        if X_train is not X_test:
-            # Convert back to pandas DataFrame for SHAP analysis using stored indices
-            test_slide_names = X_slides_pandas.index[test_indices]
-            X_test_df = pd.DataFrame(X_test, columns=X_slides_pandas.columns, index=test_slide_names)
+        if X_train_numpy is not X_test_numpy:
+            # Convert GPU data to pandas DataFrame for SHAP analysis
+            if X_test_gpu is not None:
+                # Use GPU data converted to pandas
+                X_test_df = X_test_gpu.to_pandas()
+                y_test_series = y_test_gpu.to_pandas()
+            else:
+                # Use CPU data
+                test_slide_names = X_slides.index[test_indices] if hasattr(X_slides, 'index') else range(len(X_test_numpy))
+                X_test_df = pd.DataFrame(X_test_numpy, columns=X_slides.columns, index=test_slide_names)
+                y_test_series = pd.Series(y_test_numpy, index=X_test_df.index)
+            
             shap_values = explainer(X_test_df)
-            print(f"SHAP values computed successfully on test set ({X_test.shape[0]} slides)")
+            print(f"SHAP values computed successfully on test set ({X_test_df.shape[0]} slides)")
             # Use test set for analysis
             X_analysis = X_test_df
-            y_analysis = pd.Series(y_test, index=X_test_df.index)
+            y_analysis = y_test_series
         else:
-            # Convert back to pandas DataFrame for SHAP analysis
-            X_slides_df = pd.DataFrame(X_slides_numpy, columns=X_slides_pandas.columns, index=X_slides_pandas.index)
+            # Convert GPU data to pandas DataFrame for SHAP analysis
+            if X_slides_gpu is not None:
+                # Use GPU data converted to pandas
+                X_slides_df = X_slides_gpu.to_pandas()
+                y_slides_series = y_slides_gpu.to_pandas()
+            else:
+                # Use CPU data
+                X_slides_df = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index)
+                y_slides_series = pd.Series(y_slides_numpy, index=X_slides_df.index)
+            
             shap_values = explainer(X_slides_df)
             print("SHAP values computed successfully on all data (no train/test split)")
             # Use all data for analysis
             X_analysis = X_slides_df
-            y_analysis = pd.Series(y_slides_numpy, index=X_slides_df.index)
+            y_analysis = y_slides_series
     except Exception as e:
         print(f"Error computing SHAP values: {e}")
         return None
@@ -1255,14 +1345,21 @@ def perform_shap_analysis(df, output_dir):
     
     try:
         # 1. Create force plot for TEST SET (if we have a separate test set)
-        if X_train is not X_test:
+        if X_train_numpy is not X_test_numpy:
             create_clustered_force_plot(shap_values, X_analysis, y_analysis, "Test Set", "test_set")
             
             # 2. Create force plot for ALL DATA (compute SHAP for entire dataset)
             print("  Computing SHAP values for entire dataset...")
-            X_slides_df_all = pd.DataFrame(X_slides_numpy, columns=X_slides_pandas.columns, index=X_slides_pandas.index)
+            if X_slides_gpu is not None:
+                # Use GPU data converted to pandas
+                X_slides_df_all = X_slides_gpu.to_pandas()
+                y_slides_series_all = y_slides_gpu.to_pandas()
+            else:
+                # Use CPU data
+                X_slides_df_all = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index)
+                y_slides_series_all = pd.Series(y_slides_numpy, index=X_slides_df_all.index)
+            
             shap_values_all = explainer(X_slides_df_all)
-            y_slides_series_all = pd.Series(y_slides_numpy, index=X_slides_pandas.index)
             create_clustered_force_plot(shap_values_all, X_slides_df_all, y_slides_series_all, "All Data", "all_data")
         else:
             # If no split was made, just create one plot
@@ -1279,9 +1376,13 @@ def perform_shap_analysis(df, output_dir):
         from sklearn.metrics import roc_curve, auc
         from sklearn.model_selection import StratifiedKFold, GridSearchCV
         
-        # Prepare data for cross-validation
-        X_cv = X_slides_numpy
-        y_cv = y_slides_numpy
+        # Prepare data for cross-validation - use GPU data if available
+        if X_slides_gpu is not None:
+            X_cv = X_slides_gpu.to_pandas().values
+            y_cv = y_slides_gpu.to_pandas().values
+        else:
+            X_cv = X_slides_numpy
+            y_cv = y_slides_numpy
         
         # Monte Carlo Cross-Validation parameters
         n_splits = 10
@@ -1543,12 +1644,12 @@ def perform_shap_analysis(df, output_dir):
         'model': model,
         'explainer': explainer,
         'shap_values': shap_values,
-        'X_slides': X_slides_pandas,
-        'y_slides': y_slides_pandas,
-        'X_train': X_train,
-        'X_test': X_test,
-        'y_train': y_train,
-        'y_test': y_test,
+        'X_slides': X_slides_gpu.to_pandas() if X_slides_gpu is not None else X_slides,
+        'y_slides': y_slides_gpu.to_pandas() if y_slides_gpu is not None else y_slides,
+        'X_train': X_train_numpy,
+        'X_test': X_test_numpy,
+        'y_train': y_train_numpy,
+        'y_test': y_test_numpy,
         'X_analysis': X_analysis,
         'y_analysis': y_analysis,
         'auc_score': auc_score
