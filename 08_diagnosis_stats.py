@@ -1088,7 +1088,7 @@ def perform_shap_analysis(df, output_dir):
     print("Generating ROC curves with Monte Carlo cross-validation...")
     try:
         from sklearn.metrics import roc_curve, auc
-        from sklearn.model_selection import StratifiedKFold
+        from sklearn.model_selection import StratifiedKFold, GridSearchCV
         
         # Prepare data for cross-validation
         X_cv = X_slides.values
@@ -1108,6 +1108,7 @@ def perform_shap_analysis(df, output_dir):
                 label='Random Classifier (AUC = 0.500)')
         
         all_results = {}
+        best_params_summary = {}
         
         for ratio_idx, (ratio, color, label) in enumerate(zip(training_ratios, colors, labels)):
             print(f"  Processing {label}...")
@@ -1116,6 +1117,7 @@ def perform_shap_analysis(df, output_dir):
             all_tprs = []
             all_fprs = []
             base_fpr = np.linspace(0, 1, 101)
+            best_params_list = []
             
             for iteration in range(n_iterations):
                 # Stratified K-Fold
@@ -1135,30 +1137,50 @@ def perform_shap_analysis(df, output_dir):
                     X_test_fold = X_cv[test_idx]
                     y_test_fold = y_cv[test_idx]
                     
-                    # Train model
+                    # Train model with hyperparameter optimization
                     try:
+                        # Define parameter grid for hyperparameter optimization
+                        param_grid = {
+                            'max_depth': [3, 4, 5],
+                            'n_estimators': [100, 200],
+                            'learning_rate': [0.05, 0.1, 0.15],
+                            'subsample': [0.8, 0.9, 1.0],
+                            'colsample_bytree': [0.8, 0.9, 1.0]
+                        }
+                        
                         # Try GPU first, fallback to CPU
                         try:
-                            fold_model = xgboost.XGBClassifier(
+                            base_model = xgboost.XGBClassifier(
                                 tree_method='gpu_hist',
                                 use_label_encoder=False,
                                 eval_metric='logloss',
-                                random_state=42,
-                                n_estimators=100,  # Reduced for speed
-                                learning_rate=0.1,
-                                max_depth=3
+                                random_state=42
                             )
                         except:
-                            fold_model = xgboost.XGBClassifier(
+                            base_model = xgboost.XGBClassifier(
                                 use_label_encoder=False,
                                 eval_metric='logloss',
-                                random_state=42,
-                                n_estimators=100,
-                                learning_rate=0.1,
-                                max_depth=3
+                                random_state=42
                             )
                         
-                        fold_model.fit(X_train_fold, y_train_fold)
+                        # Nested cross-validation: optimize hyperparameters on training fold
+                        # Use 3-fold CV for hyperparameter search (smaller than outer CV)
+                        inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+                        
+                        grid_search = GridSearchCV(
+                            base_model, 
+                            param_grid, 
+                            cv=inner_cv, 
+                            scoring='roc_auc',
+                            n_jobs=1,  # Avoid parallelization issues
+                            verbose=0
+                        )
+                        
+                        # Fit hyperparameter optimization on training fold only
+                        grid_search.fit(X_train_fold, y_train_fold)
+                        
+                        # Get the best model from hyperparameter optimization
+                        fold_model = grid_search.best_estimator_
                         
                         # Predict probabilities
                         y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
@@ -1174,6 +1196,9 @@ def perform_shap_analysis(df, output_dir):
                         fold_tprs.append(tpr_interp)
                         fold_fprs.append(fpr)
                         fold_aucs.append(fold_auc)
+                        
+                        # Store best parameters for this fold
+                        best_params_list.append(grid_search.best_params_)
                         
                     except Exception as e:
                         print(f"    Error in fold {fold}, iteration {iteration}: {e}")
@@ -1202,6 +1227,21 @@ def perform_shap_analysis(df, output_dir):
                 tpr_upper = np.minimum(mean_tpr + std_tpr, 1)
                 tpr_lower = np.maximum(mean_tpr - std_tpr, 0)
                 plt.fill_between(base_fpr, tpr_lower, tpr_upper, color=color, alpha=0.2)
+                
+                # Analyze best parameters
+                if best_params_list:
+                    # Find most frequent parameter combinations
+                    param_counts = {}
+                    for params in best_params_list:
+                        param_key = tuple(sorted(params.items()))
+                        param_counts[param_key] = param_counts.get(param_key, 0) + 1
+                    
+                    most_common_params = max(param_counts.items(), key=lambda x: x[1])
+                    best_params_summary[label] = {
+                        'most_common': dict(most_common_params[0]),
+                        'frequency': most_common_params[1],
+                        'total_folds': len(best_params_list)
+                    }
                 
                 all_results[label] = {
                     'mean_auc': mean_auc,
@@ -1239,6 +1279,13 @@ def perform_shap_analysis(df, output_dir):
         print("\nMonte Carlo Cross-Validation Summary:")
         for label, results in all_results.items():
             print(f"  {label}: AUC = {results['mean_auc']:.3f} ± {results['std_auc']:.3f}")
+        
+        # Print hyperparameter optimization summary
+        print("\nHyperparameter Optimization Summary:")
+        for label, param_info in best_params_summary.items():
+            print(f"  {label}:")
+            print(f"    Most common params: {param_info['most_common']}")
+            print(f"    Frequency: {param_info['frequency']}/{param_info['total_folds']} folds")
         
     except Exception as e:
         print(f"Error creating Monte Carlo ROC curves: {e}")
