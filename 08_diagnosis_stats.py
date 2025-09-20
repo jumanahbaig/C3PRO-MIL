@@ -125,15 +125,15 @@ def check_gpu_availability():
     # Check XGBoost GPU support
     if SHAP_AVAILABLE:
         try:
-            # Try to create a small XGBoost model with GPU
-            test_model = xgboost.XGBClassifier(tree_method='gpu_hist', n_estimators=1, random_state=42)
+            # Try to create a small XGBoost model with GPU (modern syntax)
+            test_model = xgboost.XGBClassifier(tree_method='hist', device='cuda', n_estimators=1, random_state=42)
             # Create minimal test data
             import numpy as np
             X_test = np.random.rand(10, 5)
             y_test = np.random.randint(0, 2, 10)
             test_model.fit(X_test, y_test)
             gpu_info['xgboost_gpu_support'] = True
-            print("✓ XGBoost GPU support confirmed")
+            print("✓ XGBoost GPU support confirmed (modern syntax)")
         except Exception as e:
             print(f"✗ XGBoost GPU support not available: {e}")
             gpu_info['xgboost_gpu_support'] = False
@@ -947,13 +947,13 @@ def perform_shap_analysis(df, output_dir):
         
         # Try GPU acceleration first, fallback to CPU if GPU not available
         if gpu_info['xgboost_gpu_support']:
-            print("🚀 Training XGBoost model on GPU...")
+            print("🚀 Training XGBoost model on GPU (modern syntax)...")
             import time
             start_time = time.time()
             
             model = xgboost.XGBClassifier(
-                tree_method='gpu_hist',  # GPU acceleration
-                gpu_id=0,  # Use first GPU
+                tree_method='hist',  # Modern GPU syntax
+                device='cuda',  # Specify GPU device
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42, 
@@ -965,9 +965,8 @@ def perform_shap_analysis(df, output_dir):
                 colsample_bytree=0.8,  # Feature subsampling for GPU efficiency
                 reg_alpha=0.1,  # L1 regularization
                 reg_lambda=1.0,  # L2 regularization
-                # GPU-specific optimizations
-                predictor='gpu_predictor',  # Use GPU for predictions too
-                gpu_hist_dtype='float32'  # Use float32 for better GPU performance
+                # Modern GPU optimizations
+                enable_categorical=False  # Disable categorical features for better GPU performance
             )
             model.fit(X_train, y_train)
             training_time = time.time() - start_time
@@ -979,6 +978,7 @@ def perform_shap_analysis(df, output_dir):
             
             model = xgboost.XGBClassifier(
                 tree_method='hist',  # CPU-optimized method
+                device='cpu',  # Explicitly specify CPU
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42,
@@ -997,19 +997,35 @@ def perform_shap_analysis(df, output_dir):
         # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
         if X_train is not X_test:  # Only if we actually have a separate test set
-            y_pred_proba_test = model.predict_proba(X_test)[:, 1]
+            # Convert test data to GPU format to avoid device mismatch
+            if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
+                print("🔄 Converting test data to GPU format for predictions...")
+                X_test_gpu = cudf.DataFrame(X_test)
+                y_pred_proba_test = model.predict_proba(X_test_gpu)[:, 1]
+                
+                # Also convert training data for comparison
+                X_train_gpu = cudf.DataFrame(X_train)
+                y_pred_proba_train = model.predict_proba(X_train_gpu)[:, 1]
+            else:
+                # CPU fallback
+                y_pred_proba_test = model.predict_proba(X_test)[:, 1]
+                y_pred_proba_train = model.predict_proba(X_train)[:, 1]
+            
             auc_score_test = roc_auc_score(y_test, y_pred_proba_test)
             print(f"XGBoost model AUC on TEST set: {auc_score_test:.3f}")  # <- C'est cette métrique qui compte !
             
-            # Also show training performance for comparison
-            y_pred_proba_train = model.predict_proba(X_train)[:, 1]
             auc_score_train = roc_auc_score(y_train, y_pred_proba_train)
             print(f"XGBoost model AUC on TRAIN set: {auc_score_train:.3f} (for comparison)")
             
             auc_score = auc_score_test  # Use test AUC as the main metric
         else:
             # Fallback when no split was possible
-            y_pred_proba = model.predict_proba(X_slides)[:, 1]
+            if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
+                print("🔄 Converting data to GPU format for predictions...")
+                X_slides_gpu = cudf.DataFrame(X_slides)
+                y_pred_proba = model.predict_proba(X_slides_gpu)[:, 1]
+            else:
+                y_pred_proba = model.predict_proba(X_slides)[:, 1]
             auc_score = roc_auc_score(y_slides, y_pred_proba)
             print(f"XGBoost model AUC (no train/test split): {auc_score:.3f}")
         
@@ -1302,21 +1318,21 @@ def perform_shap_analysis(df, output_dir):
                             'colsample_bytree': [0.8, 0.9, 1.0]
                         }
                         
-                        # Use GPU if available, fallback to CPU
+                        # Use GPU if available, fallback to CPU (modern syntax)
                         gpu_info_cv = check_gpu_availability()
                         if gpu_info_cv['xgboost_gpu_support']:
                             base_model = xgboost.XGBClassifier(
-                                tree_method='gpu_hist',
-                                gpu_id=0,
+                                tree_method='hist',
+                                device='cuda',
                                 use_label_encoder=False,
                                 eval_metric='logloss',
                                 random_state=42,
-                                predictor='gpu_predictor',
-                                gpu_hist_dtype='float32'
+                                enable_categorical=False
                             )
                         else:
                             base_model = xgboost.XGBClassifier(
                                 tree_method='hist',
+                                device='cpu',
                                 use_label_encoder=False,
                                 eval_metric='logloss',
                                 random_state=42
@@ -1341,8 +1357,12 @@ def perform_shap_analysis(df, output_dir):
                         # Get the best model from hyperparameter optimization
                         fold_model = grid_search.best_estimator_
                         
-                        # Predict probabilities
-                        y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
+                        # Predict probabilities - convert to GPU format if needed
+                        if CUDF_AVAILABLE and gpu_info_cv['xgboost_gpu_support']:
+                            X_test_fold_gpu = cudf.DataFrame(X_test_fold)
+                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold_gpu)[:, 1]
+                        else:
+                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
                         
                         # Calculate ROC curve
                         fpr, tpr, _ = roc_curve(y_test_fold, y_pred_proba_fold)

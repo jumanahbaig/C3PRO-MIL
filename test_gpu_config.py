@@ -57,49 +57,31 @@ def check_nvidia_smi():
         print(f"❌ Error running nvidia-smi: {e}")
         return False
 
-def check_cuda():
-    """Check CUDA availability"""
-    print("\n🔍 Checking CUDA availability...")
-    
-    try:
-        import torch
-        if torch.cuda.is_available():
-            print(f"✅ PyTorch CUDA available: {torch.cuda.get_device_name(0)}")
-            print(f"💾 CUDA Memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
-            return True
-        else:
-            print("❌ PyTorch CUDA not available")
-            return False
-    except ImportError:
-        print("⚠️  PyTorch not installed - skipping PyTorch CUDA check")
-        return False
-
 def test_xgboost_gpu():
-    """Test XGBoost GPU support"""
-    print("\n🔍 Testing XGBoost GPU support...")
+    """Test XGBoost GPU support with modern syntax"""
+    print("\n🔍 Testing XGBoost GPU support (modern syntax)...")
     
     try:
         import xgboost as xgb
         print(f"✅ XGBoost version: {xgb.__version__}")
         
-        # Test GPU support
+        # Test GPU support with modern syntax
         try:
-            print("🧪 Testing XGBoost GPU training...")
+            print("🧪 Testing XGBoost GPU training (modern syntax)...")
             
             # Create test data
             np.random.seed(42)
             X_test = np.random.rand(1000, 10).astype(np.float32)
             y_test = np.random.randint(0, 2, 1000)
             
-            # Test GPU model
+            # Test GPU model (modern syntax)
             start_time = time.time()
             model_gpu = xgb.XGBClassifier(
-                tree_method='gpu_hist',
-                gpu_id=0,
+                tree_method='hist',  # Modern syntax
+                device='cuda',       # Specify GPU device
                 n_estimators=100,
                 random_state=42,
-                predictor='gpu_predictor',
-                gpu_hist_dtype='float32'
+                enable_categorical=False
             )
             
             model_gpu.fit(X_test, y_test)
@@ -116,8 +98,6 @@ def test_xgboost_gpu():
             print(f"❌ XGBoost GPU test failed: {e}")
             print("💡 Try reinstalling XGBoost with GPU support:")
             print("   conda install -c conda-forge py-xgboost-gpu")
-            print("   OR")
-            print("   pip uninstall xgboost && pip install xgboost")
             return False
             
     except ImportError:
@@ -125,51 +105,22 @@ def test_xgboost_gpu():
         print("💡 Install with: pip install xgboost")
         return False
 
-def test_xgboost_cpu():
-    """Test XGBoost CPU fallback"""
-    print("\n🔍 Testing XGBoost CPU fallback...")
+def test_cudf():
+    """Test cuDF availability"""
+    print("\n🔍 Testing cuDF availability...")
     
     try:
-        import xgboost as xgb
+        import cudf
+        print("✅ cuDF available")
         
-        # Create test data
-        np.random.seed(42)
-        X_test = np.random.rand(1000, 10)
-        y_test = np.random.randint(0, 2, 1000)
-        
-        # Test CPU model
-        start_time = time.time()
-        model_cpu = xgb.XGBClassifier(
-            tree_method='hist',
-            n_estimators=100,
-            random_state=42
-        )
-        
-        model_cpu.fit(X_test, y_test)
-        cpu_time = time.time() - start_time
-        
-        # Test predictions
-        predictions = model_cpu.predict(X_test[:10])
-        print(f"✅ CPU training successful in {cpu_time:.3f} seconds")
-        print(f"✅ CPU predictions working: {predictions[:5]}")
-        
-        return True
-        
-    except Exception as e:
-        print(f"❌ XGBoost CPU test failed: {e}")
-        return False
-
-def test_shap():
-    """Test SHAP availability"""
-    print("\n🔍 Testing SHAP availability...")
-    
-    try:
-        import shap
-        print(f"✅ SHAP version: {shap.__version__}")
+        # Test cuDF functionality
+        df = cudf.DataFrame({'a': [1, 2, 3], 'b': [4, 5, 6]})
+        result = df.sum()
+        print("✅ cuDF functionality working!")
         return True
     except ImportError:
-        print("❌ SHAP not installed")
-        print("💡 Install with: pip install shap")
+        print("❌ cuDF not available")
+        print("💡 Install with: conda install -c conda-forge cudf")
         return False
 
 def benchmark_gpu_vs_cpu():
@@ -192,12 +143,11 @@ def benchmark_gpu_vs_cpu():
             start_time = time.time()
             
             model_gpu = xgb.XGBClassifier(
-                tree_method='gpu_hist',
-                gpu_id=0,
+                tree_method='hist',
+                device='cuda',
                 n_estimators=200,
                 random_state=42,
-                predictor='gpu_predictor',
-                gpu_hist_dtype='float32'
+                enable_categorical=False
             )
             
             model_gpu.fit(X_test, y_test)
@@ -215,6 +165,7 @@ def benchmark_gpu_vs_cpu():
         
         model_cpu = xgb.XGBClassifier(
             tree_method='hist',
+            device='cpu',
             n_estimators=200,
             random_state=42
         )
@@ -256,10 +207,8 @@ def main():
     # Run all tests
     tests = [
         ("NVIDIA GPU Detection", check_nvidia_smi),
-        ("CUDA Availability", check_cuda),
-        ("XGBoost GPU Support", test_xgboost_gpu),
-        ("XGBoost CPU Fallback", test_xgboost_cpu),
-        ("SHAP Availability", test_shap),
+        ("XGBoost GPU Support (Modern)", test_xgboost_gpu),
+        ("cuDF Availability", test_cudf),
         ("GPU vs CPU Benchmark", benchmark_gpu_vs_cpu)
     ]
     
@@ -284,7 +233,7 @@ def main():
     # Overall recommendation
     print("\n💡 RECOMMENDATIONS:")
     
-    if results.get("XGBoost GPU Support", False):
+    if results.get("XGBoost GPU Support (Modern)", False):
         print("🎉 Your GPU setup is ready! You can run the analysis with GPU acceleration.")
         print("   Expected performance boost: 10x-50x faster training")
     elif results.get("NVIDIA GPU Detection", False):
@@ -294,8 +243,12 @@ def main():
         print("⚠️  No GPU detected. The analysis will run on CPU.")
         print("   Consider installing NVIDIA drivers and CUDA toolkit.")
     
-    if not results.get("SHAP Availability", False):
-        print("📊 Install SHAP for advanced model interpretation: pip install shap")
+    if not results.get("cuDF Availability", False):
+        print("📊 Install cuDF for GPU data preparation: conda install -c conda-forge cudf")
+    
+    print("\n🚀 MODERN XGBOOST GPU SYNTAX:")
+    print("   tree_method='hist' + device='cuda'")
+    print("   (No more tree_method='gpu_hist')")
     
     print("\n" + "="*70)
 

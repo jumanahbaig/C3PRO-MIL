@@ -85,20 +85,20 @@ python3 -c "
 import sys
 print('Python version:', sys.version)
 
-# Test XGBoost GPU
+# Test XGBoost GPU with modern syntax
 try:
     import xgboost as xgb
     print('✅ XGBoost version:', xgb.__version__)
     
-    # Test GPU support
+    # Test GPU support with modern syntax
     import numpy as np
     X = np.random.rand(100, 10)
     y = np.random.randint(0, 2, 100)
     
     try:
-        model = xgb.XGBClassifier(tree_method='gpu_hist', n_estimators=10)
+        model = xgb.XGBClassifier(tree_method='hist', device='cuda', n_estimators=10)
         model.fit(X, y)
-        print('✅ XGBoost GPU support working!')
+        print('✅ XGBoost GPU support working (modern syntax)!')
     except Exception as e:
         print('❌ XGBoost GPU support failed:', str(e))
         print('💡 Try: conda install -c conda-forge py-xgboost-gpu')
@@ -138,3 +138,7 @@ echo "Expected performance improvements:"
 echo "• XGBoost training: 10x-50x faster"
 echo "• Data preparation: 2x-5x faster (with cuDF)"
 echo "• End-to-end pipeline: 5x-20x faster"
+echo ""
+echo "🚀 Modern XGBoost GPU syntax:"
+echo "   tree_method='hist' + device='cuda'"
+echo "   (No more tree_method='gpu_hist')"
