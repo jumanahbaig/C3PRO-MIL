@@ -286,38 +286,10 @@ def create_proportion_plot(df, output_dir):
                 dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Also create the inverse plot (diagnosis distribution by cluster)
-    plt.figure(figsize=(8, 10))
-    
-    # Calculate proportions the other way
-    crosstab_inv = pd.crosstab(df['global_cluster_id'], df['diagnostic_category'], normalize='index')
-    
-    # Sort by cancer proportion
-    crosstab_inv = crosstab_inv.sort_values('cancer', ascending=True)
-    
-    ax = crosstab_inv.plot(kind='barh', stacked=True, figsize=(8, 12), 
-                          color=['#c85450', '#5a8fc4'], width=0.8)
-    
-    plt.title('Diagnosis Distribution by Cluster\n(Proportion of each cluster by diagnosis)', 
-              fontsize=14, pad=20)
-    plt.xlabel('Proportion', fontsize=12)
-    plt.ylabel('Global Cluster ID', fontsize=12)
-    plt.legend(title='Diagnosis', bbox_to_anchor=(1.05, 1), loc='upper left')
-    
-    # Add cluster size annotations
-    cluster_sizes_dict = df['global_cluster_id'].value_counts().to_dict()
-    for i, cluster_id in enumerate(crosstab_inv.index):
-        cluster_size = cluster_sizes_dict[cluster_id]
-        plt.text(1.02, i, f'n={cluster_size}', ha='left', va='center', 
-                fontsize=8)
-    
-    plt.tight_layout()
-    plt.savefig(Path(output_dir) / 'diagnosis_proportions_by_cluster.png', 
-                dpi=150, bbox_inches='tight')
-    plt.close()
+    # Only keep the cluster proportions by diagnosis plot
     
     print("Proportion plots saved")
-    return crosstab, crosstab_inv
+    return crosstab, None
 
 def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
     """Perform multivariate analysis using logistic regression"""
@@ -406,54 +378,6 @@ def create_univariate_visualizations(test_results, output_dir):
     # Ensure output directory exists
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    
-    # Volcano plot
-    plt.figure(figsize=(12, 8))
-    
-    valid_data = test_results[
-        (test_results['odds_ratio'].notna()) & 
-        (test_results['odds_ratio'] > 0)
-    ].copy()
-    
-    if len(valid_data) > 0:
-        # Handle infinite values for volcano plot
-        valid_data['odds_ratio_clean'] = valid_data['odds_ratio'].replace([np.inf, -np.inf], 1000)
-        # Cap extreme values for better visualization
-        valid_data['odds_ratio_clean'] = valid_data['odds_ratio_clean'].clip(upper=1000)
-        
-        x_values = np.log2(valid_data['odds_ratio_clean'])
-        y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))
-        
-        # Color by significance and enrichment
-        colors = []
-        for _, row in valid_data.iterrows():
-            if row['significant_bonferroni']:
-                if row['enriched_in'] == 'cancer':
-                    colors.append('#c85450')  # Red for cancer enriched
-                else:
-                    colors.append('#5a8fc4')  # Blue for no cancer enriched
-            else:
-                colors.append('#999999')  # Gray for non-significant
-        
-        plt.scatter(x_values, y_values, c=colors, s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
-        
-        # Significance thresholds
-        plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-        bonferroni_threshold = 0.05 / len(test_results)
-        plt.axhline(y=-np.log10(bonferroni_threshold), color='red', linestyle='-', alpha=0.7, 
-                   label=f'Bonferroni p = {bonferroni_threshold:.2e}')
-        plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
-        
-        plt.xlabel('log2(Odds Ratio) - capped at 1000\n← No Cancer enriched | Cancer enriched →')
-        plt.ylabel('-log10(p-value)')
-        plt.title('Volcano Plot: Cluster-Diagnosis Associations (Univariate)')
-        plt.grid(True, alpha=0.3)
-        plt.legend()
-        
-        plt.tight_layout()
-        plt.savefig(Path(output_dir) / 'volcano_plot_univariate.png', dpi=150, bbox_inches='tight')
-        plt.close()
-    
     
     print("Univariate visualizations saved")
 
@@ -701,7 +625,9 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
         # Create survival data with only cluster proportions
         survival_data = slide_composition_data.copy()
         survival_data.reset_index(inplace=True)
-        survival_data.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+        
+        # Extract PATH_ID from slide_name by removing the suffix
+        survival_data['PATH_ID'] = survival_data['slide_name'].str.split('-').str[0]
         
         # Add empty clinical columns
         survival_data['Gender'] = ''
@@ -709,9 +635,11 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
         survival_data['SURGERY_SPECIMEN'] = ''
         survival_data['DATE_DIAGNOSIS'] = ''
         
+        # Identify cluster columns from the slide composition data
+        cluster_cols = [col for col in survival_data.columns if col != 'PATH_ID' and str(col).isdigit()]
+        
         # Reorder columns
         clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
-        cluster_cols = [col for col in survival_data.columns if col not in clinical_cols]
         survival_data = survival_data[clinical_cols + cluster_cols]
         
     else:
@@ -751,7 +679,9 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
             # Get cluster composition data
             slide_composition_df = slide_composition_data.copy()
             slide_composition_df.reset_index(inplace=True)
-            slide_composition_df.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+            
+            # Extract PATH_ID from slide_name by removing the suffix (e.g., "22HI050183-1-A02-1" -> "22HI050183")
+            slide_composition_df['PATH_ID'] = slide_composition_df['slide_name'].str.split('-').str[0]
             
             print(f"Slide composition data shape: {slide_composition_df.shape}")
             print(f"Slide composition columns: {list(slide_composition_df.columns)}")
@@ -761,28 +691,12 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
             
             print(f"Merged data shape: {survival_data.shape}")
             
-            # Check for slides not found in clinical data
-            missing_slides = slide_composition_df[~slide_composition_df['PATH_ID'].isin(clinical_df['PATH_ID'])]
-            if len(missing_slides) > 0:
-                print(f"Warning: {len(missing_slides)} slides not found in clinical data:")
-                for slide in missing_slides['PATH_ID'].head(10):
-                    print(f"  • {slide}")
-                if len(missing_slides) > 10:
-                    print(f"  ... and {len(missing_slides) - 10} more")
-            
-            # Check for clinical records not found in slide data
-            missing_clinical = clinical_df[~clinical_df['PATH_ID'].isin(slide_composition_df['PATH_ID'])]
-            if len(missing_clinical) > 0:
-                print(f"Warning: {len(missing_clinical)} clinical records not found in slide data:")
-                for path_id in missing_clinical['PATH_ID'].head(10):
-                    print(f"  • {path_id}")
-                if len(missing_clinical) > 10:
-                    print(f"  ... and {len(missing_clinical) - 10} more")
-            
             # Fill missing cluster proportions with 0
             cluster_cols = [col for col in slide_composition_df.columns if col != 'PATH_ID']
             for col in cluster_cols:
                 survival_data[col] = survival_data[col].fillna(0)
+            
+            print(f"Added {len(cluster_cols)} cluster columns to clinical data")
             
         except Exception as e:
             print(f"Error loading clinical data: {e}")
@@ -799,21 +713,15 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
             survival_data['SURGERY_SPECIMEN'] = ''
             survival_data['DATE_DIAGNOSIS'] = ''
     
-    # Ensure proper column order - check which clinical columns actually exist
-    expected_clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
-    clinical_cols = [col for col in expected_clinical_cols if col in survival_data.columns]
-    cluster_cols = [col for col in survival_data.columns if col not in clinical_cols]
+    # Keep all original clinical columns + add cluster columns
+    # Cluster columns are the numeric columns from slide composition
+    cluster_cols = [col for col in survival_data.columns if str(col).isdigit()]
+    
+    print(f"Final data: {len(survival_data)} patients, {len(cluster_cols)} cluster columns")
+    print(f"Cluster range: {min([int(c) for c in cluster_cols])} to {max([int(c) for c in cluster_cols])}")
     
     # Sort cluster columns numerically
-    cluster_nums = []
-    for col in cluster_cols:
-        try:
-            cluster_nums.append(int(col))
-        except ValueError:
-            cluster_nums.append(float('inf'))  # Put non-numeric columns at the end
-    
-    cluster_cols_sorted = [col for _, col in sorted(zip(cluster_nums, cluster_cols))]
-    survival_data = survival_data[clinical_cols + cluster_cols_sorted]
+    cluster_cols_sorted = sorted(cluster_cols, key=lambda x: int(x))
     
     # Rename cluster columns to Cluster1, Cluster2, etc.
     cluster_rename_dict = {}
@@ -980,18 +888,11 @@ def perform_shap_analysis(df, output_dir):
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    # --- GRAPHIQUE 1 : Le Summary Plot (Vue d'ensemble globale) ---
-    print("Generating SHAP summary plot...")
-    try:
-        plt.figure(figsize=(12, 8))
-        shap.summary_plot(shap_values, X_analysis, show=False, max_display=20)
-        plt.tight_layout()
-        plt.savefig(output_path / 'shap_summary_plot.png', dpi=150, bbox_inches='tight')
-        plt.close()
-        print("  • SHAP summary plot saved")
-    except Exception as e:
-        print(f"Error creating SHAP summary plot: {e}")
+    # Create subdirectory for SHAP plots
+    shap_output_path = output_path / 'shap_plots'
+    shap_output_path.mkdir(parents=True, exist_ok=True)
     
+    # SHAP summary plot removed
     # --- GRAPHIQUE 2 : Le Force Plot (Un graphique par patient) ---
     print("Generating SHAP force plots for example slides...")
     
@@ -1019,7 +920,7 @@ def perform_shap_analysis(df, output_dir):
                 
                 # Clean slide name for filename
                 clean_slide_name = slide_name.replace('/', '_').replace('\\', '_').replace(' ', '_')
-                plt.savefig(output_path / f'shap_force_plot_{clean_slide_name}_{diagnosis}.png', 
+                plt.savefig(shap_output_path / f'shap_force_plot_{clean_slide_name}_{diagnosis}.png', 
                            dpi=150, bbox_inches='tight')
                 plt.close()
                 
@@ -1183,114 +1084,164 @@ def perform_shap_analysis(df, output_dir):
         import traceback
         traceback.print_exc()
     
-    # --- GRAPHIQUE 5 : ROC Curve for Model Performance ---
-    print("Generating ROC curve for XGBoost model performance...")
+    # --- GRAPHIQUE 5 : ROC Curves with Monte Carlo Cross-Validation ---
+    print("Generating ROC curves with Monte Carlo cross-validation...")
     try:
         from sklearn.metrics import roc_curve, auc
+        from sklearn.model_selection import StratifiedKFold
         
-        # Get predictions for ROC curve
-        if X_train is not X_test:
-            # Use test set predictions for ROC curve
-            y_pred_proba_roc = model.predict_proba(X_test)[:, 1]
-            y_true_roc = y_test
-            dataset_name = "Test Set"
-        else:
-            # Use all data predictions
-            y_pred_proba_roc = model.predict_proba(X_slides)[:, 1]
-            y_true_roc = y_slides
-            dataset_name = "All Data"
+        # Prepare data for cross-validation
+        X_cv = X_slides.values
+        y_cv = y_slides.values
         
-        # Calculate ROC curve
-        fpr, tpr, thresholds = roc_curve(y_true_roc, y_pred_proba_roc)
-        roc_auc = auc(fpr, tpr)
+        # Monte Carlo Cross-Validation parameters
+        n_splits = 10
+        n_iterations = 10
+        training_ratios = [1.0, 0.75, 0.5]  # 100%, 75%, 50%
+        colors = ['#2E8B57', '#4169E1', '#DC143C']  # Green, Blue, Red
+        labels = ['100% training', '75% training', '50% training']
         
-        # Create ROC curve plot
-        plt.figure(figsize=(10, 8))
-        
-        # Plot ROC curve
-        plt.plot(fpr, tpr, color='#2E86AB', linewidth=2, 
-                label=f'ROC Curve (AUC = {roc_auc:.3f})')
+        plt.figure(figsize=(12, 10))
         
         # Plot diagonal line (random classifier)
         plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
                 label='Random Classifier (AUC = 0.500)')
+        
+        all_results = {}
+        
+        for ratio_idx, (ratio, color, label) in enumerate(zip(training_ratios, colors, labels)):
+            print(f"  Processing {label}...")
+            
+            auc_scores = []
+            all_tprs = []
+            all_fprs = []
+            base_fpr = np.linspace(0, 1, 101)
+            
+            for iteration in range(n_iterations):
+                # Stratified K-Fold
+                skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42 + iteration)
+                
+                fold_tprs = []
+                fold_fprs = []
+                fold_aucs = []
+                
+                for fold, (train_idx, test_idx) in enumerate(skf.split(X_cv, y_cv)):
+                    # Apply training ratio
+                    n_train_samples = int(len(train_idx) * ratio)
+                    train_idx_subset = np.random.choice(train_idx, n_train_samples, replace=False)
+                    
+                    X_train_fold = X_cv[train_idx_subset]
+                    y_train_fold = y_cv[train_idx_subset]
+                    X_test_fold = X_cv[test_idx]
+                    y_test_fold = y_cv[test_idx]
+                    
+                    # Train model
+                    try:
+                        # Try GPU first, fallback to CPU
+                        try:
+                            fold_model = xgboost.XGBClassifier(
+                                tree_method='gpu_hist',
+                                use_label_encoder=False,
+                                eval_metric='logloss',
+                                random_state=42,
+                                n_estimators=100,  # Reduced for speed
+                                learning_rate=0.1,
+                                max_depth=3
+                            )
+                        except:
+                            fold_model = xgboost.XGBClassifier(
+                                use_label_encoder=False,
+                                eval_metric='logloss',
+                                random_state=42,
+                                n_estimators=100,
+                                learning_rate=0.1,
+                                max_depth=3
+                            )
+                        
+                        fold_model.fit(X_train_fold, y_train_fold)
+                        
+                        # Predict probabilities
+                        y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
+                        
+                        # Calculate ROC curve
+                        fpr, tpr, _ = roc_curve(y_test_fold, y_pred_proba_fold)
+                        fold_auc = auc(fpr, tpr)
+                        
+                        # Interpolate to common FPR points
+                        tpr_interp = np.interp(base_fpr, fpr, tpr)
+                        tpr_interp[0] = 0.0
+                        
+                        fold_tprs.append(tpr_interp)
+                        fold_fprs.append(fpr)
+                        fold_aucs.append(fold_auc)
+                        
+                    except Exception as e:
+                        print(f"    Error in fold {fold}, iteration {iteration}: {e}")
+                        continue
+                
+                if fold_aucs:
+                    # Average across folds for this iteration
+                    mean_tpr = np.mean(fold_tprs, axis=0)
+                    mean_auc = np.mean(fold_aucs)
+                    auc_scores.append(mean_auc)
+                    all_tprs.append(mean_tpr)
+                    all_fprs.append(base_fpr)
+            
+            if auc_scores:
+                # Calculate statistics across iterations
+                mean_auc = np.mean(auc_scores)
+                std_auc = np.std(auc_scores)
+                mean_tpr = np.mean(all_tprs, axis=0)
+                std_tpr = np.std(all_tprs, axis=0)
+                
+                # Plot mean ROC curve
+                plt.plot(base_fpr, mean_tpr, color=color, linewidth=2,
+                        label=f'{label} (AUC = {mean_auc:.3f} ± {std_auc:.3f})')
+                
+                # Plot confidence band
+                tpr_upper = np.minimum(mean_tpr + std_tpr, 1)
+                tpr_lower = np.maximum(mean_tpr - std_tpr, 0)
+                plt.fill_between(base_fpr, tpr_lower, tpr_upper, color=color, alpha=0.2)
+                
+                all_results[label] = {
+                    'mean_auc': mean_auc,
+                    'std_auc': std_auc,
+                    'auc_scores': auc_scores
+                }
+                
+                print(f"    {label}: AUC = {mean_auc:.3f} ± {std_auc:.3f}")
         
         # Styling
         plt.xlim([0.0, 1.0])
         plt.ylim([0.0, 1.05])
         plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
         plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
-        plt.title(f'ROC Curve - XGBoost Model Performance\n{dataset_name} ({len(y_true_roc)} slides)', 
+        plt.title('ROC Curves: Monte Carlo Cross-Validation\n(Mean test AUC ± std from 10-fold MC-CV; confidence band shows ±1 std)', 
                  fontsize=14, pad=20)
         plt.legend(loc="lower right", fontsize=11)
         plt.grid(True, alpha=0.3)
         
-        # Add performance metrics as text
-        cancer_count = y_true_roc.sum()
-        no_cancer_count = (y_true_roc == 0).sum()
-        plt.text(0.6, 0.2, f'Cancer slides: {cancer_count}\nNo cancer slides: {no_cancer_count}', 
+        # Add sample information
+        cancer_count = y_slides.sum()
+        no_cancer_count = (y_slides == 0).sum()
+        plt.text(0.6, 0.2, f'Total slides: {len(y_slides)}\nCancer: {cancer_count}, No cancer: {no_cancer_count}', 
                 bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
                 fontsize=10, transform=plt.gca().transAxes)
         
         plt.tight_layout()
-        plt.savefig(output_path / f'roc_curve_{dataset_name.lower().replace(" ", "_")}.png', 
+        plt.savefig(output_path / 'roc_curves_monte_carlo_cv.png', 
                    dpi=150, bbox_inches='tight')
         plt.close()
         
-        print(f"  • ROC curve saved (AUC = {roc_auc:.3f})")
+        print(f"  • Monte Carlo ROC curves saved")
         
-        # Also create a combined ROC curve showing both train and test if we have separate sets
-        if X_train is not X_test:
-            print("Generating combined ROC curve (Train vs Test)...")
-            
-            # Get train set predictions
-            y_pred_proba_train = model.predict_proba(X_train)[:, 1]
-            fpr_train, tpr_train, _ = roc_curve(y_train, y_pred_proba_train)
-            roc_auc_train = auc(fpr_train, tpr_train)
-            
-            plt.figure(figsize=(10, 8))
-            
-            # Plot both curves
-            plt.plot(fpr_train, tpr_train, color='#E63946', linewidth=2, 
-                    label=f'Train ROC (AUC = {roc_auc_train:.3f})')
-            plt.plot(fpr, tpr, color='#2E86AB', linewidth=2, 
-                    label=f'Test ROC (AUC = {roc_auc:.3f})')
-            
-            # Plot diagonal line
-            plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
-                    label='Random Classifier (AUC = 0.500)')
-            
-            # Styling
-            plt.xlim([0.0, 1.0])
-            plt.ylim([0.0, 1.05])
-            plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
-            plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
-            plt.title('ROC Curves Comparison - Train vs Test\nXGBoost Model Performance', 
-                     fontsize=14, pad=20)
-            plt.legend(loc="lower right", fontsize=11)
-            plt.grid(True, alpha=0.3)
-            
-            # Add sample sizes
-            train_cancer = y_train.sum()
-            train_no_cancer = (y_train == 0).sum()
-            test_cancer = y_test.sum()
-            test_no_cancer = (y_test == 0).sum()
-            
-            plt.text(0.6, 0.2, 
-                    f'Train: {len(y_train)} slides (C:{train_cancer}, NC:{train_no_cancer})\n'
-                    f'Test: {len(y_test)} slides (C:{test_cancer}, NC:{test_no_cancer})', 
-                    bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
-                    fontsize=10, transform=plt.gca().transAxes)
-            
-            plt.tight_layout()
-            plt.savefig(output_path / 'roc_curve_train_vs_test.png', 
-                       dpi=150, bbox_inches='tight')
-            plt.close()
-            
-            print(f"  • Combined ROC curve saved (Train AUC = {roc_auc_train:.3f}, Test AUC = {roc_auc:.3f})")
+        # Print summary statistics
+        print("\nMonte Carlo Cross-Validation Summary:")
+        for label, results in all_results.items():
+            print(f"  {label}: AUC = {results['mean_auc']:.3f} ± {results['std_auc']:.3f}")
         
     except Exception as e:
-        print(f"Error creating ROC curve: {e}")
+        print(f"Error creating Monte Carlo ROC curves: {e}")
         import traceback
         traceback.print_exc()
 
@@ -1332,7 +1283,7 @@ def perform_shap_analysis(df, output_dir):
                 plt.title(f'SHAP Waterfall: {case_name}\nSlide: {slide_name} | Prediction: {prediction:.3f} | Actual: {actual}', 
                          fontsize=12, pad=20)
                 plt.tight_layout()
-                plt.savefig(output_path / f'shap_waterfall_{case_name}.png', dpi=150, bbox_inches='tight')
+                plt.savefig(shap_output_path / f'shap_waterfall_{case_name}.png', dpi=150, bbox_inches='tight')
                 plt.close()
                 
             except Exception as waterfall_error:
@@ -1434,21 +1385,16 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
     print(f"Output files:")
     if args.univariate:
         print(f"  • univariate_analysis.csv - Fisher's exact test results")
-        print(f"  • volcano_plot_univariate.png - Volcano plot")
     if args.multivariate:
         print(f"  • multivariate_coefficients.csv - Logistic regression coefficients")
         print(f"  • multivariate_coefficients.png - Coefficient plot")
         if SHAP_AVAILABLE:
-            print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
             print(f"  • shap_clustered_global_force_plot_test_set.png - Clustered global SHAP force plot (test set)")
             print(f"  • shap_clustered_global_force_plot_all_data.png - Clustered global SHAP force plot (all data)")
-            print(f"  • roc_curve_test_set.png - ROC curve for test set performance")
-            print(f"  • roc_curve_train_vs_test.png - ROC curves comparison (train vs test)")
-            print(f"  • shap_waterfall_*.png - SHAP waterfall plots for extreme cases")
-            print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
+            print(f"  • roc_curves_monte_carlo_cv.png - ROC curves with Monte Carlo cross-validation")
+            print(f"  • shap_plots/ - Directory containing SHAP force and waterfall plots")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
-    print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
     print(f"  • slide_composition_heatmap.png - Slide composition heatmap (flipped)")
     print(f"  • slide_composition_matrix.csv - Slide composition data")
     print(f"  • diagnostic_composition_heatmap.png - Diagnostic composition heatmap (flipped)")
