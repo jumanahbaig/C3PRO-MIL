@@ -1305,11 +1305,11 @@ def perform_shap_analysis(df, output_dir):
                     try:
                         # Define parameter grid for hyperparameter optimization
                         param_grid = {
-                            'max_depth': [4, 5],
-                            'n_estimators': [200],
-                            'learning_rate': [0.1, 0.15],
-                            'subsample': [0.9, 1.0],
-                            'colsample_bytree': [0.9, 1.0]
+                            'max_depth': [3, 4, 5],
+                            'n_estimators': [100, 200],
+                            'learning_rate': [0.05, 0.1, 0.15],
+                            'subsample': [0.8, 0.9, 1.0],
+                            'colsample_bytree': [0.8, 0.9, 1.0]
                         }
                         
                         # Use GPU if available, fallback to CPU (modern syntax)
