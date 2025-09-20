@@ -1351,7 +1351,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
     # Save cross-tabulation data
     if crosstab_data is not None:
         crosstab_data[0].to_csv(output_path / 'cluster_proportions_by_diagnosis.csv')
-        crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
+        if crosstab_data[1] is not None:
+            crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
     
     # Create survival data Excel file
     if slide_composition_data is not None:
@@ -1418,8 +1419,8 @@ def main():
                        help='Perform multivariate analysis (logistic regression)')
     parser.add_argument('--alpha', type=float, default=0.05, 
                        help='Significance level (default: 0.05)')
-    parser.add_argument('--min-cluster-size', type=int, default=1000, 
-                       help='Minimum cluster size for multivariate analysis (default: 1000)')
+    parser.add_argument('--min-cluster-size', type=int, default=4500, 
+                       help='Minimum cluster size for multivariate analysis (default: 4500)')
     parser.add_argument('--clinical-file', default='data_clinical_outcomes.xlsx',
                        help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
     
