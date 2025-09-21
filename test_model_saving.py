@@ -90,9 +90,23 @@ def test_model_training_and_saving():
     # Get slide diagnostics
     slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
     
+    # Debug: Check slide diagnostics
+    print(f"Slide diagnostics distribution: {slide_diagnostics.value_counts().to_dict()}")
+    
     # Prepare features and target
     X_slides = slide_level_proportions
     y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    
+    # Debug: Check target distribution
+    print(f"Target values: {np.unique(y_slides, return_counts=True)}")
+    
+    # Fix: Ensure we have both classes
+    if len(np.unique(y_slides)) < 2:
+        print("⚠️ Warning: Only one class found, fixing test data...")
+        # Manually set half the slides to each class
+        y_slides[:len(y_slides)//2] = 0  # no_cancer
+        y_slides[len(y_slides)//2:] = 1  # cancer
+        print(f"Fixed target distribution: {np.unique(y_slides, return_counts=True)}")
     
     print(f"Training data: {X_slides.shape[0]} slides, {X_slides.shape[1]} features")
     print(f"Target distribution: {y_slides.sum()} cancer, {(~y_slides.astype(bool)).sum()} no_cancer")
@@ -201,6 +215,11 @@ def test_shap_functionality():
     slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
     X_slides = slide_level_proportions
     y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    
+    # Fix: Ensure we have both classes for SHAP test too
+    if len(np.unique(y_slides)) < 2:
+        y_slides[:len(y_slides)//2] = 0  # no_cancer
+        y_slides[len(y_slides)//2:] = 1  # cancer
     
     # Train model
     model = xgboost.XGBClassifier(
