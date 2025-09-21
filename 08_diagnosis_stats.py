@@ -4,6 +4,7 @@ Diagnosis Statistics Analysis
 
 Performs comprehensive statistical analysis of cluster-diagnosis associations using global clustering results.
 Includes both univariate and multivariate analysis with enhanced visualizations.
+Automatically creates survival data Excel file combining clinical outcomes with cluster proportions.
 
 Usage:
     # Univariate analysis only
@@ -18,10 +19,17 @@ Usage:
         --output-dir diagnosis_stats_results \
         --multivariate
     
-    # Both analyses
+    # Both analyses with custom clinical file
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
+        --univariate --multivariate \
+        --clinical-file path/to/clinical_data.xlsx
+    
+    # Analysis on projected tiles (from script 09)
+    python 08_diagnosis_stats.py \
+        --clustering-results tile_projection_results/projected_tiles.csv \
+        --output-dir diagnosis_stats_projected \
         --univariate --multivariate
 """
 
@@ -36,9 +44,17 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
 import traceback
-from itertools import combinations
 from collections import defaultdict
 warnings.filterwarnings("ignore")
+
+# Excel file handling
+try:
+    import openpyxl
+    EXCEL_AVAILABLE = True
+except ImportError:
+    EXCEL_AVAILABLE = False
+    print("Warning: openpyxl not available - Excel file creation will be skipped")
+    print("Install with: pip install openpyxl")
 
 # Statistical analysis
 try:
@@ -71,6 +87,93 @@ except ImportError:
     SHAP_AVAILABLE = False
     print("Warning: shap and xgboost not available - SHAP analysis will be skipped")
     print("Install with: pip install shap xgboost")
+
+# GPU data preparation with cuDF
+try:
+    import cudf
+    CUDF_AVAILABLE = True
+except ImportError:
+    CUDF_AVAILABLE = False
+    print("Info: cuDF not available - data preparation will use CPU")
+    print("Install with: conda install -c conda-forge cudf")
+
+# GPU detection and optimization
+def check_gpu_availability():
+    """Check GPU availability and XGBoost GPU support"""
+    gpu_info = {
+        'cuda_available': False,
+        'xgboost_gpu_support': False,
+        'gpu_memory': None,
+        'gpu_name': None
+    }
+    
+    # Check CUDA availability
+    try:
+        import subprocess
+        result = subprocess.run(['nvidia-smi'], capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            gpu_info['cuda_available'] = True
+            # Extract GPU info from nvidia-smi output
+            lines = result.stdout.split('\n')
+            for line in lines:
+                if 'GeForce' in line or 'Quadro' in line or 'Tesla' in line or 'RTX' in line or 'GTX' in line:
+                    gpu_info['gpu_name'] = line.split('|')[1].strip() if '|' in line else line.strip()
+                if 'MiB' in line and 'Memory' in line:
+                    gpu_info['gpu_memory'] = line.split('|')[2].strip() if '|' in line else line.strip()
+    except Exception as e:
+        print(f"CUDA check failed: {e}")
+    
+    # Check XGBoost GPU support
+    if SHAP_AVAILABLE:
+        try:
+            # Try to create a small XGBoost model with GPU (modern syntax)
+            test_model = xgboost.XGBClassifier(tree_method='hist', device='cuda', n_estimators=1, random_state=42)
+            # Create minimal test data
+            import numpy as np
+            X_test = np.random.rand(10, 5)
+            y_test = np.random.randint(0, 2, 10)
+            test_model.fit(X_test, y_test)
+            gpu_info['xgboost_gpu_support'] = True
+        except Exception as e:
+            gpu_info['xgboost_gpu_support'] = False
+    
+    return gpu_info
+
+def print_gpu_status():
+    """Print comprehensive GPU status"""
+    print("\n" + "="*60)
+    print("GPU ACCELERATION STATUS")
+    print("="*60)
+    
+    gpu_info = check_gpu_availability()
+    
+    if gpu_info['cuda_available']:
+        print(f"NVIDIA GPU detected: {gpu_info['gpu_name']}")
+        print(f"GPU Memory: {gpu_info['gpu_memory']}")
+    else:
+        print("No NVIDIA GPU detected or nvidia-smi not available")
+    
+    if gpu_info['xgboost_gpu_support']:
+        print("XGBoost GPU acceleration available")
+        print("Performance boost: 10x-50x faster training expected")
+    else:
+        print("XGBoost GPU acceleration not available")
+        print("To enable GPU acceleration:")
+        print("  conda install -c conda-forge py-xgboost-gpu")
+        print("  OR")
+        print("  pip uninstall xgboost && pip install xgboost")
+    
+    # Check cuDF availability
+    if CUDF_AVAILABLE:
+        print("cuDF available - GPU data preparation enabled")
+        print("End-to-end GPU pipeline: data prep + training")
+    else:
+        print("cuDF not available - data preparation on CPU")
+        print("To enable GPU data preparation:")
+        print("  conda install -c conda-forge cudf")
+    
+    print("="*60)
+    return gpu_info
 
 def extract_diagnostic_from_metadata(metadata):
     """Extract diagnostic category from metadata"""
@@ -119,6 +222,20 @@ def load_clustering_results(clustering_file):
     
     # Load main results
     df = pd.read_csv(clustering_path)
+    
+    # Handle different column names for cluster ID
+    cluster_id_col = None
+    if 'global_cluster_id' in df.columns:
+        cluster_id_col = 'global_cluster_id'
+    elif 'projected_global_cluster_id' in df.columns:
+        cluster_id_col = 'projected_global_cluster_id'
+        # Add compatibility column
+        df['global_cluster_id'] = df['projected_global_cluster_id']
+    else:
+        print("Error: No cluster ID column found. Expected 'global_cluster_id' or 'projected_global_cluster_id'")
+        print(f"Available columns: {list(df.columns)}")
+        sys.exit(1)
+    
     print(f"Loaded: {len(df):,} tiles with {df['global_cluster_id'].nunique()} clusters")
     
     # Extract diagnostic categories
@@ -257,41 +374,13 @@ def create_proportion_plot(df, output_dir):
                 dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Also create the inverse plot (diagnosis distribution by cluster)
-    plt.figure(figsize=(8, 10))
-    
-    # Calculate proportions the other way
-    crosstab_inv = pd.crosstab(df['global_cluster_id'], df['diagnostic_category'], normalize='index')
-    
-    # Sort by cancer proportion
-    crosstab_inv = crosstab_inv.sort_values('cancer', ascending=True)
-    
-    ax = crosstab_inv.plot(kind='barh', stacked=True, figsize=(8, 12), 
-                          color=['#c85450', '#5a8fc4'], width=0.8)
-    
-    plt.title('Diagnosis Distribution by Cluster\n(Proportion of each cluster by diagnosis)', 
-              fontsize=14, pad=20)
-    plt.xlabel('Proportion', fontsize=12)
-    plt.ylabel('Global Cluster ID', fontsize=12)
-    plt.legend(title='Diagnosis', bbox_to_anchor=(1.05, 1), loc='upper left')
-    
-    # Add cluster size annotations
-    cluster_sizes_dict = df['global_cluster_id'].value_counts().to_dict()
-    for i, cluster_id in enumerate(crosstab_inv.index):
-        cluster_size = cluster_sizes_dict[cluster_id]
-        plt.text(1.02, i, f'n={cluster_size}', ha='left', va='center', 
-                fontsize=8)
-    
-    plt.tight_layout()
-    plt.savefig(Path(output_dir) / 'diagnosis_proportions_by_cluster.png', 
-                dpi=150, bbox_inches='tight')
-    plt.close()
+    # Only keep the cluster proportions by diagnosis plot
     
     print("Proportion plots saved")
-    return crosstab, crosstab_inv
+    return crosstab, None
 
-def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
-    """Perform multivariate analysis for cluster combinations"""
+def perform_multivariate_analysis(df, min_cluster_size=4500, alpha=0.05):
+    """Perform multivariate analysis using logistic regression"""
     if not SKLEARN_AVAILABLE:
         print("Scikit-learn not available - skipping multivariate analysis")
         return None
@@ -354,74 +443,8 @@ def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
         direction = "cancer" if row['coefficient'] > 0 else "no_cancer"
         print(f"  • Cluster {int(row['cluster_id']):3d}: {row['coefficient']:+.3f} ({direction})")
     
-    # Test cluster combinations (pairs)
-    print("\nTesting cluster pair combinations...")
-    combination_results = []
-    
-    # Test all pairs of large clusters
-    for cluster1, cluster2 in combinations(large_clusters, 2):
-        # Create combined feature (both clusters)
-        combined_feature = ((df_mv['global_cluster_id'] == cluster1) | 
-                           (df_mv['global_cluster_id'] == cluster2)).astype(int)
-        
-        # Create contingency table
-        cancer_in_combo = sum(combined_feature & (y == 1))
-        no_cancer_in_combo = sum(combined_feature & (y == 0))
-        cancer_not_in_combo = sum((~combined_feature.astype(bool)) & (y == 1))
-        no_cancer_not_in_combo = sum((~combined_feature.astype(bool)) & (y == 0))
-        
-        if (cancer_in_combo + no_cancer_in_combo > 0 and 
-            cancer_not_in_combo + no_cancer_not_in_combo > 0):
-            
-            try:
-                odds_ratio, p_fisher = fisher_exact([[cancer_in_combo, no_cancer_in_combo],
-                                                   [cancer_not_in_combo, no_cancer_not_in_combo]])
-                
-                combo_cancer_prop = cancer_in_combo / (cancer_in_combo + no_cancer_in_combo)
-                overall_cancer_prop = y.mean()
-                
-                enriched_in = 'cancer' if combo_cancer_prop > overall_cancer_prop else 'no_cancer'
-                
-                combination_results.append({
-                    'cluster_1': cluster1,
-                    'cluster_2': cluster2,
-                    'combination': f"{cluster1}+{cluster2}",
-                    'combo_cancer': cancer_in_combo,
-                    'combo_no_cancer': no_cancer_in_combo,
-                    'combo_total': cancer_in_combo + no_cancer_in_combo,
-                    'combo_cancer_prop': combo_cancer_prop,
-                    'odds_ratio': odds_ratio,
-                    'p_fisher': p_fisher,
-                    'enriched_in': enriched_in,
-                    'significant': p_fisher < alpha
-                })
-                
-            except Exception as e:
-                print(f"Failed to test combination {cluster1}+{cluster2}: {e}")
-    
-    if combination_results:
-        combo_df = pd.DataFrame(combination_results)
-        
-        # Multiple testing correction
-        _, p_corrected, _, _ = multipletests(combo_df['p_fisher'], alpha=alpha, method='bonferroni')
-        combo_df['p_bonferroni'] = p_corrected
-        combo_df['significant_bonferroni'] = p_corrected < alpha
-        
-        n_significant = combo_df['significant'].sum()
-        n_significant_bonferroni = combo_df['significant_bonferroni'].sum()
-        
-        print(f"Combination results:")
-        print(f"  • Tested combinations: {len(combo_df)}")
-        print(f"  • Significant combinations (p < {alpha}): {n_significant}")
-        print(f"  • Significant after Bonferroni: {n_significant_bonferroni}")
-        
-        if n_significant_bonferroni > 0:
-            print("Top significant combinations:")
-            top_combos = combo_df[combo_df['significant_bonferroni']].sort_values('p_fisher').head(5)
-            for _, row in top_combos.iterrows():
-                print(f"  • {row['combination']}: OR={row['odds_ratio']:.2f}, p={row['p_fisher']:.2e} ({row['enriched_in']})")
-    else:
-        combo_df = None
+    # Cluster pair analysis removed
+    combo_df = None
     
     return {
         'logistic_regression': {
@@ -430,7 +453,6 @@ def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
             'model': lr,
             'scaler': scaler
         },
-        'combinations': combo_df,
         'large_clusters': large_clusters
     }
 
@@ -444,54 +466,6 @@ def create_univariate_visualizations(test_results, output_dir):
     # Ensure output directory exists
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    
-    # Volcano plot
-    plt.figure(figsize=(12, 8))
-    
-    valid_data = test_results[
-        (test_results['odds_ratio'].notna()) & 
-        (test_results['odds_ratio'] > 0)
-    ].copy()
-    
-    if len(valid_data) > 0:
-        # Handle infinite values for volcano plot
-        valid_data['odds_ratio_clean'] = valid_data['odds_ratio'].replace([np.inf, -np.inf], 1000)
-        # Cap extreme values for better visualization
-        valid_data['odds_ratio_clean'] = valid_data['odds_ratio_clean'].clip(upper=1000)
-        
-        x_values = np.log2(valid_data['odds_ratio_clean'])
-        y_values = -np.log10(valid_data['p_fisher'].clip(lower=1e-300))
-        
-        # Color by significance and enrichment
-        colors = []
-        for _, row in valid_data.iterrows():
-            if row['significant_bonferroni']:
-                if row['enriched_in'] == 'cancer':
-                    colors.append('#c85450')  # Red for cancer enriched
-                else:
-                    colors.append('#5a8fc4')  # Blue for no cancer enriched
-            else:
-                colors.append('#999999')  # Gray for non-significant
-        
-        plt.scatter(x_values, y_values, c=colors, s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
-        
-        # Significance thresholds
-        plt.axhline(y=-np.log10(0.05), color='red', linestyle='--', alpha=0.7, label='p = 0.05')
-        bonferroni_threshold = 0.05 / len(test_results)
-        plt.axhline(y=-np.log10(bonferroni_threshold), color='red', linestyle='-', alpha=0.7, 
-                   label=f'Bonferroni p = {bonferroni_threshold:.2e}')
-        plt.axvline(x=0, color='black', linestyle='-', alpha=0.3)
-        
-        plt.xlabel('log2(Odds Ratio) - capped at 1000\n← No Cancer enriched | Cancer enriched →')
-        plt.ylabel('-log10(p-value)')
-        plt.title('Volcano Plot: Cluster-Diagnosis Associations (Univariate)')
-        plt.grid(True, alpha=0.3)
-        plt.legend()
-        
-        plt.tight_layout()
-        plt.savefig(Path(output_dir) / 'volcano_plot_univariate.png', dpi=150, bbox_inches='tight')
-        plt.close()
-    
     
     print("Univariate visualizations saved")
 
@@ -527,60 +501,7 @@ def create_multivariate_visualizations(mv_results, output_dir):
     plt.savefig(Path(output_dir) / 'multivariate_coefficients.png', dpi=150, bbox_inches='tight')
     plt.close()
     
-    # Combination results if available
-    if mv_results['combinations'] is not None and not mv_results['combinations'].empty:
-        combo_df = mv_results['combinations']
-        
-        # --- NOUVELLE APPROCHE POUR LE GRAPHIQUE DES COMBINAISONS ---
-        # Au lieu de tracer la p-value, nous allons tracer la taille de l'effet (Odds Ratio)
-        # pour les combinaisons les plus significatives (après correction).
-        
-        # 1. Filtrer les combinaisons significatives après correction Bonferroni
-        significant_combos = combo_df[combo_df['significant_bonferroni']].copy()
-        
-        if not significant_combos.empty:
-            # 2. Gérer les OR infinis pour la visualisation
-            OR_max_display = 200  # Plafond pour une meilleure lisibilité
-            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio'].replace([np.inf, -np.inf], OR_max_display)
-            significant_combos['odds_ratio_display'] = significant_combos['odds_ratio_display'].clip(upper=OR_max_display)
-
-            # 3. Trier par taille de l'effet (Odds Ratio) pour trouver les plus impactantes
-            # On prend les 20 plus extrêmes (les plus élevées et les plus basses)
-            top_cancer = significant_combos.nlargest(10, 'odds_ratio_display')
-            top_no_cancer = significant_combos.nsmallest(10, 'odds_ratio_display')
-            top_combos = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio_display', ascending=True)
-            top_combos.drop_duplicates(inplace=True)
-
-            plt.figure(figsize=(12, max(6, len(top_combos) * 0.4)))
-            
-            y_positions = range(len(top_combos))
-            colors = ['#c85450' if enriched == 'cancer' else '#5a8fc4' 
-                      for enriched in top_combos['enriched_in']]
-            
-            plt.barh(y_positions, top_combos['odds_ratio_display'], color=colors, alpha=0.7, edgecolor='black')
-            plt.axvline(x=1, color='black', linestyle='--', alpha=0.7, label='OR = 1 (pas d\'effet)')
-            
-            plt.yticks(y_positions, top_combos['combination'])
-            plt.xlabel('Odds Ratio (échelle log, plafonné à 200 pour affichage)\n← Enrichi en "No Cancer" | Enrichi en "Cancer" →')
-            plt.ylabel('Combinaison de Clusters')
-            plt.title('Top Combinaisons de Clusters par Taille d\'Effet (Odds Ratio)')
-            plt.xscale('log')  # Une échelle log est parfaite pour les Odds Ratios
-            plt.grid(True, alpha=0.3, axis='x')
-            
-            # Ajouter une note sur le plafonnement si nécessaire
-            if (significant_combos['odds_ratio'] > OR_max_display).any():
-                plt.text(0.02, 0.98, f'Note: ORs plafonnés à {OR_max_display} pour la visualisation', 
-                        transform=plt.gca().transAxes, verticalalignment='top', 
-                        bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), fontsize=9)
-
-            plt.tight_layout()
-            plt.savefig(Path(output_dir) / 'cluster_combinations_by_effect_size.png', dpi=150, bbox_inches='tight')
-            plt.close()
-            print("  • Saved new plot: cluster_combinations_by_effect_size.png")
-        else:
-            print("No significant combinations found after Bonferroni correction to plot.")
-        
-    
+    # Cluster pair analysis removed - no combination plots
     print("Multivariate visualizations saved")
 
 def create_slide_composition_heatmap(df, output_dir):
@@ -770,6 +691,151 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     
     return diagnostic_cluster_props, difference
 
+def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_file='data_clinical_outcomes.xlsx'):
+    """Create survival data Excel file combining clinical data with cluster proportions"""
+    
+    if not EXCEL_AVAILABLE:
+        print("Warning: openpyxl not available - skipping survival data Excel creation")
+        return None
+    
+    print("Creating survival data Excel file...")
+    
+    # Ensure output directory exists
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Check if clinical file exists
+    clinical_path = Path(clinical_file)
+    if not clinical_path.exists():
+        print(f"Warning: Clinical outcomes file not found: {clinical_file}")
+        print("Creating survival data with cluster proportions only...")
+        
+        # Create survival data with only cluster proportions
+        survival_data = slide_composition_data.copy()
+        survival_data.reset_index(inplace=True)
+        
+        # Extract PATH_ID from slide_name by removing the suffix
+        survival_data['PATH_ID'] = survival_data['slide_name'].str.split('-').str[0]
+        
+        # Add empty clinical columns
+        survival_data['Gender'] = ''
+        survival_data['DOB'] = ''
+        survival_data['SURGERY_SPECIMEN'] = ''
+        survival_data['DATE_DIAGNOSIS'] = ''
+        
+        # Identify cluster columns from the slide composition data
+        cluster_cols = [col for col in survival_data.columns if col != 'PATH_ID' and str(col).isdigit()]
+        
+        # Reorder columns
+        clinical_cols = ['PATH_ID', 'Gender', 'DOB', 'SURGERY_SPECIMEN', 'DATE_DIAGNOSIS']
+        survival_data = survival_data[clinical_cols + cluster_cols]
+        
+    else:
+        try:
+            # Load clinical data
+            print(f"Loading clinical data from: {clinical_file}")
+            clinical_df = pd.read_excel(clinical_path)
+            
+            print(f"Clinical data columns: {list(clinical_df.columns)}")
+            print(f"Clinical data shape: {clinical_df.shape}")
+            
+            # Check if PATH_ID column exists (should be second column)
+            if len(clinical_df.columns) < 2:
+                print("Error: Clinical file must have at least 2 columns")
+                return None
+            
+            # Use second column as PATH_ID (index 1)
+            path_id_col = clinical_df.columns[1]
+            print(f"Using column '{path_id_col}' as PATH_ID")
+            
+            # Rename the PATH_ID column for consistency
+            clinical_df = clinical_df.rename(columns={path_id_col: 'PATH_ID'})
+            
+            # Standardize column names for compatibility
+            column_mapping = {
+                'GENDER': 'Gender',
+                'DOB': 'DOB',
+                'SURGERY_SPECIMEN': 'SURGERY_SPECIMEN',
+                'DATE_DIAGNOSIS': 'DATE_DIAGNOSIS'
+            }
+            
+            # Apply column mapping for existing columns
+            for old_name, new_name in column_mapping.items():
+                if old_name in clinical_df.columns:
+                    clinical_df = clinical_df.rename(columns={old_name: new_name})
+            
+            # Get cluster composition data
+            slide_composition_df = slide_composition_data.copy()
+            slide_composition_df.reset_index(inplace=True)
+            
+            # Extract PATH_ID from slide_name by removing the suffix (e.g., "22HI050183-1-A02-1" -> "22HI050183")
+            slide_composition_df['PATH_ID'] = slide_composition_df['slide_name'].str.split('-').str[0]
+            
+            print(f"Slide composition data shape: {slide_composition_df.shape}")
+            print(f"Slide composition columns: {list(slide_composition_df.columns)}")
+            
+            # Merge clinical data with cluster proportions
+            survival_data = clinical_df.merge(slide_composition_df, on='PATH_ID', how='left')
+            
+            print(f"Merged data shape: {survival_data.shape}")
+            
+            # Fill missing cluster proportions with 0
+            cluster_cols = [col for col in slide_composition_df.columns if col != 'PATH_ID']
+            for col in cluster_cols:
+                survival_data[col] = survival_data[col].fillna(0)
+            
+            print(f"Added {len(cluster_cols)} cluster columns to clinical data")
+            
+        except Exception as e:
+            print(f"Error loading clinical data: {e}")
+            print("Creating survival data with cluster proportions only...")
+            
+            # Fallback: create survival data with only cluster proportions
+            survival_data = slide_composition_data.copy()
+            survival_data.reset_index(inplace=True)
+            survival_data.rename(columns={'slide_name': 'PATH_ID'}, inplace=True)
+            
+            # Add empty clinical columns
+            survival_data['Gender'] = ''
+            survival_data['DOB'] = ''
+            survival_data['SURGERY_SPECIMEN'] = ''
+            survival_data['DATE_DIAGNOSIS'] = ''
+    
+    # Keep all original clinical columns + add cluster columns
+    # Cluster columns are the numeric columns from slide composition
+    cluster_cols = [col for col in survival_data.columns if str(col).isdigit()]
+    
+    print(f"Final data: {len(survival_data)} patients, {len(cluster_cols)} cluster columns")
+    print(f"Cluster range: {min([int(c) for c in cluster_cols])} to {max([int(c) for c in cluster_cols])}")
+    
+    # Sort cluster columns numerically
+    cluster_cols_sorted = sorted(cluster_cols, key=lambda x: int(x))
+    
+    # Rename cluster columns to Cluster1, Cluster2, etc.
+    cluster_rename_dict = {}
+    for i, col in enumerate(cluster_cols_sorted):
+        cluster_rename_dict[col] = f'Cluster{i+1}'
+    
+    survival_data = survival_data.rename(columns=cluster_rename_dict)
+    
+    # Save to Excel
+    excel_path = output_path / 'survival_data.xlsx'
+    survival_data.to_excel(excel_path, index=False)
+    
+    print(f"Survival data Excel file saved: {excel_path}")
+    print(f"Shape: {survival_data.shape}")
+    print(f"Columns: {list(survival_data.columns)}")
+    
+    # Print summary statistics
+    cluster_cols_final = [col for col in survival_data.columns if col.startswith('Cluster')]
+    print(f"Cluster columns: {len(cluster_cols_final)}")
+    
+    # Show sample of data
+    print("\nSample of survival data:")
+    print(survival_data.head())
+    
+    return survival_data
+
 def perform_shap_analysis(df, output_dir):
     """
     Agrège les données par lame, entraîne un modèle XGBoost, et génère des plots SHAP.
@@ -781,24 +847,64 @@ def perform_shap_analysis(df, output_dir):
     print("\nPerforming SHAP analysis at the slide level...")
     
     # 1. Agréger les données : Créer une matrice où chaque ligne est une lame
-    # On compte le nombre de tuiles de chaque cluster pour chaque lame
-    slide_level_counts = df.pivot_table(index='slide_name', 
-                                        columns='global_cluster_id', 
-                                        aggfunc='size', 
-                                        fill_value=0)
-    
-    # Normaliser pour obtenir des proportions (robustesse)
-    slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
-    
-    # Convert column names to strings for SHAP compatibility
-    slide_level_proportions.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions.columns]
-    
-    # Obtenir le diagnostic pour chaque lame
-    slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
-    
-    # Aligner les données
-    X_slides = slide_level_proportions
-    y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    # Use GPU acceleration if available
+    if CUDF_AVAILABLE:
+        try:
+            # Convert to cuDF for GPU operations with proper data types
+            df_gpu = cudf.from_pandas(df)
+            
+            # Ensure proper data types for pivot table operations
+            df_gpu['slide_name'] = df_gpu['slide_name'].astype('str')
+            df_gpu['global_cluster_id'] = df_gpu['global_cluster_id'].astype('int32')
+            df_gpu['diagnostic_category'] = df_gpu['diagnostic_category'].astype('str')
+            
+            # Create pivot table on GPU using crosstab for better cuDF compatibility
+            slide_level_counts_gpu = cudf.crosstab(df_gpu['slide_name'], df_gpu['global_cluster_id'])
+            
+            # Normalize using pandas (cuDF limitation workaround)
+            slide_level_counts_pandas = slide_level_counts_gpu.to_pandas()
+            slide_level_proportions_pandas = slide_level_counts_pandas.div(slide_level_counts_pandas.sum(axis=1), axis=0)
+            slide_level_proportions_gpu = cudf.from_pandas(slide_level_proportions_pandas)
+            
+            # Convert column names to strings for SHAP compatibility
+            slide_level_proportions_gpu.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions_gpu.columns]
+            
+            # Get diagnostics on GPU
+            slide_diagnostics_gpu = df_gpu.groupby('slide_name')['diagnostic_category'].first()
+            
+            # Align data
+            X_slides = slide_level_proportions_gpu
+            y_slides = (slide_diagnostics_gpu[X_slides.index] == 'cancer').astype(int)
+            
+        except Exception as e:
+            print(f"GPU data preparation failed ({e}), falling back to CPU...")
+            # Fallback to CPU
+            slide_level_counts = df.pivot_table(index='slide_name', 
+                                                columns='global_cluster_id', 
+                                                aggfunc='size', 
+                                                fill_value=0)
+            
+            slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
+            slide_level_proportions.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions.columns]
+            
+            slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
+            
+            X_slides = slide_level_proportions
+            y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    else:
+        # CPU version
+        slide_level_counts = df.pivot_table(index='slide_name', 
+                                            columns='global_cluster_id', 
+                                            aggfunc='size', 
+                                            fill_value=0)
+        
+        slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
+        slide_level_proportions.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions.columns]
+        
+        slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
+        
+        X_slides = slide_level_proportions
+        y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
     
     print(f"Aggregated data: {X_slides.shape[0]} slides, {X_slides.shape[1]} cluster features.")
     
@@ -814,71 +920,200 @@ def perform_shap_analysis(df, output_dir):
     # --- SÉPARATION DES DONNÉES ---
     # On sépare les lames en un ensemble d'entraînement et un de test
     # stratify=y_slides est important pour garder la même proportion de cancer/no_cancer dans les deux sets
-    from sklearn.model_selection import train_test_split
     
-    # Check if we have enough samples for stratified split (minimum 2 per class)
-    if cancer_count < 4 or no_cancer_count < 4:
-        print("Not enough samples for stratified train/test split - using all data (no split)")
-        X_train, X_test = X_slides, X_slides
-        y_train, y_test = y_slides, y_slides
-        print(f"Using all {X_slides.shape[0]} slides (no train/test split due to small sample size)")
-    else:
-        X_train, X_test, y_train, y_test = train_test_split(
-            X_slides, y_slides, 
-            test_size=0.2,
-            random_state=42,     # Pour la reproductibilité
-            stratify=y_slides    # Garde la même proportion cancer/no_cancer
-        )
+    # GPU-FIRST APPROACH: Keep cuDF objects as long as possible
+    if CUDF_AVAILABLE and isinstance(X_slides, cudf.DataFrame):
+        print("Using GPU-accelerated data preparation with cuDF")
         
-        print(f"Training set: {X_train.shape[0]} slides (Cancer: {y_train.sum()}, No cancer: {(y_train == 0).sum()})")
-        print(f"Test set:     {X_test.shape[0]} slides (Cancer: {y_test.sum()}, No cancer: {(y_test == 0).sum()})")
+        # Create indices for train/test split
+        n_samples = len(X_slides)
+        indices = cudf.Series(range(n_samples))
+        
+        # Check if we have enough samples for stratified split (minimum 2 per class)
+        if cancer_count < 4 or no_cancer_count < 4:
+            print("Not enough samples for stratified train/test split - using all data (no split)")
+            X_train_gpu = X_slides
+            X_test_gpu = X_slides
+            y_train_gpu = y_slides
+            y_test_gpu = y_slides
+            train_indices = test_indices = indices
+            print(f"Using all {n_samples} slides (no train/test split due to small sample size)")
+        else:
+            # Manual stratified split on GPU using cuDF
+            print("Performing stratified train/test split on GPU...")
+            
+            # Get cancer and no_cancer indices
+            cancer_mask = y_slides == 1
+            no_cancer_mask = y_slides == 0
+            
+            cancer_indices = indices[cancer_mask]
+            no_cancer_indices = indices[no_cancer_mask]
+            
+            # Split each class separately
+            n_cancer_train = int(len(cancer_indices) * 0.8)
+            n_no_cancer_train = int(len(no_cancer_indices) * 0.8)
+            
+            # Shuffle indices (cuDF doesn't have random_state, so we use numpy for reproducibility)
+            np.random.seed(42)
+            cancer_indices_shuffled = cancer_indices.to_pandas().values
+            no_cancer_indices_shuffled = no_cancer_indices.to_pandas().values
+            
+            np.random.shuffle(cancer_indices_shuffled)
+            np.random.shuffle(no_cancer_indices_shuffled)
+            
+            # Create train/test splits
+            cancer_train_indices = cancer_indices_shuffled[:n_cancer_train]
+            cancer_test_indices = cancer_indices_shuffled[n_cancer_train:]
+            
+            no_cancer_train_indices = no_cancer_indices_shuffled[:n_no_cancer_train]
+            no_cancer_test_indices = no_cancer_indices_shuffled[n_no_cancer_train:]
+            
+            # Combine indices
+            train_indices = np.concatenate([cancer_train_indices, no_cancer_train_indices])
+            test_indices = np.concatenate([cancer_test_indices, no_cancer_test_indices])
+            
+            # Convert back to cuDF Series
+            train_indices = cudf.Series(train_indices)
+            test_indices = cudf.Series(test_indices)
+            
+            # Create train/test sets
+            X_train_gpu = X_slides.iloc[train_indices]
+            X_test_gpu = X_slides.iloc[test_indices]
+            y_train_gpu = y_slides.iloc[train_indices]
+            y_test_gpu = y_slides.iloc[test_indices]
+            
+            print(f"Training set: {len(X_train_gpu)} slides (Cancer: {y_train_gpu.sum()}, No cancer: {(y_train_gpu == 0).sum()})")
+            print(f"Test set:     {len(X_test_gpu)} slides (Cancer: {y_test_gpu.sum()}, No cancer: {(y_test_gpu == 0).sum()})")
+        
+        # Convert to NumPy only for XGBoost training (XGBoost can handle cuDF directly)
+        X_train_numpy = X_train_gpu.to_pandas().values
+        X_test_numpy = X_test_gpu.to_pandas().values
+        y_train_numpy = y_train_gpu.to_pandas().values
+        y_test_numpy = y_test_gpu.to_pandas().values
+        
+        # Keep GPU objects for later use
+        X_slides_gpu = X_slides
+        y_slides_gpu = y_slides
+        
+    else:
+        # CPU fallback
+        print("Using CPU data preparation with pandas")
+        from sklearn.model_selection import train_test_split
+        
+        # Convert to NumPy arrays for train_test_split
+        X_slides_numpy = X_slides.values if hasattr(X_slides, 'values') else X_slides
+        y_slides_numpy = y_slides.values if hasattr(y_slides, 'values') else y_slides
+        
+        # Check if we have enough samples for stratified split (minimum 2 per class)
+        if cancer_count < 4 or no_cancer_count < 4:
+            print("Not enough samples for stratified train/test split - using all data (no split)")
+            X_train_numpy, X_test_numpy = X_slides_numpy, X_slides_numpy
+            y_train_numpy, y_test_numpy = y_slides_numpy, y_slides_numpy
+            train_indices = test_indices = np.arange(len(X_slides_numpy))
+            print(f"Using all {X_slides_numpy.shape[0]} slides (no train/test split due to small sample size)")
+        else:
+            # Get indices for proper mapping back to original data
+            indices = np.arange(len(X_slides_numpy))
+            X_train_numpy, X_test_numpy, y_train_numpy, y_test_numpy, train_indices, test_indices = train_test_split(
+                X_slides_numpy, y_slides_numpy, indices,
+                test_size=0.2,
+                random_state=42,     # Pour la reproductibilité
+                stratify=y_slides_numpy    # Garde la même proportion cancer/no_cancer
+            )
+            
+            print(f"Training set: {X_train_numpy.shape[0]} slides (Cancer: {y_train_numpy.sum()}, No cancer: {(y_train_numpy == 0).sum()})")
+            print(f"Test set:     {X_test_numpy.shape[0]} slides (Cancer: {y_test_numpy.sum()}, No cancer: {(y_test_numpy == 0).sum()})")
+        
+        # Set GPU objects to None for CPU mode
+        X_slides_gpu = None
+        y_slides_gpu = None
+        X_train_gpu = None
+        X_test_gpu = None
+        y_train_gpu = None
+        y_test_gpu = None
 
     # 2. Entraîner un modèle XGBoost UNIQUEMENT sur le set d'entraînement
     try:
+        # Check GPU availability first
+        gpu_info = check_gpu_availability()
+        
         # Try GPU acceleration first, fallback to CPU if GPU not available
-        try:
-            print("Attempting to use GPU for XGBoost training...")
+        if gpu_info['xgboost_gpu_support'] and X_slides_gpu is not None:
+            print("Training XGBoost model on GPU with cuDF data...")
+            import time
+            start_time = time.time()
+            
             model = xgboost.XGBClassifier(
-                tree_method='gpu_hist',  # GPU acceleration
+                tree_method='hist',  # Modern GPU syntax
+                device='cuda',  # Specify GPU device
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42, 
                 n_estimators=250,
                 learning_rate=0.01,
-                max_depth=4
+                max_depth=4,
+                # GPU-optimized parameters
+                subsample=0.8,  # GPU performs better with subsampling
+                colsample_bytree=0.8,  # Feature subsampling for GPU efficiency
+                reg_alpha=0.1,  # L1 regularization
+                reg_lambda=1.0,  # L2 regularization
+                # Modern GPU optimizations
+                enable_categorical=False  # Disable categorical features for better GPU performance
             )
-            model.fit(X_train, y_train)  # <- Utilise X_train, y_train
-            print("XGBoost trained successfully on GPU")
-        except Exception as gpu_error:
-            print(f"GPU training failed ({gpu_error}), falling back to CPU...")
+            # Use GPU data directly - XGBoost supports cuDF
+            model.fit(X_train_gpu, y_train_gpu)
+            training_time = time.time() - start_time
+            print(f"XGBoost trained successfully on GPU with cuDF data in {training_time:.2f} seconds")
+        else:
+            print("Training XGBoost model on CPU...")
+            import time
+            start_time = time.time()
+            
             model = xgboost.XGBClassifier(
+                tree_method='hist',  # CPU-optimized method
+                device='cpu',  # Explicitly specify CPU
                 use_label_encoder=False, 
                 eval_metric='logloss', 
                 random_state=42,
                 learning_rate=0.01,
                 n_estimators=250,
-                max_depth=4
+                max_depth=4,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                reg_alpha=0.1,
+                reg_lambda=1.0
             )
-            model.fit(X_train, y_train)  # <- Utilise X_train, y_train
-            print("XGBoost trained successfully on CPU")
+            model.fit(X_train_numpy, y_train_numpy)
+            training_time = time.time() - start_time
+            print(f"XGBoost trained successfully on CPU in {training_time:.2f} seconds")
         
         # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
-        if X_train is not X_test:  # Only if we actually have a separate test set
-            y_pred_proba_test = model.predict_proba(X_test)[:, 1]
-            auc_score_test = roc_auc_score(y_test, y_pred_proba_test)
+        if X_train_numpy is not X_test_numpy:  # Only if we actually have a separate test set
+            # Use GPU data if available, otherwise use NumPy arrays
+            if X_test_gpu is not None and gpu_info['xgboost_gpu_support']:
+                # Use GPU data directly
+                y_pred_proba_test = model.predict_proba(X_test_gpu)[:, 1]
+                y_pred_proba_train = model.predict_proba(X_train_gpu)[:, 1]
+            else:
+                # CPU fallback - use NumPy arrays
+                y_pred_proba_test = model.predict_proba(X_test_numpy)[:, 1]
+                y_pred_proba_train = model.predict_proba(X_train_numpy)[:, 1]
+            
+            auc_score_test = roc_auc_score(y_test_numpy, y_pred_proba_test)
             print(f"XGBoost model AUC on TEST set: {auc_score_test:.3f}")  # <- C'est cette métrique qui compte !
             
-            # Also show training performance for comparison
-            y_pred_proba_train = model.predict_proba(X_train)[:, 1]
-            auc_score_train = roc_auc_score(y_train, y_pred_proba_train)
+            auc_score_train = roc_auc_score(y_train_numpy, y_pred_proba_train)
             print(f"XGBoost model AUC on TRAIN set: {auc_score_train:.3f} (for comparison)")
             
             auc_score = auc_score_test  # Use test AUC as the main metric
         else:
             # Fallback when no split was possible
-            y_pred_proba = model.predict_proba(X_slides)[:, 1]
-            auc_score = roc_auc_score(y_slides, y_pred_proba)
+            if X_slides_gpu is not None and gpu_info['xgboost_gpu_support']:
+                y_pred_proba = model.predict_proba(X_slides_gpu)[:, 1]
+            else:
+                y_pred_proba = model.predict_proba(X_slides_numpy)[:, 1]
+            auc_score = roc_auc_score(y_slides_numpy, y_pred_proba)
             print(f"XGBoost model AUC (no train/test split): {auc_score:.3f}")
         
     except Exception as e:
@@ -890,18 +1125,39 @@ def perform_shap_analysis(df, output_dir):
     # comment le modèle généralise
     try:
         explainer = shap.TreeExplainer(model)
-        if X_train is not X_test:
-            shap_values = explainer(X_test)
-            print(f"SHAP values computed successfully on test set ({X_test.shape[0]} slides)")
+        if X_train_numpy is not X_test_numpy:
+            # Convert GPU data to pandas DataFrame for SHAP analysis
+            if X_test_gpu is not None:
+                # Use GPU data converted to pandas
+                X_test_df = X_test_gpu.to_pandas()
+                y_test_series = y_test_gpu.to_pandas()
+            else:
+                # Use CPU data
+                test_slide_names = X_slides.index[test_indices] if hasattr(X_slides, 'index') else range(len(X_test_numpy))
+                X_test_df = pd.DataFrame(X_test_numpy, columns=X_slides.columns, index=test_slide_names)
+                y_test_series = pd.Series(y_test_numpy, index=X_test_df.index)
+            
+            shap_values = explainer(X_test_df)
+            print(f"SHAP values computed successfully on test set ({X_test_df.shape[0]} slides)")
             # Use test set for analysis
-            X_analysis = X_test
-            y_analysis = y_test
+            X_analysis = X_test_df
+            y_analysis = y_test_series
         else:
-            shap_values = explainer(X_slides)
+            # Convert GPU data to pandas DataFrame for SHAP analysis
+            if X_slides_gpu is not None:
+                # Use GPU data converted to pandas
+                X_slides_df = X_slides_gpu.to_pandas()
+                y_slides_series = y_slides_gpu.to_pandas()
+            else:
+                # Use CPU data
+                X_slides_df = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index)
+                y_slides_series = pd.Series(y_slides_numpy, index=X_slides_df.index)
+            
+            shap_values = explainer(X_slides_df)
             print("SHAP values computed successfully on all data (no train/test split)")
             # Use all data for analysis
-            X_analysis = X_slides
-            y_analysis = y_slides
+            X_analysis = X_slides_df
+            y_analysis = y_slides_series
     except Exception as e:
         print(f"Error computing SHAP values: {e}")
         return None
@@ -910,18 +1166,11 @@ def perform_shap_analysis(df, output_dir):
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    # --- GRAPHIQUE 1 : Le Summary Plot (Vue d'ensemble globale) ---
-    print("Generating SHAP summary plot...")
-    try:
-        plt.figure(figsize=(12, 8))
-        shap.summary_plot(shap_values, X_analysis, show=False, max_display=20)
-        plt.tight_layout()
-        plt.savefig(output_path / 'shap_summary_plot.png', dpi=150, bbox_inches='tight')
-        plt.close()
-        print("  • SHAP summary plot saved")
-    except Exception as e:
-        print(f"Error creating SHAP summary plot: {e}")
+    # Create subdirectory for SHAP plots
+    shap_output_path = output_path / 'shap_plots'
+    shap_output_path.mkdir(parents=True, exist_ok=True)
     
+    # SHAP summary plot removed
     # --- GRAPHIQUE 2 : Le Force Plot (Un graphique par patient) ---
     print("Generating SHAP force plots for example slides...")
     
@@ -949,7 +1198,7 @@ def perform_shap_analysis(df, output_dir):
                 
                 # Clean slide name for filename
                 clean_slide_name = slide_name.replace('/', '_').replace('\\', '_').replace(' ', '_')
-                plt.savefig(output_path / f'shap_force_plot_{clean_slide_name}_{diagnosis}.png', 
+                plt.savefig(shap_output_path / f'shap_force_plot_{clean_slide_name}_{diagnosis}.png', 
                            dpi=150, bbox_inches='tight')
                 plt.close()
                 
@@ -1097,13 +1346,22 @@ def perform_shap_analysis(df, output_dir):
     
     try:
         # 1. Create force plot for TEST SET (if we have a separate test set)
-        if X_train is not X_test:
+        if X_train_numpy is not X_test_numpy:
             create_clustered_force_plot(shap_values, X_analysis, y_analysis, "Test Set", "test_set")
             
             # 2. Create force plot for ALL DATA (compute SHAP for entire dataset)
             print("  Computing SHAP values for entire dataset...")
-            shap_values_all = explainer(X_slides)
-            create_clustered_force_plot(shap_values_all, X_slides, y_slides, "All Data", "all_data")
+            if X_slides_gpu is not None:
+                # Use GPU data converted to pandas
+                X_slides_df_all = X_slides_gpu.to_pandas()
+                y_slides_series_all = y_slides_gpu.to_pandas()
+            else:
+                # Use CPU data
+                X_slides_df_all = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index)
+                y_slides_series_all = pd.Series(y_slides_numpy, index=X_slides_df_all.index)
+            
+            shap_values_all = explainer(X_slides_df_all)
+            create_clustered_force_plot(shap_values_all, X_slides_df_all, y_slides_series_all, "All Data", "all_data")
         else:
             # If no split was made, just create one plot
             create_clustered_force_plot(shap_values, X_analysis, y_analysis, "All Data (No Split)", "all_data")
@@ -1113,7 +1371,228 @@ def perform_shap_analysis(df, output_dir):
         import traceback
         traceback.print_exc()
     
-    # --- GRAPHIQUE 5 : SHAP Waterfall Plots for Extreme Cases ---
+    # --- GRAPHIQUE 5 : ROC Curves with Monte Carlo Cross-Validation ---
+    print("Generating ROC curves with Monte Carlo cross-validation...")
+    try:
+        from sklearn.metrics import roc_curve, auc
+        from sklearn.model_selection import StratifiedKFold, GridSearchCV
+        
+        # Prepare data for cross-validation - use GPU data if available
+        if X_slides_gpu is not None:
+            X_cv = X_slides_gpu.to_pandas().values
+            y_cv = y_slides_gpu.to_pandas().values
+        else:
+            X_cv = X_slides_numpy
+            y_cv = y_slides_numpy
+        
+        # Monte Carlo Cross-Validation parameters
+        n_splits = 10
+        n_iterations = 10
+        training_ratios = [1.0, 0.75, 0.5]  # 100%, 75%, 50%
+        colors = ['#DC143C', '#4169E1', '#2E8B57']  # Red, Blue, Green
+        labels = ['100% training', '75% training', '50% training']
+        
+        plt.figure(figsize=(12, 10))
+        
+        # Plot diagonal line (random classifier)
+        plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
+                label='Random Classifier (AUC = 0.500)')
+        
+        all_results = {}
+        best_params_summary = {}
+        
+        for ratio_idx, (ratio, color, label) in enumerate(zip(training_ratios, colors, labels)):
+            print(f"  Processing {label}...")
+            
+            auc_scores = []
+            all_tprs = []
+            all_fprs = []
+            base_fpr = np.linspace(0, 1, 101)
+            best_params_list = []
+            
+            for iteration in range(n_iterations):
+                # Stratified K-Fold
+                skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42 + iteration)
+                
+                fold_tprs = []
+                fold_fprs = []
+                fold_aucs = []
+                
+                for fold, (train_idx, test_idx) in enumerate(skf.split(X_cv, y_cv)):
+                    # Apply training ratio
+                    n_train_samples = int(len(train_idx) * ratio)
+                    train_idx_subset = np.random.choice(train_idx, n_train_samples, replace=False)
+                    
+                    X_train_fold = X_cv[train_idx_subset]
+                    y_train_fold = y_cv[train_idx_subset]
+                    X_test_fold = X_cv[test_idx]
+                    y_test_fold = y_cv[test_idx]
+                    
+                    # Train model with hyperparameter optimization
+                    try:
+                        # Define parameter grid for hyperparameter optimization
+                        param_grid = {
+                            'max_depth': [3, 4, 5],
+                            'n_estimators': [100, 200],
+                            'learning_rate': [0.05, 0.1, 0.15],
+                            'subsample': [0.8, 0.9, 1.0],
+                            'colsample_bytree': [0.8, 0.9, 1.0]
+                        }
+                        
+                        # Use GPU if available, fallback to CPU (modern syntax)
+                        # Check GPU availability once at the beginning
+                        if gpu_info['xgboost_gpu_support']:
+                            base_model = xgboost.XGBClassifier(
+                                tree_method='hist',
+                                device='cuda',
+                                use_label_encoder=False,
+                                eval_metric='logloss',
+                                random_state=42,
+                                enable_categorical=False
+                            )
+                        else:
+                            base_model = xgboost.XGBClassifier(
+                                tree_method='hist',
+                                device='cpu',
+                                use_label_encoder=False,
+                                eval_metric='logloss',
+                                random_state=42
+                            )
+                        
+                        # Nested cross-validation: optimize hyperparameters on training fold
+                        # Use 3-fold CV for hyperparameter search (smaller than outer CV)
+                        inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
+                        
+                        grid_search = GridSearchCV(
+                            base_model, 
+                            param_grid, 
+                            cv=inner_cv, 
+                            scoring='roc_auc',
+                            n_jobs=1,  # Avoid parallelization issues
+                            verbose=0
+                        )
+                        
+                        # Fit hyperparameter optimization on training fold only
+                        grid_search.fit(X_train_fold, y_train_fold)
+                        
+                        # Get the best model from hyperparameter optimization
+                        fold_model = grid_search.best_estimator_
+                        
+                        # Predict probabilities - convert to GPU format if needed
+                        if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
+                            X_test_fold_gpu = cudf.DataFrame(X_test_fold)
+                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold_gpu)[:, 1]
+                        else:
+                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
+                        
+                        # Calculate ROC curve
+                        fpr, tpr, _ = roc_curve(y_test_fold, y_pred_proba_fold)
+                        fold_auc = auc(fpr, tpr)
+                        
+                        # Interpolate to common FPR points
+                        tpr_interp = np.interp(base_fpr, fpr, tpr)
+                        tpr_interp[0] = 0.0
+                        
+                        fold_tprs.append(tpr_interp)
+                        fold_fprs.append(fpr)
+                        fold_aucs.append(fold_auc)
+                        
+                        # Store best parameters for this fold
+                        best_params_list.append(grid_search.best_params_)
+                        
+                    except Exception as e:
+                        print(f"    Error in fold {fold}, iteration {iteration}: {e}")
+                        continue
+                
+                if fold_aucs:
+                    # Average across folds for this iteration
+                    mean_tpr = np.mean(fold_tprs, axis=0)
+                    mean_auc = np.mean(fold_aucs)
+                    auc_scores.append(mean_auc)
+                    all_tprs.append(mean_tpr)
+                    all_fprs.append(base_fpr)
+            
+            if auc_scores:
+                # Calculate statistics across iterations
+                mean_auc = np.mean(auc_scores)
+                std_auc = np.std(auc_scores)
+                mean_tpr = np.mean(all_tprs, axis=0)
+                std_tpr = np.std(all_tprs, axis=0)
+                
+                # Plot mean ROC curve
+                plt.plot(base_fpr, mean_tpr, color=color, linewidth=2,
+                        label=f'{label} (AUC = {mean_auc:.3f} ± {std_auc:.3f})')
+                
+                # Plot confidence band
+                tpr_upper = np.minimum(mean_tpr + std_tpr, 1)
+                tpr_lower = np.maximum(mean_tpr - std_tpr, 0)
+                plt.fill_between(base_fpr, tpr_lower, tpr_upper, color=color, alpha=0.2)
+                
+                # Analyze best parameters
+                if best_params_list:
+                    # Find most frequent parameter combinations
+                    param_counts = {}
+                    for params in best_params_list:
+                        param_key = tuple(sorted(params.items()))
+                        param_counts[param_key] = param_counts.get(param_key, 0) + 1
+                    
+                    most_common_params = max(param_counts.items(), key=lambda x: x[1])
+                    best_params_summary[label] = {
+                        'most_common': dict(most_common_params[0]),
+                        'frequency': most_common_params[1],
+                        'total_folds': len(best_params_list)
+                    }
+                
+                all_results[label] = {
+                    'mean_auc': mean_auc,
+                    'std_auc': std_auc,
+                    'auc_scores': auc_scores
+                }
+                
+                print(f"    {label}: AUC = {mean_auc:.3f} ± {std_auc:.3f}")
+        
+        # Styling
+        plt.xlim([0.0, 1.0])
+        plt.ylim([0.0, 1.05])
+        plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
+        plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
+        plt.title('ROC Curves: Monte Carlo Cross-Validation\n(Mean test AUC ± std from 10-fold MC-CV; confidence band shows ±1 std)', 
+                 fontsize=14, pad=20)
+        plt.legend(loc="lower right", fontsize=11)
+        plt.grid(True, alpha=0.3)
+        
+        # Add sample information
+        cancer_count = y_slides.sum()
+        no_cancer_count = (y_slides == 0).sum()
+        plt.text(0.6, 0.2, f'Total slides: {len(y_slides)}\nCancer: {cancer_count}, No cancer: {no_cancer_count}', 
+                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
+                fontsize=10, transform=plt.gca().transAxes)
+        
+        plt.tight_layout()
+        plt.savefig(output_path / 'roc_curves_monte_carlo_cv.png', 
+                   dpi=150, bbox_inches='tight')
+        plt.close()
+        
+        print(f"  • Monte Carlo ROC curves saved")
+        
+        # Print summary statistics
+        print("\nMonte Carlo Cross-Validation Summary:")
+        for label, results in all_results.items():
+            print(f"  {label}: AUC = {results['mean_auc']:.3f} ± {results['std_auc']:.3f}")
+        
+        # Print hyperparameter optimization summary
+        print("\nHyperparameter Optimization Summary:")
+        for label, param_info in best_params_summary.items():
+            print(f"  {label}:")
+            print(f"    Most common params: {param_info['most_common']}")
+            print(f"    Frequency: {param_info['frequency']}/{param_info['total_folds']} folds")
+        
+    except Exception as e:
+        print(f"Error creating Monte Carlo ROC curves: {e}")
+        import traceback
+        traceback.print_exc()
+
+    # --- GRAPHIQUE 6 : SHAP Waterfall Plots for Extreme Cases ---
     print("Generating SHAP waterfall plots for extreme prediction cases...")
     try:
         # Get predictions to find most extreme cases
@@ -1151,7 +1630,7 @@ def perform_shap_analysis(df, output_dir):
                 plt.title(f'SHAP Waterfall: {case_name}\nSlide: {slide_name} | Prediction: {prediction:.3f} | Actual: {actual}', 
                          fontsize=12, pad=20)
                 plt.tight_layout()
-                plt.savefig(output_path / f'shap_waterfall_{case_name}.png', dpi=150, bbox_inches='tight')
+                plt.savefig(shap_output_path / f'shap_waterfall_{case_name}.png', dpi=150, bbox_inches='tight')
                 plt.close()
                 
             except Exception as waterfall_error:
@@ -1189,18 +1668,18 @@ def perform_shap_analysis(df, output_dir):
         'model': model,
         'explainer': explainer,
         'shap_values': shap_values,
-        'X_slides': X_slides,
-        'y_slides': y_slides,
-        'X_train': X_train,
-        'X_test': X_test,
-        'y_train': y_train,
-        'y_test': y_test,
+        'X_slides': X_slides_gpu.to_pandas() if X_slides_gpu is not None else X_slides,
+        'y_slides': y_slides_gpu.to_pandas() if y_slides_gpu is not None else y_slides,
+        'X_train': X_train_numpy,
+        'X_test': X_test_numpy,
+        'y_train': y_train_numpy,
+        'y_test': y_test_numpy,
         'X_analysis': X_analysis,
         'y_analysis': y_analysis,
         'auc_score': auc_score
     }
 
-def save_results(df, univariate_results, multivariate_results, crosstab_data, output_dir, args):
+def save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, output_dir, args):
     """Save all analysis results"""
     print("Saving results...")
     
@@ -1233,24 +1712,21 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
         multivariate_results['logistic_regression']['coefficients'].to_csv(
             output_path / 'multivariate_coefficients.csv', index=False)
         
-        # Combinations if available
-        if multivariate_results['combinations'] is not None:
-            multivariate_results['combinations'].to_csv(
-                output_path / 'cluster_combinations.csv', index=False)
-            
-            multivariate_summary = {
-                'logistic_regression_auc': float(multivariate_results['logistic_regression']['auc_score']),
-                'large_clusters_count': len(multivariate_results['large_clusters']),
-                'large_clusters': multivariate_results['large_clusters'],
-                'combinations_tested': len(multivariate_results['combinations']),
-                'significant_combinations': int(multivariate_results['combinations']['significant'].sum()),
-                'significant_combinations_bonferroni': int(multivariate_results['combinations']['significant_bonferroni'].sum())
-            }
+        multivariate_summary = {
+            'logistic_regression_auc': float(multivariate_results['logistic_regression']['auc_score']),
+            'large_clusters_count': len(multivariate_results['large_clusters']),
+            'large_clusters': multivariate_results['large_clusters']
+        }
     
     # Save cross-tabulation data
     if crosstab_data is not None:
         crosstab_data[0].to_csv(output_path / 'cluster_proportions_by_diagnosis.csv')
-        crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
+        if crosstab_data[1] is not None:
+            crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
+    
+    # Create survival data Excel file
+    if slide_composition_data is not None:
+        survival_data = create_survival_data_excel(df, slide_composition_data[0], output_dir, args.clinical_file)
     
     # Save comprehensive metadata
     metadata = {
@@ -1280,28 +1756,24 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, ou
     print(f"Output files:")
     if args.univariate:
         print(f"  • univariate_analysis.csv - Fisher's exact test results")
-        print(f"  • volcano_plot_univariate.png - Volcano plot")
     if args.multivariate:
         print(f"  • multivariate_coefficients.csv - Logistic regression coefficients")
         print(f"  • multivariate_coefficients.png - Coefficient plot")
-        if multivariate_results and multivariate_results['combinations'] is not None:
-            print(f"  • cluster_combinations.csv - Combination analysis")
-            print(f"  • cluster_combinations_by_effect_size.png - Combination plot (Odds Ratios)")
         if SHAP_AVAILABLE:
-            print(f"  • shap_summary_plot.png - SHAP summary plot")
             print(f"  • shap_feature_importance.png - SHAP feature importance")
             print(f"  • shap_clustered_global_force_plot_test_set.png - Clustered global SHAP force plot (test set)")
             print(f"  • shap_clustered_global_force_plot_all_data.png - Clustered global SHAP force plot (all data)")
-            print(f"  • shap_waterfall_*.png - SHAP waterfall plots for extreme cases")
-            print(f"  • shap_force_plot_*.png - Individual slide SHAP explanations")
+            print(f"  • roc_curves_monte_carlo_cv.png - ROC curves with Monte Carlo cross-validation")
+            print(f"  • shap_plots/ - Directory containing SHAP force and waterfall plots")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
-    print(f"  • diagnosis_proportions_by_cluster.csv/png - Inverse proportion analysis")
     print(f"  • slide_composition_heatmap.png - Slide composition heatmap (flipped)")
     print(f"  • slide_composition_matrix.csv - Slide composition data")
     print(f"  • diagnostic_composition_heatmap.png - Diagnostic composition heatmap (flipped)")
     print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap (flipped)")
     print(f"  • diagnostic_composition_matrix.csv - Diagnostic composition data")
     print(f"  • diagnostic_difference_matrix.csv - Diagnostic difference data")
+    if EXCEL_AVAILABLE:
+        print(f"  • survival_data.xlsx - Clinical data combined with cluster proportions")
     print(f"  • analysis_metadata.json - Analysis metadata and summary")
 
 def main():
@@ -1314,11 +1786,13 @@ def main():
     parser.add_argument('--univariate', action='store_true', 
                        help='Perform univariate analysis (Fisher\'s exact test)')
     parser.add_argument('--multivariate', action='store_true', 
-                       help='Perform multivariate analysis (logistic regression + combinations)')
+                       help='Perform multivariate analysis (logistic regression)')
     parser.add_argument('--alpha', type=float, default=0.05, 
                        help='Significance level (default: 0.05)')
-    parser.add_argument('--min-cluster-size', type=int, default=1000, 
-                       help='Minimum cluster size for multivariate analysis (default: 1000)')
+    parser.add_argument('--min-cluster-size', type=int, default=4500, 
+                       help='Minimum cluster size for multivariate analysis (default: 4500)')
+    parser.add_argument('--clinical-file', default='data_clinical_outcomes.xlsx',
+                       help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
     
     args = parser.parse_args()
     
@@ -1334,6 +1808,9 @@ def main():
     print(f"Significance level: {args.alpha}")
     if args.multivariate:
         print(f"Minimum cluster size for multivariate: {args.min_cluster_size}")
+    
+    # Check GPU availability and print status
+    gpu_info = print_gpu_status()
     
     # Load data
     df = load_clustering_results(args.clustering_results)
@@ -1364,7 +1841,7 @@ def main():
         shap_results = perform_shap_analysis(df, args.output_dir)
     
     # Save results
-    save_results(df, univariate_results, multivariate_results, crosstab_data, args.output_dir, args)
+    save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, args.output_dir, args)
     
     print(f"\nAnalysis completed! Results saved to: {args.output_dir}")
 

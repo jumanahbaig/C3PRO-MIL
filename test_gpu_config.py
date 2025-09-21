@@ -1,241 +1,256 @@
 #!/usr/bin/env python3
 """
-GPU MANDATORY Test Script - PANK Thesis Clustering
-Strict validation - script will EXIT if GPU requirements not met
+GPU Configuration Test Script
 
-Copyright (c) 2024 Maxence PELLOUX
+This script tests GPU availability and XGBoost GPU support for the diagnosis statistics analysis.
+Run this script to verify your GPU setup before running the main analysis.
+
+Usage:
+    python test_gpu_config.py
 """
 
 import sys
-import numpy as np
+import subprocess
 import time
+import numpy as np
 
-def critical_exit(message):
-    """Exit with critical error message"""
-    print(f"\n🚨 CRITICAL ERROR: {message}")
-    print("🛑 GPU REQUIREMENTS NOT MET - CANNOT PROCEED WITH 240 SLIDES")
-    print("\n🔧 REQUIRED ACTIONS:")
-    print("1. Install NVIDIA drivers")
-    print("2. Install CUDA toolkit")
-    print("3. Install RAPIDS cuML: conda install -c rapidsai cuml")
-    print("4. Run: ./run_pipeline_05_clustering_analysis.sh --force-reinstall")
-    sys.exit(1)
-
-print("="*70)
-print("🚨 GPU MANDATORY VALIDATION - PANK THESIS CLUSTERING")
-print("⚠️  SCRIPT WILL EXIT IF GPU REQUIREMENTS NOT MET")
-print("="*70)
-
-def test_nvidia_gpu():
-    """Test NVIDIA GPU hardware"""
-    print("\n1. 🔍 NVIDIA GPU Hardware...")
+def check_nvidia_smi():
+    """Check if nvidia-smi is available and get GPU info"""
+    print("Checking NVIDIA GPU availability...")
+    
     try:
-        import subprocess
-        result = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], 
-                              capture_output=True, text=True, timeout=10)
-        if result.returncode == 0 and result.stdout.strip():
-            gpu_info = result.stdout.strip()
-            print(f"   ✅ GPU DETECTED: {gpu_info}")
+        result = subprocess.run(['nvidia-smi'], capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            print("nvidia-smi command successful")
             
-            # Check GPU memory
-            memory_str = gpu_info.split(',')[1].strip()
-            memory_mb = int(memory_str.split()[0])
-            if memory_mb < 8000:
-                critical_exit(f"GPU memory too low: {memory_mb}MB < 8GB required")
-            print(f"   ✅ GPU memory sufficient: {memory_mb}MB")
+            # Parse GPU information
+            lines = result.stdout.split('\n')
+            gpu_found = False
+            
+            for i, line in enumerate(lines):
+                if 'GeForce' in line or 'Quadro' in line or 'Tesla' in line or 'RTX' in line or 'GTX' in line:
+                    gpu_found = True
+                    print(f"GPU detected: {line.strip()}")
+                    
+                if 'MiB' in line and 'Memory' in line:
+                    memory_info = line.split('|')[2].strip() if '|' in line else line.strip()
+                    print(f"GPU Memory: {memory_info}")
+            
+            if not gpu_found:
+                print("No NVIDIA GPU detected in nvidia-smi output")
+                return False
+            
             return True
         else:
-            critical_exit("NVIDIA GPU not detected")
+            print(f"nvidia-smi failed with return code: {result.returncode}")
+            print(f"Error output: {result.stderr}")
+            return False
+            
     except FileNotFoundError:
-        critical_exit("nvidia-smi not found - install NVIDIA drivers")
+        print("nvidia-smi command not found")
+        print("Make sure NVIDIA drivers are installed")
+        return False
+    except subprocess.TimeoutExpired:
+        print("nvidia-smi command timed out")
+        return False
     except Exception as e:
-        critical_exit(f"GPU detection failed: {e}")
-
-def test_cuda():
-    """Test CUDA availability"""
-    print("\n2. 🔍 CUDA Availability...")
-    try:
-        import torch
-        if torch.cuda.is_available():
-            device_count = torch.cuda.device_count()
-            device_name = torch.cuda.get_device_name(0)
-            print(f"   ✅ CUDA AVAILABLE: {device_count} device(s)")
-            print(f"   ✅ Primary GPU: {device_name}")
-            return True
-        else:
-            critical_exit("CUDA not available in PyTorch")
-    except ImportError:
-        critical_exit("PyTorch not installed")
-    except Exception as e:
-        critical_exit(f"CUDA test failed: {e}")
-
-def test_cuml_gpu():
-    """Test cuML GPU clustering - CRITICAL"""
-    print("\n3. 🔍 cuML GPU Clustering (CRITICAL)...")
-    try:
-        from cuml.cluster import KMeans as cuKMeans
-        print("   ✅ cuML imported successfully")
-        
-        # Test actual GPU clustering with performance benchmark
-        print("   🧪 Testing GPU clustering performance...")
-        np.random.seed(42)
-        
-        # Test with realistic data size
-        test_data = np.random.randn(10000, 1024).astype(np.float32)  # 10K samples, 1024 features
-        
-        start_time = time.time()
-        gpu_kmeans = cuKMeans(n_clusters=40, random_state=42)  # Test with k=40
-        labels = gpu_kmeans.fit_predict(test_data)
-        gpu_time = time.time() - start_time
-        
-        print(f"   ✅ GPU CLUSTERING WORKING: {gpu_time:.3f}s for 10K samples")
-        print(f"   ✅ Clusters generated: {len(np.unique(labels))}")
-        
-        # Performance validation
-        if gpu_time < 2.0:  # Should be very fast for 10K samples
-            print(f"   ✅ GPU performance EXCELLENT (< 2s)")
-        elif gpu_time < 5.0:
-            print(f"   ⚠️  GPU performance acceptable ({gpu_time:.1f}s)")
-        else:
-            print(f"   ⚠️  GPU performance slower than expected ({gpu_time:.1f}s)")
-            
-        return True
-        
-    except ImportError:
-        critical_exit("cuML not installed - RAPIDS package missing")
-    except Exception as e:
-        critical_exit(f"cuML GPU clustering failed: {e}")
-
-def test_memory():
-    """Test system memory"""
-    print("\n4. 🔍 System Memory...")
-    try:
-        import psutil
-        memory = psutil.virtual_memory()
-        available_gb = memory.available / 1e9
-        total_gb = memory.total / 1e9
-        
-        print(f"   📊 Total Memory: {total_gb:.1f} GB")
-        print(f"   📊 Available Memory: {available_gb:.1f} GB")
-        
-        if available_gb < 50:
-            print(f"   ⚠️  WARNING: Low memory ({available_gb:.1f} GB < 50 GB recommended)")
-            print("   ⚠️  240 slides may require more memory")
-        else:
-            print(f"   ✅ SUFFICIENT MEMORY for 240 slides")
-            
-        return True
-    except ImportError:
-        critical_exit("psutil not available")
-    except Exception as e:
-        print(f"   ❌ Memory check failed: {e}")
+        print(f"Error running nvidia-smi: {e}")
         return False
 
-def test_umap():
-    """Test UMAP performance"""
-    print("\n5. 🔍 UMAP Performance...")
+def test_xgboost_gpu():
+    """Test XGBoost GPU support with modern syntax"""
+    print("\nTesting XGBoost GPU support (modern syntax)...")
+    
     try:
-        import umap
-        print(f"   ✅ UMAP available: {umap.__version__}")
+        import xgboost as xgb
+        print(f"XGBoost version: {xgb.__version__}")
         
-        # Quick UMAP test with realistic size
-        np.random.seed(42)
-        X_test = np.random.randn(5000, 100).astype(np.float32)
-        reducer = umap.UMAP(n_components=3, random_state=42, verbose=False)
-        
-        start_time = time.time()
-        embedding = reducer.fit_transform(X_test)
-        umap_time = time.time() - start_time
-        
-        print(f"   ✅ UMAP test successful: {umap_time:.2f}s for 5K samples")
-        
-        if umap_time < 10:
-            print("   ✅ UMAP performance good")
-        else:
-            print("   ⚠️  UMAP performance slower than expected")
+        # Test GPU support with modern syntax
+        try:
+            print("Testing XGBoost GPU training (modern syntax)...")
             
+            # Create test data
+            np.random.seed(42)
+            X_test = np.random.rand(1000, 10).astype(np.float32)
+            y_test = np.random.randint(0, 2, 1000)
+            
+            # Test GPU model (modern syntax)
+            start_time = time.time()
+            model_gpu = xgb.XGBClassifier(
+                tree_method='hist',  # Modern syntax
+                device='cuda',       # Specify GPU device
+                n_estimators=100,
+                random_state=42,
+                enable_categorical=False
+            )
+            
+            model_gpu.fit(X_test, y_test)
+            gpu_time = time.time() - start_time
+            
+            # Test predictions
+            predictions = model_gpu.predict(X_test[:10])
+            print(f"GPU training successful in {gpu_time:.3f} seconds")
+            print(f"GPU predictions working: {predictions[:5]}")
+            
+            return True
+            
+        except Exception as e:
+            print(f"XGBoost GPU test failed: {e}")
+            print("Try reinstalling XGBoost with GPU support:")
+            print("  conda install -c conda-forge py-xgboost-gpu")
+            return False
+            
+    except ImportError:
+        print("XGBoost not installed")
+        print("Install with: pip install xgboost")
+        return False
+
+def test_cudf():
+    """Test cuDF availability"""
+    print("\nTesting cuDF availability...")
+    
+    try:
+        import cudf
+        print("cuDF available")
+        
+        # Test cuDF functionality
+        df = cudf.DataFrame({'a': [1, 2, 3], 'b': [4, 5, 6]})
+        result = df.sum()
+        print("cuDF functionality working!")
         return True
     except ImportError:
-        critical_exit("UMAP not available")
-    except Exception as e:
-        critical_exit(f"UMAP test failed: {e}")
+        print("cuDF not available")
+        print("Install with: conda install -c conda-forge cudf")
+        return False
 
-def estimate_performance():
-    """Estimate performance for 240 slides"""
-    print("\n" + "="*70)
-    print("🚀 PERFORMANCE ESTIMATION FOR 240 SLIDES")
-    print("="*70)
+def benchmark_gpu_vs_cpu():
+    """Benchmark GPU vs CPU performance"""
+    print("\nRunning GPU vs CPU benchmark...")
     
-    # Assumptions based on tests
-    estimated_cells = 50_000_000  # ~50M cells for 240 slides
-    umap_sample_size = 2_000_000  # 2M cells for UMAP
-    
-    print(f"📊 Estimated dataset: {estimated_cells:,} cells")
-    print(f"📊 UMAP sampling: {umap_sample_size:,} cells")
-    print(f"📊 K-means clusters: 40 (fixed)")
-    
-    print("\n⏱️  Estimated timing with GPU:")
-    print("   • Loading features: 10-15 minutes")
-    print("   • UMAP (2M samples): 15-20 minutes") 
-    print("   • GPU K-means (k=40): 3-5 minutes")
-    print("   • Visualizations: 2-3 minutes")
-    print("   • 🚀 TOTAL: 30-45 minutes")
-    
-    print("\n💾 Estimated memory usage:")
-    print("   • Peak memory: 80-150 GB")
-    print("   • Recommended: 128+ GB RAM")
+    try:
+        import xgboost as xgb
+        
+        # Create larger test dataset
+        print("Creating test dataset (10,000 samples, 50 features)...")
+        np.random.seed(42)
+        X_test = np.random.rand(10000, 50).astype(np.float32)
+        y_test = np.random.randint(0, 2, 10000)
+        
+        # Test GPU performance
+        gpu_available = False
+        try:
+            print("Testing GPU performance...")
+            start_time = time.time()
+            
+            model_gpu = xgb.XGBClassifier(
+                tree_method='hist',
+                device='cuda',
+                n_estimators=200,
+                random_state=42,
+                enable_categorical=False
+            )
+            
+            model_gpu.fit(X_test, y_test)
+            gpu_time = time.time() - start_time
+            gpu_available = True
+            
+            print(f"GPU training completed in {gpu_time:.3f} seconds")
+            
+        except Exception as e:
+            print(f"GPU benchmark failed: {e}")
+        
+        # Test CPU performance
+        print("Testing CPU performance...")
+        start_time = time.time()
+        
+        model_cpu = xgb.XGBClassifier(
+            tree_method='hist',
+            device='cpu',
+            n_estimators=200,
+            random_state=42
+        )
+        
+        model_cpu.fit(X_test, y_test)
+        cpu_time = time.time() - start_time
+        
+        print(f"CPU training completed in {cpu_time:.3f} seconds")
+        
+        # Calculate speedup
+        if gpu_available:
+            speedup = cpu_time / gpu_time
+            print(f"\nPERFORMANCE COMPARISON:")
+            print(f"   GPU Time:  {gpu_time:.3f} seconds")
+            print(f"   CPU Time:  {cpu_time:.3f} seconds")
+            print(f"   Speedup:   {speedup:.1f}x faster with GPU")
+            
+            if speedup > 5:
+                print("Excellent GPU acceleration!")
+            elif speedup > 2:
+                print("Good GPU acceleration")
+            else:
+                print("Limited GPU acceleration - check configuration")
+        
+        return gpu_available
+        
+    except Exception as e:
+        print(f"Benchmark failed: {e}")
+        return False
 
 def main():
-    """Run all GPU validation tests"""
-    print("Starting GPU MANDATORY validation tests...\n")
-    
-    tests_passed = 0
-    total_tests = 5
-    
-    # Run critical tests
-    if test_nvidia_gpu():
-        tests_passed += 1
-    
-    if test_cuda():
-        tests_passed += 1
-    
-    if test_cuml_gpu():
-        tests_passed += 1
-    
-    if test_memory():
-        tests_passed += 1
-    
-    if test_umap():
-        tests_passed += 1
-    
-    # Final validation
-    print("\n" + "="*70)
-    print("🎯 GPU VALIDATION SUMMARY")
+    """Main test function"""
     print("="*70)
-    print(f"Tests passed: {tests_passed}/{total_tests}")
+    print("GPU CONFIGURATION TEST")
+    print("="*70)
+    print("This script will test your GPU setup for XGBoost acceleration.")
+    print("Run this before using the diagnosis statistics analysis script.\n")
     
-    if tests_passed == total_tests:
-        print("✅ ALL GPU REQUIREMENTS SATISFIED")
-        print("🚀 READY FOR 240 SLIDES CLUSTERING ANALYSIS")
-        
-        estimate_performance()
-        
-        print("\n🎯 NEXT STEPS:")
-        print("1. ✅ GPU validation passed")
-        print("2. 🚀 Run analysis: ./run_pipeline_05_clustering_analysis.sh --run-only")
-        print("3. 📊 Monitor progress in real-time")
-        
-        return True
+    # Run all tests
+    tests = [
+        ("NVIDIA GPU Detection", check_nvidia_smi),
+        ("XGBoost GPU Support (Modern)", test_xgboost_gpu),
+        ("cuDF Availability", test_cudf),
+        ("GPU vs CPU Benchmark", benchmark_gpu_vs_cpu)
+    ]
+    
+    results = {}
+    
+    for test_name, test_func in tests:
+        try:
+            results[test_name] = test_func()
+        except Exception as e:
+            print(f"{test_name} failed with error: {e}")
+            results[test_name] = False
+    
+    # Summary
+    print("\n" + "="*70)
+    print("TEST SUMMARY")
+    print("="*70)
+    
+    for test_name, result in results.items():
+        status = "PASS" if result else "FAIL"
+        print(f"{status} {test_name}")
+    
+    # Overall recommendation
+    print("\nRECOMMENDATIONS:")
+    
+    if results.get("XGBoost GPU Support (Modern)", False):
+        print("Your GPU setup is ready! You can run the analysis with GPU acceleration.")
+        print("Expected performance boost: 10x-50x faster training")
+    elif results.get("NVIDIA GPU Detection", False):
+        print("GPU detected but XGBoost GPU support not working.")
+        print("Try: conda install -c conda-forge py-xgboost-gpu")
     else:
-        print("❌ GPU VALIDATION FAILED")
-        print("🛑 CANNOT PROCEED WITH 240 SLIDES")
-        print("\n🔧 TROUBLESHOOTING:")
-        print("1. Check NVIDIA drivers: nvidia-smi")
-        print("2. Reinstall environment: ./run_pipeline_05_clustering_analysis.sh --force-reinstall")
-        print("3. Verify GPU setup: ./run_pipeline_05_clustering_analysis.sh --test-gpu")
-        
-        return False
+        print("No GPU detected. The analysis will run on CPU.")
+        print("Consider installing NVIDIA drivers and CUDA toolkit.")
+    
+    if not results.get("cuDF Availability", False):
+        print("Install cuDF for GPU data preparation: conda install -c conda-forge cudf")
+    
+    print("\nMODERN XGBOOST GPU SYNTAX:")
+    print("   tree_method='hist' + device='cuda'")
+    print("   (No more tree_method='gpu_hist')")
+    
+    print("\n" + "="*70)
 
 if __name__ == "__main__":
-    success = main()
-    sys.exit(0 if success else 1) 
+    main()
