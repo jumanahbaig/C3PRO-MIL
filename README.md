@@ -770,11 +770,178 @@ python 05_clustering_analysis_cherry_picked.py
 - GPU recommended for large datasets
 - For Lambda Labs: Account and credits
 
-### Step 5: Interactive Cluster Visualization (NEW! 🎨)
+### Step 5: Diagnosis Statistics Analysis (NEW! 📊)
+
+Perform comprehensive statistical analysis of cluster-diagnosis associations using global clustering results:
+
+#### 5a. Statistical Analysis
+```bash
+# Univariate analysis only (Fisher's exact test)
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --univariate
+
+# Multivariate analysis only (logistic regression + SHAP)
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --multivariate
+
+# Both analyses (recommended)
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --univariate --multivariate
+```
+
+**Features**:
+- **Univariate Analysis**: Fisher's exact test for each cluster with multiple testing correction
+- **Multivariate Analysis**: Logistic regression with cluster combinations analysis
+- **SHAP Analysis**: Slide-level interpretable ML with XGBoost and comprehensive SHAP visualizations
+- **Visualizations**: Volcano plots, heatmaps, SHAP summary plots, force plots, and waterfall plots
+- **Model Saving**: Automatically saves XGBoost model for spatial analysis
+
+**Output Structure**:
+```
+diagnosis_stats_results/
+├── univariate_analysis.csv                    # Fisher's exact test results
+├── volcano_plot_univariate.png               # Volcano plot visualization
+├── multivariate_coefficients.csv             # Logistic regression coefficients
+├── multivariate_coefficients.png             # Coefficient plot
+├── cluster_combinations.csv                  # Cluster combination analysis
+├── slide_level_model.joblib                  # 🆕 Saved XGBoost model for spatial analysis
+├── shap_summary_plot.png                     # SHAP summary visualization
+├── shap_feature_importance.png               # SHAP feature importance
+├── shap_clustered_global_force_plot_*.png    # Global SHAP force plots
+├── shap_waterfall_*.png                      # SHAP waterfall plots for extreme cases
+├── shap_force_plot_*.png                     # Individual slide SHAP explanations
+├── cluster_proportions_by_diagnosis.png      # Proportion analysis
+├── slide_composition_heatmap.png             # Slide composition visualization
+├── diagnostic_composition_heatmap.png        # Diagnostic composition analysis
+└── analysis_metadata.json                    # Analysis summary and metadata
+```
+
+### Step 6: Spatial Interpretation Analysis (NEW! 🗺️)
+
+Generate spatial heatmaps showing how different tissue regions contribute to diagnosis predictions using tile-level SHAP scores:
+
+#### 6a. Generate Tile-Level SHAP Scores
+```bash
+# Generate SHAP scores for all tiles
+python 09_generate_spatial_scores.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --model-path diagnosis_stats_results/slide_level_model.joblib \
+    --output-file spatial_analysis/tile_scores.csv
+
+# Generate scores for specific slides only
+python 09_generate_spatial_scores.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --model-path diagnosis_stats_results/slide_level_model.joblib \
+    --output-file spatial_analysis/tile_scores_subset.csv \
+    --slides-subset "slide1,slide2,slide3"
+```
+
+#### 6b. Create Spatial Heatmaps
+```bash
+# Single slide heatmap
+python 10_create_heatmap.py \
+    --scores-csv spatial_analysis/tile_scores.csv \
+    --slide-name 'HI050183-1-A02-1' \
+    --wsi-path /path/to/slides/HI050183-1-A02-1.svs \
+    --output-image heatmaps/HI050183-1-A02-1_heatmap.png \
+    --downsampling 32
+
+# Multiple slides heatmaps
+python 10_create_heatmap.py \
+    --scores-csv spatial_analysis/tile_scores.csv \
+    --slide-name 'HI050183-1-A02-1,HI050184-1-A02-1' \
+    --wsi-dir /path/to/slides/ \
+    --output-dir heatmaps/ \
+    --downsampling 32
+```
+
+**🎯 Key Concepts**:
+
+**Method: Tile-Level SHAP Score Projection**
+- Each tile's "importance" is determined by:
+  1. Which cluster the tile belongs to
+  2. How much that cluster contributes to the diagnosis prediction for that specific slide
+- **Red regions**: High positive SHAP value (strong evidence for cancer)
+- **Blue regions**: High negative SHAP value (strong evidence for no cancer)
+- **White/Gray regions**: SHAP value near zero (little diagnostic influence)
+
+**Technical Approach**:
+1. **Slide-Level Prediction**: Calculate cluster proportions for each slide
+2. **SHAP Analysis**: Use XGBoost model to get feature contributions per slide
+3. **Tile Mapping**: Map cluster-specific SHAP values back to individual tiles
+4. **Spatial Visualization**: Create heatmap overlay on whole-slide image
+
+**Features**:
+- **Tile-Level Resolution**: Every tile gets a diagnostic importance score
+- **Slide-Specific Context**: SHAP scores are calculated per slide (same cluster can have different importance on different slides)
+- **Coordinate Extraction**: Automatically extracts tile coordinates from filenames (`cell_X_Y_counter.jpg`)
+- **Averaging Grid**: Handles multiple tiles per grid cell with intelligent averaging
+- **Interactive Visualization**: Side-by-side original slide and heatmap overlay
+- **Flexible Downsampling**: Adjustable resolution for different analysis needs
+
+**Output Structure**:
+```
+spatial_analysis/
+├── tile_scores.csv                           # 🆕 Tile-level SHAP scores for all tiles
+├── tile_scores_slide_level_shap.csv         # Slide-level SHAP values for reference
+├── tile_scores_summary.txt                  # Score statistics and summary
+└── heatmaps/
+    ├── slide1_shap_heatmap.png              # Spatial heatmap overlays
+    ├── slide2_shap_heatmap.png
+    └── ...
+```
+
+**Prerequisites**:
+```bash
+# Core requirements
+pip install pandas numpy matplotlib pillow tqdm joblib
+
+# SHAP analysis
+pip install shap
+
+# Whole-slide image reading
+pip install openslide-python
+
+# System dependencies (varies by OS)
+# Ubuntu/Debian: sudo apt-get install openslide-tools
+# macOS: brew install openslide  
+# Windows: Download from https://openslide.org/download/
+```
+
+**Usage Examples**:
+```bash
+# Complete spatial analysis workflow
+# 1. Run diagnosis statistics with multivariate analysis (saves model)
+python 08_diagnosis_stats.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --output-dir diagnosis_stats_results \
+    --multivariate
+
+# 2. Generate tile-level SHAP scores
+python 09_generate_spatial_scores.py \
+    --clustering-results global_clustering_results/final_clusters.csv \
+    --model-path diagnosis_stats_results/slide_level_model.joblib \
+    --output-file spatial_analysis/tile_scores.csv
+
+# 3. Create heatmaps for interesting slides
+python 10_create_heatmap.py \
+    --scores-csv spatial_analysis/tile_scores.csv \
+    --slide-name 'interesting_slide_name' \
+    --wsi-path /path/to/slides/interesting_slide_name.svs \
+    --output-image heatmaps/interesting_slide_heatmap.png
+```
+
+### Step 7: Interactive Cluster Visualization (NEW! 🎨)
 
 Analyze and visualize clustering results with interactive HTML interface:
 
-#### 5a. Full Diagnostic Analysis
+#### 7a. Full Diagnostic Analysis
 ```bash
 python cluster_diagnostic_analysis.py \
     --clustering-results ./output/clustering_results.csv \
@@ -782,7 +949,7 @@ python cluster_diagnostic_analysis.py \
     --all-clusters
 ```
 
-#### 5b. Single Cluster Analysis
+#### 7b. Single Cluster Analysis
 ```bash
 python cluster_diagnostic_analysis.py \
     --clustering-results ./output/clustering_results.csv \
@@ -790,7 +957,7 @@ python cluster_diagnostic_analysis.py \
     --output-dir ./single_cluster_analysis
 ```
 
-#### 5c. Interactive Survival Analysis (NEW! 💊)
+#### 7c. Interactive Survival Analysis (NEW! 💊)
 ```bash
 python survival_clustering_analysis_simplified.py \
     --clustering-results ./output/clustering_results.csv \
@@ -813,7 +980,7 @@ python survival_clustering_analysis_simplified.py \
 - Cluster sample tiles directory (auto-detected)
 - Clinical outcomes data with PATHID, DEATH, MONTHS_FU columns
 
-#### 5d. Interactive Survival UMAP Analysis (NEW! 🎯)
+#### 7d. Interactive Survival UMAP Analysis (NEW! 🎯)
 
 **🌟 ULTIMATE VISUALIZATION: Combines UMAP + Survival + Cell Samples in One Interface**
 

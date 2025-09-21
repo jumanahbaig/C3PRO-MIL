@@ -56,6 +56,7 @@ try:
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import roc_auc_score, classification_report
     from sklearn.preprocessing import StandardScaler
+    import joblib
     SKLEARN_AVAILABLE = True
 except ImportError:
     SKLEARN_AVAILABLE = False
@@ -1160,6 +1161,29 @@ def perform_shap_analysis(df, output_dir):
         
     except Exception as e:
         print(f"Error creating SHAP waterfall plots: {e}")
+    
+    # --- SAVE MODEL FOR SPATIAL ANALYSIS ---
+    print("Saving XGBoost model for spatial analysis...")
+    try:
+        model_save_path = output_path / 'slide_level_model.joblib'
+        model_data = {
+            'model': model,
+            'feature_names': model.get_booster().feature_names,
+            'slide_proportions_example': slide_level_proportions.head(),
+            'training_info': {
+                'n_slides_train': len(X_train) if X_train is not X_test else len(X_slides),
+                'n_slides_test': len(X_test) if X_train is not X_test else 0,
+                'auc_score': auc_score,
+                'model_params': model.get_params(),
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
+            }
+        }
+        joblib.dump(model_data, model_save_path)
+        print(f"  • Model saved to: {model_save_path}")
+        print(f"  • Model features: {len(model.get_booster().feature_names)}")
+        print(f"  • Model AUC: {auc_score:.3f}")
+    except Exception as e:
+        print(f"Warning: Could not save model: {e}")
     
     return {
         'model': model,
