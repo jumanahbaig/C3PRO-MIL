@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """
 Simple KNN-Leiden Clustering Per Slide
-
-Fixed parameters: K=30, Resolution=0.6
 GPU accelerated processing with UMAP visualization
 """
 
