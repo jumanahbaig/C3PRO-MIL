@@ -836,6 +836,118 @@ def create_survival_data_excel(df, slide_composition_data, output_dir, clinical_
     
     return survival_data
 
+def perform_debug_model_training(df, output_dir):
+    """
+    Debug mode: Train and save XGBoost model quickly without SHAP analysis
+    """
+    if not SHAP_AVAILABLE:
+        print("XGBoost not available - cannot train model")
+        return None
+        
+    print("\n🔧 DEBUG MODE: Quick model training and saving...")
+    
+    # 1. Aggregate data to slide level (same as SHAP analysis)
+    slide_level_counts = df.pivot_table(index='slide_name', 
+                                        columns='global_cluster_id', 
+                                        aggfunc='size', 
+                                        fill_value=0)
+    
+    # Normalize to proportions
+    slide_level_proportions = slide_level_counts.div(slide_level_counts.sum(axis=1), axis=0)
+    slide_level_proportions.columns = [f"Cluster_{int(col)}" for col in slide_level_proportions.columns]
+    
+    # Get slide diagnostics
+    slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
+    
+    # Prepare features and target
+    X_slides = slide_level_proportions
+    y_slides = (slide_diagnostics[X_slides.index] == 'cancer').astype(int)
+    
+    print(f"Training data: {X_slides.shape[0]} slides, {X_slides.shape[1]} features")
+    print(f"Target distribution: {y_slides.sum()} cancer, {(~y_slides.astype(bool)).sum()} no_cancer")
+    
+    # Check if we have both classes
+    if len(np.unique(y_slides)) < 2:
+        print("Error: Need both cancer and no_cancer cases for model training")
+        return None
+    
+    # 2. Train XGBoost model (simplified, fast)
+    print("Training XGBoost model (debug mode - fast settings)...")
+    try:
+        model = xgboost.XGBClassifier(
+            use_label_encoder=False,
+            eval_metric='logloss',
+            random_state=42,
+            n_estimators=50,  # Reduced for speed
+            max_depth=3,      # Reduced for speed
+            learning_rate=0.1 # Higher for faster convergence
+        )
+        
+        model.fit(X_slides, y_slides)
+        print("✅ XGBoost model training completed")
+        
+        # Quick evaluation
+        y_pred_proba = model.predict_proba(X_slides)[:, 1]
+        from sklearn.metrics import roc_auc_score
+        auc_score = roc_auc_score(y_slides, y_pred_proba)
+        print(f"Model AUC (training data): {auc_score:.3f}")
+        
+    except Exception as e:
+        print(f"❌ Model training failed: {e}")
+        return None
+    
+    # 3. Save model (same as full SHAP analysis)
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    print("🔧 Saving XGBoost model for spatial analysis...")
+    print(f"🔧 Output path: {output_path}")
+    try:
+        model_save_path = output_path / 'slide_level_model.joblib'
+        print(f"🔧 Model save path: {model_save_path}")
+        
+        model_data = {
+            'model': model,
+            'feature_names': model.get_booster().feature_names,
+            'slide_proportions_example': slide_level_proportions.head(),
+            'training_info': {
+                'n_slides_train': len(X_slides),
+                'n_slides_test': 0,
+                'auc_score': auc_score,
+                'model_params': model.get_params(),
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'debug_mode': True
+            }
+        }
+        print("🔧 Model data prepared, attempting to save...")
+        joblib.dump(model_data, model_save_path)
+        
+        # Verify the file was created
+        if model_save_path.exists():
+            file_size = model_save_path.stat().st_size
+            print(f"✅ Model saved successfully to: {model_save_path}")
+            print(f"✅ Model file size: {file_size / 1024:.1f} KB")
+            print(f"✅ Model features: {len(model.get_booster().feature_names)}")
+            print(f"✅ Model AUC: {auc_score:.3f}")
+        else:
+            print(f"❌ Model file was not created at: {model_save_path}")
+            
+    except Exception as e:
+        print(f"❌ ERROR: Could not save model: {e}")
+        import traceback
+        print("Full traceback:")
+        traceback.print_exc()
+    
+    return {
+        'model': model,
+        'X_slides': X_slides,
+        'y_slides': y_slides,
+        'auc_score': auc_score,
+        'model_saved': model_save_path.exists() if 'model_save_path' in locals() else False,
+        'model_save_path': str(model_save_path) if 'model_save_path' in locals() else None,
+        'debug_mode': True
+    }
+
 def perform_shap_analysis(df, output_dir):
     """
     Agrège les données par lame, entraîne un modèle XGBoost, et génère des plots SHAP.
@@ -1786,7 +1898,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
             # Report model saving status
             if shap_results and 'model_saved' in shap_results:
                 if shap_results['model_saved']:
-                    print(f"  ✅ slide_level_model.joblib - XGBoost model saved for spatial analysis")
+                    debug_info = " (DEBUG MODE)" if shap_results.get('debug_mode', False) else ""
+                    print(f"  ✅ slide_level_model.joblib - XGBoost model saved for spatial analysis{debug_info}")
                 else:
                     print(f"  ❌ slide_level_model.joblib - MODEL SAVING FAILED!")
                     if 'model_save_path' in shap_results and shap_results['model_save_path']:
@@ -1821,12 +1934,18 @@ def main():
                        help='Minimum cluster size for multivariate analysis (default: 2000)')
     parser.add_argument('--clinical-file', default='data_clinical_outcomes.xlsx',
                        help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
+    parser.add_argument('--debug-model', action='store_true',
+                       help='Debug mode: Skip SHAP analysis optimization, just train and save model quickly')
     
     args = parser.parse_args()
     
     # Validate arguments
     if not args.univariate and not args.multivariate:
         print("Error: Must specify at least one analysis type (--univariate or --multivariate)")
+        sys.exit(1)
+    
+    if args.debug_model and not args.multivariate:
+        print("Error: --debug-model flag requires --multivariate analysis")
         sys.exit(1)
     
     print("Diagnosis Statistics Analysis")
@@ -1836,6 +1955,8 @@ def main():
     print(f"Significance level: {args.alpha}")
     if args.multivariate:
         print(f"Minimum cluster size for multivariate: {args.min_cluster_size}")
+        if args.debug_model:
+            print("🔧 DEBUG MODE: Fast model training only (no SHAP optimization)")
     
     # Check GPU availability and print status
     gpu_info = print_gpu_status()
@@ -1865,8 +1986,13 @@ def main():
         multivariate_results = perform_multivariate_analysis(df, args.min_cluster_size, args.alpha)
         create_multivariate_visualizations(multivariate_results, args.output_dir)
         
-        # Perform SHAP analysis (always done when multivariate is requested)
-        shap_results = perform_shap_analysis(df, args.output_dir)
+        # Choose between debug mode and full SHAP analysis
+        if args.debug_model:
+            print("\n🔧 DEBUG MODE ACTIVATED - Skipping full SHAP analysis")
+            shap_results = perform_debug_model_training(df, args.output_dir)
+        else:
+            # Perform SHAP analysis (always done when multivariate is requested)
+            shap_results = perform_shap_analysis(df, args.output_dir)
     
     # Save results
     save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, shap_results, args.output_dir, args)
