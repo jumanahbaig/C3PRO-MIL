@@ -42,13 +42,14 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+from matplotlib.colors import Normalize
 from pathlib import Path
 import argparse
 import sys
 import time
 from PIL import Image, ImageFilter
 from tqdm import tqdm
-# Removed scipy imports - back to basic approach
+from scipy.ndimage import gaussian_filter  # Indispensable pour le lissage
 
 # OpenSlide for reading WSIs
 try:
@@ -86,6 +87,39 @@ def find_wsi_file(slide_name, wsi_dir):
             return candidates[0]  # Return the first match
     
     return None
+
+def create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling):
+    """
+    Crée deux grilles :
+    1. Une grille pour les scores d'importance (valeur absolue max des scores SHAP).
+    2. Une grille binaire servant de masque pour la zone tissulaire.
+    """
+    grid_width = int(np.ceil(slide_dims[0] / downsampling))
+    grid_height = int(np.ceil(slide_dims[1] / downsampling))
+    
+    score_grid = np.zeros((grid_height, grid_width), dtype=np.float32)
+    mask_grid = np.zeros((grid_height, grid_width), dtype=np.float32)
+
+    coords_x = df_slide['centroid_x'].values
+    coords_y = df_slide['centroid_y'].values
+    scores = df_slide['shap_value'].values
+    
+    # Conversion des coordonnées WSI en coordonnées de la grille
+    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
+    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
+
+    for i in range(len(scores)):
+        gx, gy = grid_x[i], grid_y[i]
+        
+        # On utilise la valeur absolue du score pour l'importance
+        # On garde le score le plus élevé si plusieurs tuiles tombent dans la même cellule
+        score_abs = abs(scores[i])
+        score_grid[gy, gx] = max(score_grid[gy, gx], score_abs)
+        
+        # On marque la présence de tissu dans la grille du masque
+        mask_grid[gy, gx] = 1.0
+            
+    return score_grid, mask_grid
 
 def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_percentile=75):
     """Create hotspot visualization showing only significant decision areas"""
@@ -188,6 +222,74 @@ def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_p
         print(f"  • Score mean: {np.nanmean(heatmap_grid):.4f}")
     
     return heatmap_grid, hotspot_info
+
+def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.6, sigma=25.0, cmap_name='jet'):
+    """
+    Génère et sauvegarde une heatmap lissée et masquée.
+    - sigma: Contrôle le lissage.
+    - cmap_name: Palette de couleurs (ex: 'jet', 'viridis', 'hot').
+    """
+    print(f"Génération de la heatmap lissée (sigma={sigma}) et masquée...")
+
+    # 1. Lisser la grille des scores et la grille du masque
+    # Le lissage du masque permet de légèrement "gonfler" la zone tissulaire pour que la heatmap ne soit pas coupée brutalement.
+    smoothed_scores = gaussian_filter(score_grid, sigma=sigma)
+    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma)
+
+    # 2. Créer un masque binaire final à partir du masque lissé
+    # On garde toutes les zones où le masque lissé est supérieur à un petit seuil.
+    # Cela évite les bords trop durs tout en contenant le "débordement".
+    tissue_mask = smoothed_mask > 0.01 
+
+    # 3. Appliquer le masque aux scores lissés
+    # Mettre à zéro toutes les valeurs en dehors du tissu. C'est l'étape clé !
+    smoothed_scores[~tissue_mask] = 0
+
+    # 4. Normaliser les scores pour la coloration
+    # On ignore les zéros pour la normalisation pour que le fond ne fausse pas l'échelle
+    non_zero_scores = smoothed_scores[smoothed_scores > 0]
+    if non_zero_scores.size > 0:
+        # Utilisation des percentiles pour une meilleure plage de couleurs
+        vmin = np.percentile(non_zero_scores, 1)
+        vmax = np.percentile(non_zero_scores, 99)
+        norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
+    else:
+        # Cas où il n'y a aucun score à afficher
+        norm = Normalize(vmin=0, vmax=1)
+
+    # 5. Créer l'image RGBA de la heatmap
+    cmap = plt.get_cmap(cmap_name)
+    heatmap_rgba = cmap(norm(smoothed_scores))
+    
+    # 6. Gérer la transparence (Alpha)
+    # Les zones hors tissu (où smoothed_scores est 0) seront totalement transparentes.
+    # Les zones de faible score seront semi-transparentes.
+    alpha_channel = np.clip(smoothed_scores / (vmax + 1e-6), 0, 1) # Normalisation simple pour l'alpha
+    heatmap_rgba[:, :, 3] = alpha_channel * alpha
+    heatmap_rgba[~tissue_mask, 3] = 0 # Forcer la transparence totale hors du tissu
+
+    # 7. Créer la visualisation
+    fig, ax = plt.subplots(figsize=(20, 12), dpi=300)
+    ax.imshow(slide_thumb, aspect='auto')
+    
+    heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
+    heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
+    
+    ax.imshow(heatmap_resized, aspect='auto')
+    
+    ax.set_title(f"Heatmap d'Importance SHAP : {slide_name}", fontsize=16)
+    ax.axis('off')
+    
+    # Ajout d'une colorbar qui correspond à notre normalisation
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+    sm.set_array([])
+    cbar = fig.colorbar(sm, ax=ax, shrink=0.6, aspect=20, pad=0.02)
+    cbar.set_label("Importance (Valeur Absolue de SHAP)", rotation=270, labelpad=20, fontsize=12)
+
+    plt.tight_layout()
+    plt.savefig(output_file, bbox_inches='tight', pad_inches=0.1, facecolor='white')
+    print(f"Heatmap masquée sauvegardée dans {output_file}")
+    plt.close()
 
 def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, colormap='custom', high_res=True):
     """Plot and save the heatmap overlay in high resolution"""
@@ -351,50 +453,37 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True, hotspot_threshold=75.0, background_quality=4):
-    """Create heatmap for a single slide"""
-    print(f"\nProcessing slide: {slide_name}")
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.6, sigma=25.0, background_quality=4):
+    """Crée une heatmap lissée et masquée pour une seule lame"""
+    print(f"\nTraitement de la lame : {slide_name}")
     
-    # Filter scores for this slide
     df_slide = df_scores[df_scores['slide_name'] == slide_name].copy()
-    
     if df_slide.empty:
-        print(f"Error: No data found for slide '{slide_name}' in the scores CSV")
+        print(f"Erreur : Aucune donnée pour la lame '{slide_name}'")
         return False
     
-    print(f"Found {len(df_slide):,} tiles for this slide")
-    
-    # Load WSI
-    if not Path(wsi_path).exists():
-        print(f"Error: WSI file not found: {wsi_path}")
-        return False
+    print(f"Trouvé {len(df_slide):,} tuiles pour cette lame")
     
     try:
-        print(f"Opening WSI: {wsi_path}")
         slide = openslide.OpenSlide(str(wsi_path))
-        slide_dims = slide.level_dimensions[0]  # Full resolution dimensions
-        print(f"Slide dimensions: {slide_dims[0]} x {slide_dims[1]} pixels")
+        slide_dims = slide.level_dimensions[0]
         
-        # Create a high-resolution thumbnail for the background image
-        # Use a higher resolution than the heatmap grid for crisp background
-        background_downsampling = max(background_quality, downsampling // 4)  # Much higher resolution for background
-        thumb_size = (slide_dims[0] // background_downsampling, slide_dims[1] // background_downsampling)
-        
-        print(f"Creating high-resolution background (downsampling: {background_downsampling}x)")
+        # Création du fond d'image
+        thumb_downsampling = max(background_quality, downsampling // 4)
+        thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
-        print(f"Background image size: {slide_thumb.size}")
         
-        # Create hotspot visualization (only significant areas)
-        heatmap_grid, hotspot_info = create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_percentile=hotspot_threshold)
+        # 1. Créer la grille de scores et la grille de masque
+        score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
         
-        # Plot and save
-        plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, high_res=high_res)
+        # 2. Générer et sauvegarder la heatmap
+        plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='jet')
         
         slide.close()
         return True
         
     except Exception as e:
-        print(f"Error processing slide {slide_name}: {e}")
+        print(f"Erreur lors du traitement de la lame {slide_name}: {e}")
         return False
 
 def main():
@@ -417,7 +506,8 @@ def main():
                        help='Transparency of heatmap overlay (0.0-1.0, default: 0.6)')
     parser.add_argument('--side-by-side', action='store_true', 
                        help='Generate side-by-side comparison instead of high-resolution single heatmap')
-# Removed smoothing parameter - using hotspot approach instead
+    parser.add_argument('--sigma', type=float, default=25.0, 
+                       help='Gaussian smoothing factor (default: 25.0, higher = more smoothing)')
     parser.add_argument('--background-quality', type=int, default=4, 
                        help='Background image quality factor (default: 4, lower = higher quality)')
     parser.add_argument('--hotspot-threshold', type=float, default=75.0, 
@@ -436,9 +526,9 @@ def main():
     print(f"Processing {len(slide_names)} slide(s): {slide_names}")
     print(f"Downsampling factor: {args.downsampling}")
     print(f"Background quality factor: {args.background_quality}")
-    print(f"Hotspot threshold: {args.hotspot_threshold}th percentile")
+    print(f"Gaussian smoothing sigma: {args.sigma}")
     print(f"Heatmap transparency: {args.alpha}")
-    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'High-resolution hotspot visualization'}")
+    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'Smoothed and masked heatmap visualization'}")
     
     # Validate arguments
     if multiple_slides:
@@ -499,13 +589,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode, args.hotspot_threshold, args.background_quality):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, args.alpha, args.sigma, args.background_quality):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode, args.hotspot_threshold, args.background_quality):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, args.alpha, args.sigma, args.background_quality):
             success_count = 1
     
     # Summary
