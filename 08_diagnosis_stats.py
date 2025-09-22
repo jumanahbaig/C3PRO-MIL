@@ -1691,10 +1691,12 @@ def perform_shap_analysis(df, output_dir):
         'y_test': y_test_numpy,
         'X_analysis': X_analysis,
         'y_analysis': y_analysis,
-        'auc_score': auc_score
+        'auc_score': auc_score,
+        'model_saved': model_save_path.exists() if 'model_save_path' in locals() else False,
+        'model_save_path': str(model_save_path) if 'model_save_path' in locals() else None
     }
 
-def save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, output_dir, args):
+def save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, shap_results, output_dir, args):
     """Save all analysis results"""
     print("Saving results...")
     
@@ -1780,6 +1782,17 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
             print(f"  • shap_clustered_global_force_plot_all_data.png - Clustered global SHAP force plot (all data)")
             print(f"  • roc_curves_monte_carlo_cv.png - ROC curves with Monte Carlo cross-validation")
             print(f"  • shap_plots/ - Directory containing SHAP force and waterfall plots")
+            
+            # Report model saving status
+            if shap_results and 'model_saved' in shap_results:
+                if shap_results['model_saved']:
+                    print(f"  ✅ slide_level_model.joblib - XGBoost model saved for spatial analysis")
+                else:
+                    print(f"  ❌ slide_level_model.joblib - MODEL SAVING FAILED!")
+                    if 'model_save_path' in shap_results and shap_results['model_save_path']:
+                        print(f"     Expected path: {shap_results['model_save_path']}")
+            else:
+                print(f"  ⚠️ slide_level_model.joblib - Model saving status unknown")
     print(f"  • cluster_proportions_by_diagnosis.csv/png - Proportion analysis")
     print(f"  • slide_composition_heatmap.png - Slide composition heatmap (flipped)")
     print(f"  • slide_composition_matrix.csv - Slide composition data")
@@ -1856,7 +1869,7 @@ def main():
         shap_results = perform_shap_analysis(df, args.output_dir)
     
     # Save results
-    save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, args.output_dir, args)
+    save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, shap_results, args.output_dir, args)
     
     print(f"\nAnalysis completed! Results saved to: {args.output_dir}")
 
