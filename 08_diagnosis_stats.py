@@ -1642,9 +1642,12 @@ def perform_shap_analysis(df, output_dir):
         print(f"Error creating SHAP waterfall plots: {e}")
     
     # --- SAVE MODEL FOR SPATIAL ANALYSIS ---
-    print("Saving XGBoost model for spatial analysis...")
+    print("🔧 Saving XGBoost model for spatial analysis...")
+    print(f"🔧 Output path: {output_path}")
     try:
         model_save_path = output_path / 'slide_level_model.joblib'
+        print(f"🔧 Model save path: {model_save_path}")
+        
         model_data = {
             'model': model,
             'feature_names': model.get_booster().feature_names,
@@ -1657,12 +1660,24 @@ def perform_shap_analysis(df, output_dir):
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
             }
         }
+        print("🔧 Model data prepared, attempting to save...")
         joblib.dump(model_data, model_save_path)
-        print(f"  • Model saved to: {model_save_path}")
-        print(f"  • Model features: {len(model.get_booster().feature_names)}")
-        print(f"  • Model AUC: {auc_score:.3f}")
+        
+        # Verify the file was created
+        if model_save_path.exists():
+            file_size = model_save_path.stat().st_size
+            print(f"✅ Model saved successfully to: {model_save_path}")
+            print(f"✅ Model file size: {file_size / 1024:.1f} KB")
+            print(f"✅ Model features: {len(model.get_booster().feature_names)}")
+            print(f"✅ Model AUC: {auc_score:.3f}")
+        else:
+            print(f"❌ Model file was not created at: {model_save_path}")
+            
     except Exception as e:
-        print(f"Warning: Could not save model: {e}")
+        print(f"❌ ERROR: Could not save model: {e}")
+        import traceback
+        print("Full traceback:")
+        traceback.print_exc()
     
     return {
         'model': model,
