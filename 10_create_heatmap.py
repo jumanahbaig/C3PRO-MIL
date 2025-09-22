@@ -11,13 +11,14 @@ The heatmap uses an optimized colormap for cancer diagnosis where:
 - Blue: Low significance or evidence against cancer
 
 Usage:
-    # Single slide - High-resolution heatmap (default)
+    # Single slide - High-resolution heatmap with crisp background (default)
     python 10_create_heatmap.py \
         --scores-csv spatial_analysis/tile_scores.csv \
         --slide-name '22HI050183-1-A02-1' \
         --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
         --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
-        --downsampling 32
+        --downsampling 16 \
+        --background-quality 2
         
     # Single slide - Side-by-side comparison
     python 10_create_heatmap.py \
@@ -254,8 +255,10 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         
         fig, ax = plt.subplots(1, 1, figsize=(fig_width, fig_height))
         
-        # Create heatmap overlay on the slide thumbnail
-        ax.imshow(slide_thumb, extent=[0, heatmap_grid.shape[1], heatmap_grid.shape[0], 0])
+        # Create high-resolution background
+        # The background image might have different resolution than heatmap grid
+        background_extent = [0, heatmap_grid.shape[1], heatmap_grid.shape[0], 0]
+        ax.imshow(slide_thumb, extent=background_extent, aspect='auto')
         
         # Create heatmap overlay using the custom colormap
         heatmap_rgba = cmap(norm(heatmap_grid))
@@ -347,7 +350,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True, smoothing_sigma=4.0):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True, smoothing_sigma=4.0, background_quality=4):
     """Create heatmap for a single slide"""
     print(f"\nProcessing slide: {slide_name}")
     
@@ -371,10 +374,14 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         slide_dims = slide.level_dimensions[0]  # Full resolution dimensions
         print(f"Slide dimensions: {slide_dims[0]} x {slide_dims[1]} pixels")
         
-        # Create a thumbnail for the background image
-        thumb_size = (slide_dims[0] // downsampling, slide_dims[1] // downsampling)
+        # Create a high-resolution thumbnail for the background image
+        # Use a higher resolution than the heatmap grid for crisp background
+        background_downsampling = max(background_quality, downsampling // 4)  # Much higher resolution for background
+        thumb_size = (slide_dims[0] // background_downsampling, slide_dims[1] // background_downsampling)
+        
+        print(f"Creating high-resolution background (downsampling: {background_downsampling}x)")
         slide_thumb = slide.get_thumbnail(thumb_size)
-        print(f"Created thumbnail: {slide_thumb.size}")
+        print(f"Background image size: {slide_thumb.size}")
         
         # Create the smooth heatmap
         heatmap_grid = create_smooth_heatmap(df_slide, slide_dims, downsampling, smoothing_sigma=smoothing_sigma)
@@ -411,6 +418,8 @@ def main():
                        help='Generate side-by-side comparison instead of high-resolution single heatmap')
     parser.add_argument('--smoothing', type=float, default=4.0, 
                        help='Gaussian smoothing sigma for heatmap (default: 4.0, higher = smoother)')
+    parser.add_argument('--background-quality', type=int, default=4, 
+                       help='Background image quality factor (default: 4, lower = higher quality)')
     
     args = parser.parse_args()
     
@@ -424,6 +433,7 @@ def main():
     
     print(f"Processing {len(slide_names)} slide(s): {slide_names}")
     print(f"Downsampling factor: {args.downsampling}")
+    print(f"Background quality factor: {args.background_quality}")
     print(f"Heatmap transparency: {args.alpha}")
     print(f"Smoothing sigma: {args.smoothing}")
     print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'High-resolution single heatmap'}")
@@ -487,13 +497,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode, args.smoothing):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode, args.smoothing, args.background_quality):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode, args.smoothing):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode, args.smoothing, args.background_quality):
             success_count = 1
     
     # Summary
