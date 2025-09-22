@@ -113,21 +113,32 @@ def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_p
     
     print(f"Processing {len(coords_x):,} tiles with valid coordinates...")
     
-    # Calculate threshold for significant scores
+    # Analyze score distribution first
+    print(f"Score distribution analysis:")
+    print(f"  • Total scores: {len(scores):,}")
+    print(f"  • Score range: [{np.min(scores):.4f}, {np.max(scores):.4f}]")
+    print(f"  • Score mean: {np.mean(scores):.4f}")
+    print(f"  • Score std: {np.std(scores):.4f}")
+    
     positive_scores = scores[scores > 0]
     negative_scores = scores[scores < 0]
+    zero_scores = scores[scores == 0]
     
-    if len(positive_scores) > 0:
-        pos_threshold = np.percentile(positive_scores, threshold_percentile)
-    else:
-        pos_threshold = 0.1
-        
-    if len(negative_scores) > 0:
-        neg_threshold = np.percentile(negative_scores, 100 - threshold_percentile)
-    else:
-        neg_threshold = -0.1
+    print(f"  • Positive scores: {len(positive_scores):,} ({len(positive_scores)/len(scores)*100:.1f}%)")
+    print(f"  • Negative scores: {len(negative_scores):,} ({len(negative_scores)/len(scores)*100:.1f}%)")
+    print(f"  • Zero scores: {len(zero_scores):,} ({len(zero_scores)/len(scores)*100:.1f}%)")
     
-    print(f"Hotspot thresholds: positive > {pos_threshold:.3f}, negative < {neg_threshold:.3f}")
+    # Use overall percentiles instead of separate positive/negative
+    # This ensures we get hotspots even if distribution is skewed
+    overall_threshold_high = np.percentile(scores, threshold_percentile)
+    overall_threshold_low = np.percentile(scores, 100 - threshold_percentile)
+    
+    print(f"Hotspot thresholds: high > {overall_threshold_high:.3f}, low < {overall_threshold_low:.3f}")
+    
+    # Count how many tiles would be hotspots
+    high_hotspots = np.sum(scores > overall_threshold_high)
+    low_hotspots = np.sum(scores < overall_threshold_low)
+    print(f"Expected hotspots: {high_hotspots:,} high + {low_hotspots:,} low = {high_hotspots + low_hotspots:,} total")
     
     # Initialize grid with NaN (transparent)
     heatmap_grid = np.full(grid_dims, np.nan)
@@ -142,8 +153,8 @@ def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_p
         score = scores[i]
         gx, gy = grid_x[i], grid_y[i]
         
-        # Only add to heatmap if score is significant
-        if score > pos_threshold or score < neg_threshold:
+        # Only add to heatmap if score is significant (using overall thresholds)
+        if score > overall_threshold_high or score < overall_threshold_low:
             # If multiple significant tiles in same grid cell, take the most extreme
             current_val = heatmap_grid[gy, gx]
             if np.isnan(current_val):
