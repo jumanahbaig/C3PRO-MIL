@@ -5,10 +5,10 @@ Generate Spatial Heatmap from Tile Scores
 This script takes a CSV of tile scores and a whole-slide image (WSI)
 to generate and overlay a heatmap based on the Averaging Grid method.
 
-The heatmap uses a diverging colormap where:
-- Red: High positive SHAP value (strong evidence for 'cancer')
-- White/Gray: SHAP value near zero (little to no influence)
-- Blue: High negative SHAP value (strong evidence for 'no cancer')
+The heatmap uses an optimized colormap for cancer diagnosis where:
+- Red: High cancer significance (strong evidence for cancer)
+- Yellow: Moderate significance 
+- Blue: Low significance or evidence against cancer
 
 Usage:
     # Single slide - High-resolution heatmap (default)
@@ -148,7 +148,7 @@ def create_heatmap_grid(df_slide, slide_dims, downsampling, tile_size=512):
     
     return average_heatmap
 
-def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, colormap='RdBu_r', high_res=True):
+def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.7, colormap='RdYlBu_r', high_res=True):
     """Plot and save the heatmap overlay in high resolution"""
     print("Generating high-resolution heatmap visualization...")
     
@@ -159,20 +159,38 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, 
         print("Warning: No valid scores to visualize")
         return
     
-    # Use symmetric range around zero for SHAP values
-    percentile_99 = np.percentile(np.abs(valid_scores), 99)
-    vmax = max(percentile_99, 0.001)  # Ensure we have some range
-    vmin = -vmax
-    norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+    # Adjust normalization for cancer diagnosis interpretation
+    # For cancer cases: positive SHAP = evidence FOR cancer (RED)
+    # negative SHAP = evidence AGAINST cancer (BLUE)
+    # Use asymmetric range to better highlight cancer-positive areas
+    vmin = np.percentile(valid_scores, 1)  # Use 1st percentile as minimum
+    vmax = np.percentile(valid_scores, 99)  # Use 99th percentile as maximum
+    
+    # Ensure we have meaningful range and emphasize positive values
+    if vmax <= 0:
+        vmax = max(np.max(valid_scores), 0.001)
+    if vmin >= 0:
+        vmin = min(np.min(valid_scores), -0.001)
+    
+    # Create asymmetric normalization to emphasize cancer-positive regions
+    # This makes red (cancer) more prominent
+    norm = mcolors.TwoSlopeNorm(vmin=vmin, vcenter=0, vmax=vmax)
     
     print(f"Color scale: [{vmin:.4f}, {vmax:.4f}]")
     
     if high_res:
-        # High-resolution single heatmap
-        # Calculate figure size based on heatmap dimensions
+        # Ultra high-resolution single heatmap
+        # Calculate figure size based on heatmap dimensions for maximum quality
         aspect_ratio = heatmap_grid.shape[1] / heatmap_grid.shape[0]  # width/height
-        fig_height = 12
+        
+        # Use much larger figure size for maximum resolution
+        fig_height = 20  # Increased from 12
         fig_width = fig_height * aspect_ratio
+        
+        # Limit maximum width to prevent memory issues
+        if fig_width > 30:
+            fig_width = 30
+            fig_height = fig_width / aspect_ratio
         
         fig, ax = plt.subplots(1, 1, figsize=(fig_width, fig_height))
         
@@ -209,13 +227,22 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, 
         
         # Add color scale explanation
         fig.text(0.5, 0.02, 
-                'Red: Strong evidence for Cancer | White: Neutral | Blue: Strong evidence for No Cancer',
+                'Red: High Cancer Significance | Yellow: Moderate | Blue: Low Significance / Non-Cancer',
                 ha='center', fontsize=14, style='italic')
         
         plt.tight_layout()
         plt.subplots_adjust(bottom=0.08)
-        plt.savefig(output_file, dpi=300, bbox_inches='tight', facecolor='white')
-        print(f"High-resolution heatmap saved to {output_file}")
+        
+        # Save with maximum quality settings
+        plt.savefig(output_file, 
+                   dpi=600,  # Increased from 300 for ultra-high resolution
+                   bbox_inches='tight', 
+                   facecolor='white',
+                   edgecolor='none',
+                   format='png',
+                   pil_kwargs={'optimize': False, 'compress_level': 1})  # Minimal compression for best quality
+        
+        print(f"Ultra high-resolution heatmap saved to {output_file} (DPI: 600)")
         plt.close()
         
     else:
@@ -270,7 +297,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=32, high_res=True):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True):
     """Create heatmap for a single slide"""
     print(f"\nProcessing slide: {slide_name}")
     
@@ -326,8 +353,8 @@ def main():
                        help='Path to save a single output heatmap image')
     parser.add_argument('--output-dir', 
                        help='Directory to save multiple output images')
-    parser.add_argument('--downsampling', type=int, default=32, 
-                       help='Factor to downsample the WSI for the grid (default: 32)')
+    parser.add_argument('--downsampling', type=int, default=16, 
+                       help='Factor to downsample the WSI for the grid (default: 16 for higher resolution)')
     parser.add_argument('--alpha', type=float, default=0.6, 
                        help='Transparency of heatmap overlay (0.0-1.0, default: 0.6)')
     parser.add_argument('--side-by-side', action='store_true', 
