@@ -1853,9 +1853,13 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
         if crosstab_data[1] is not None:
             crosstab_data[1].to_csv(output_path / 'diagnosis_proportions_by_cluster.csv')
     
-    # Create survival data Excel file
-    if slide_composition_data is not None:
+    # Create survival data Excel file (optional)
+    survival_data = None
+    if args.generate_survival_data and slide_composition_data is not None:
+        print("Generating survival data Excel file...")
         survival_data = create_survival_data_excel(df, slide_composition_data[0], output_dir, args.clinical_file)
+    elif not args.generate_survival_data:
+        print("Skipping survival data generation (use --generate-survival-data to enable)")
     
     # Save comprehensive metadata
     metadata = {
@@ -1913,7 +1917,7 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sl
     print(f"  • diagnostic_difference_heatmap.png - Diagnostic difference heatmap (flipped)")
     print(f"  • diagnostic_composition_matrix.csv - Diagnostic composition data")
     print(f"  • diagnostic_difference_matrix.csv - Diagnostic difference data")
-    if EXCEL_AVAILABLE:
+    if args.generate_survival_data and EXCEL_AVAILABLE:
         print(f"  • survival_data.xlsx - Clinical data combined with cluster proportions")
     print(f"  • analysis_metadata.json - Analysis metadata and summary")
 
@@ -1936,6 +1940,8 @@ def main():
                        help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
     parser.add_argument('--debug-model', action='store_true',
                        help='Debug mode: Skip SHAP analysis optimization, just train and save model quickly')
+    parser.add_argument('--generate-survival-data', action='store_true',
+                       help='Generate survival data Excel file (disabled by default for speed)')
     
     args = parser.parse_args()
     
@@ -1957,6 +1963,7 @@ def main():
         print(f"Minimum cluster size for multivariate: {args.min_cluster_size}")
         if args.debug_model:
             print("🔧 DEBUG MODE: Fast model training only (no SHAP optimization)")
+    print(f"Generate survival data: {'Yes' if args.generate_survival_data else 'No (use --generate-survival-data to enable)'}")
     
     # Check GPU availability and print status
     gpu_info = print_gpu_status()
