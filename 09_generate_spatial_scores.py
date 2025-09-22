@@ -113,7 +113,19 @@ def aggregate_for_slides(df, target_slides=None):
         sys.exit(1)
     
     # Create slide-level cluster proportions
-    slide_cluster_counts = df_filtered.groupby(['slide_name', 'global_cluster_id']).size().unstack(fill_value=0)
+    # Check which cluster column exists in the data
+    cluster_col = None
+    if 'global_cluster_id' in df_filtered.columns:
+        cluster_col = 'global_cluster_id'
+    elif 'projected_global_cluster_id' in df_filtered.columns:
+        cluster_col = 'projected_global_cluster_id'
+    else:
+        print("Error: Neither 'global_cluster_id' nor 'projected_global_cluster_id' column found")
+        print(f"Available columns: {list(df_filtered.columns)}")
+        sys.exit(1)
+    
+    print(f"Using cluster column: {cluster_col}")
+    slide_cluster_counts = df_filtered.groupby(['slide_name', cluster_col]).size().unstack(fill_value=0)
     slide_proportions = slide_cluster_counts.div(slide_cluster_counts.sum(axis=1), axis=0)
     
     # Ensure column names match model's expected feature names
@@ -157,9 +169,19 @@ def generate_tile_scores(df_filtered, slide_proportions, model):
     
     print("Mapping slide-level SHAP values back to individual tiles...")
     
+    # Determine which cluster column to use
+    cluster_col = None
+    if 'global_cluster_id' in df_filtered.columns:
+        cluster_col = 'global_cluster_id'
+    elif 'projected_global_cluster_id' in df_filtered.columns:
+        cluster_col = 'projected_global_cluster_id'
+    else:
+        print("Error: No cluster column found in filtered data")
+        sys.exit(1)
+    
     # Prepare the mapping
     # 1. Create feature name mapping for each tile
-    df_filtered['feature_name'] = df_filtered['global_cluster_id'].apply(lambda cid: f"Cluster_{int(cid)}")
+    df_filtered['feature_name'] = df_filtered[cluster_col].apply(lambda cid: f"Cluster_{int(cid)}")
     
     # 2. Create a mapping dictionary for efficient lookup
     shap_lookup = {}
@@ -175,17 +197,24 @@ def generate_tile_scores(df_filtered, slide_proportions, model):
         shap_value = shap_lookup.get((slide_name, feature_name), 0.0)
         tile_shap_values.append(shap_value)
     
-    # Create the final results DataFrame
-    results_df = pd.DataFrame({
+    # Create the final results DataFrame with flexible cluster column name
+    results_data = {
         'slide_name': df_filtered['slide_name'],
         'tile_filename': df_filtered['tile_filename'],
-        'tile_index_in_slide': df_filtered['tile_index_in_slide'],
-        'global_cluster_id': df_filtered['global_cluster_id'],
         'centroid_x': df_filtered['centroid_x'],
         'centroid_y': df_filtered['centroid_y'],
         'tile_counter': df_filtered['tile_counter'],
         'shap_value': tile_shap_values
-    })
+    }
+    
+    # Add cluster column with standardized name for output
+    results_data['global_cluster_id'] = df_filtered[cluster_col]
+    
+    # Add tile_index_in_slide if it exists
+    if 'tile_index_in_slide' in df_filtered.columns:
+        results_data['tile_index_in_slide'] = df_filtered['tile_index_in_slide']
+    
+    results_df = pd.DataFrame(results_data)
     
     print(f"Generated SHAP scores for {len(results_df):,} tiles")
     
