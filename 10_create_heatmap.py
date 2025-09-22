@@ -121,6 +121,37 @@ def create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling):
             
     return score_grid, mask_grid
 
+def create_score_and_density_grids(df_slide, slide_dims, downsampling):
+    """
+    Crée trois grilles :
+    1. Grille des scores d'importance (valeur absolue max).
+    2. Grille de densité (nombre de tuiles par cellule).
+    3. Grille binaire de masque tissulaire.
+    """
+    grid_width = int(np.ceil(slide_dims[0] / downsampling))
+    grid_height = int(np.ceil(slide_dims[1] / downsampling))
+    
+    score_grid = np.zeros((grid_height, grid_width), dtype=np.float32)
+    density_grid = np.zeros((grid_height, grid_width), dtype=np.float32)  # Nouvelle grille
+    mask_grid = np.zeros((grid_height, grid_width), dtype=np.float32)
+
+    coords_x = df_slide['centroid_x'].values
+    coords_y = df_slide['centroid_y'].values
+    scores = df_slide['shap_value'].values
+    
+    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
+    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
+
+    for i in range(len(scores)):
+        gx, gy = grid_x[i], grid_y[i]
+        
+        score_abs = abs(scores[i])
+        score_grid[gy, gx] = max(score_grid[gy, gx], score_abs)
+        density_grid[gy, gx] += 1  # On incrémente le compteur pour cette cellule
+        mask_grid[gy, gx] = 1.0
+            
+    return score_grid, density_grid, mask_grid
+
 def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_percentile=75):
     """Create hotspot visualization showing only significant decision areas"""
     # Calculate grid dimensions
@@ -291,6 +322,68 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     print(f"Heatmap masquée sauvegardée dans {output_file}")
     plt.close()
 
+def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.7, sigma=25.0, cmap_name='jet'):
+    """
+    Génère une heatmap où les scores sont normalisés par la densité cellulaire.
+    """
+    print(f"Génération de la heatmap normalisée par la densité (sigma={sigma})...")
+
+    # 1. Lisser les trois grilles
+    smoothed_scores = gaussian_filter(score_grid, sigma=sigma)
+    smoothed_density = gaussian_filter(density_grid, sigma=sigma)
+    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma)
+    
+    # 2. Créer le masque tissulaire final
+    tissue_mask = smoothed_mask > 0.01
+
+    # 3. DIVISER les scores par la densité
+    # On ajoute un petit epsilon (1e-6) à la densité pour éviter la division par zéro
+    # On effectue la division uniquement à l'intérieur du masque tissulaire
+    normalized_heatmap = np.zeros_like(smoothed_scores)
+    normalized_heatmap[tissue_mask] = np.divide(
+        smoothed_scores[tissue_mask], 
+        smoothed_density[tissue_mask] + 1e-6
+    )
+
+    # 4. Normaliser le résultat pour la coloration
+    non_zero_values = normalized_heatmap[normalized_heatmap > 0]
+    if non_zero_values.size > 0:
+        vmax = np.percentile(non_zero_values, 99)  # Utiliser un percentile pour la robustesse
+        norm = Normalize(vmin=0, vmax=vmax, clip=True)
+    else:
+        norm = Normalize(vmin=0, vmax=1)
+
+    # 5. Créer l'image RGBA et gérer l'alpha
+    cmap = plt.get_cmap(cmap_name)
+    heatmap_rgba = cmap(norm(normalized_heatmap))
+    
+    # L'alpha peut être basé sur le masque pour montrer uniquement les zones de tissu
+    alpha_channel = np.zeros_like(normalized_heatmap)
+    alpha_channel[tissue_mask] = alpha  # Appliquer une alpha constant sur le tissu
+    heatmap_rgba[:, :, 3] = alpha_channel
+
+    # 6. Affichage et sauvegarde (identique à la fonction précédente)
+    fig, ax = plt.subplots(figsize=(20, 12), dpi=300)
+    ax.imshow(slide_thumb, aspect='auto')
+    
+    heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
+    heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
+    
+    ax.imshow(heatmap_resized, aspect='auto')
+    
+    ax.set_title(f"Heatmap d'Importance Normalisée par la Densité : {slide_name}", fontsize=16)
+    ax.axis('off')
+    
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+    sm.set_array([])
+    cbar = fig.colorbar(sm, ax=ax, shrink=0.6, aspect=20, pad=0.02)
+    cbar.set_label("Importance / Densité", rotation=270, labelpad=20, fontsize=12)
+
+    plt.tight_layout()
+    plt.savefig(output_file, bbox_inches='tight', pad_inches=0.1, facecolor='white')
+    print(f"Heatmap normalisée sauvegardée dans {output_file}")
+    plt.close()
+
 def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, colormap='custom', high_res=True):
     """Plot and save the heatmap overlay in high resolution"""
     print("Generating high-resolution heatmap visualization...")
@@ -453,7 +546,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.6, sigma=25.0, background_quality=4):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.6, sigma=25.0, background_quality=4, normalize_by_density=False):
     """Crée une heatmap lissée et masquée pour une seule lame"""
     print(f"\nTraitement de la lame : {slide_name}")
     
@@ -473,11 +566,14 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
         
-        # 1. Créer la grille de scores et la grille de masque
-        score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
-        
-        # 2. Générer et sauvegarder la heatmap
-        plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='jet')
+        if normalize_by_density:
+            # Nouvelle approche : normalisation par densité
+            score_grid, density_grid, mask_grid = create_score_and_density_grids(df_slide, slide_dims, downsampling)
+            plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma)
+        else:
+            # Comportement précédent : heatmap standard
+            score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
+            plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='jet')
         
         slide.close()
         return True
@@ -512,6 +608,8 @@ def main():
                        help='Background image quality factor (default: 4, lower = higher quality)')
     parser.add_argument('--hotspot-threshold', type=float, default=75.0, 
                        help='Percentile threshold for hotspots (default: 75.0, higher = fewer hotspots)')
+    parser.add_argument('--normalize-by-density', action='store_true', 
+                       help='Normalise la heatmap par la densité cellulaire locale')
     
     args = parser.parse_args()
     
@@ -528,7 +626,8 @@ def main():
     print(f"Background quality factor: {args.background_quality}")
     print(f"Gaussian smoothing sigma: {args.sigma}")
     print(f"Heatmap transparency: {args.alpha}")
-    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'Smoothed and masked heatmap visualization'}")
+    print(f"Density normalization: {'Enabled' if args.normalize_by_density else 'Disabled'}")
+    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else 'Standard smoothed heatmap')}")
     
     # Validate arguments
     if multiple_slides:
@@ -589,13 +688,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, args.alpha, args.sigma, args.background_quality):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, args.alpha, args.sigma, args.background_quality, args.normalize_by_density):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, args.alpha, args.sigma, args.background_quality):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, args.alpha, args.sigma, args.background_quality, args.normalize_by_density):
             success_count = 1
     
     # Summary
