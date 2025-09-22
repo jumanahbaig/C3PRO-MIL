@@ -5,10 +5,10 @@ Generate Spatial Heatmap from Tile Scores
 This script takes a CSV of tile scores and a whole-slide image (WSI)
 to generate and overlay a heatmap based on the Averaging Grid method.
 
-The heatmap uses an optimized colormap for cancer diagnosis where:
-- Red: High cancer significance (strong evidence for cancer)
-- Yellow: Moderate significance 
-- Blue: Low significance or evidence against cancer
+The visualization shows only significant decision hotspots where:
+- Red areas: High cancer significance (strong evidence for cancer)
+- Blue areas: Evidence against cancer (protective regions)
+- Transparent areas: Non-significant regions (filtered out)
 
 Usage:
     # Single slide - High-resolution heatmap with crisp background (default)
@@ -48,8 +48,7 @@ import sys
 import time
 from PIL import Image, ImageFilter
 from tqdm import tqdm
-from scipy import ndimage
-from scipy.interpolate import griddata
+# Removed scipy imports - back to basic approach
 
 # OpenSlide for reading WSIs
 try:
@@ -88,14 +87,14 @@ def find_wsi_file(slide_name, wsi_dir):
     
     return None
 
-def create_smooth_heatmap(df_slide, slide_dims, downsampling, smoothing_sigma=3.0):
-    """Create a smooth, interpolated heatmap from tile coordinates and scores"""
-    # Calculate grid dimensions based on the slide dimensions and downsampling
+def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_percentile=75):
+    """Create hotspot visualization showing only significant decision areas"""
+    # Calculate grid dimensions
     grid_width = slide_dims[0] // downsampling
     grid_height = slide_dims[1] // downsampling
-    grid_dims = (grid_height, grid_width)  # (rows, cols) for numpy
+    grid_dims = (grid_height, grid_width)
     
-    print(f"Creating smooth {grid_width}x{grid_height} heatmap (downsampling: {downsampling}x)")
+    print(f"Creating hotspot visualization {grid_width}x{grid_height} (downsampling: {downsampling}x)")
     
     # Get coordinates and scores
     coords_x = df_slide['centroid_x'].values
@@ -110,83 +109,74 @@ def create_smooth_heatmap(df_slide, slide_dims, downsampling, smoothing_sigma=3.
     
     if len(coords_x) == 0:
         print("Warning: No valid coordinates found for this slide")
-        return np.full(grid_dims, np.nan)
+        return np.full(grid_dims, np.nan), []
     
     print(f"Processing {len(coords_x):,} tiles with valid coordinates...")
     
-    # Convert coordinates to grid space
-    grid_coords_x = coords_x / downsampling
-    grid_coords_y = coords_y / downsampling
+    # Calculate threshold for significant scores
+    positive_scores = scores[scores > 0]
+    negative_scores = scores[scores < 0]
     
-    # Create regular grid for interpolation
-    xi = np.linspace(0, grid_width-1, grid_width)
-    yi = np.linspace(0, grid_height-1, grid_height)
-    xi_grid, yi_grid = np.meshgrid(xi, yi)
-    
-    # Interpolate scores onto regular grid using griddata
-    print("Interpolating scores onto regular grid...")
-    points = np.column_stack((grid_coords_x, grid_coords_y))
-    
-    # Use 'linear' interpolation with 'nearest' for extrapolation
-    try:
-        interpolated = griddata(points, scores, (xi_grid, yi_grid), 
-                              method='linear', fill_value=np.nan)
-        
-        # Fill NaN values with nearest neighbor interpolation
-        nan_mask = np.isnan(interpolated)
-        if np.any(nan_mask):
-            nearest_interp = griddata(points, scores, (xi_grid, yi_grid), 
-                                    method='nearest', fill_value=0)
-            interpolated[nan_mask] = nearest_interp[nan_mask]
-            
-    except Exception as e:
-        print(f"Interpolation failed: {e}. Using simple gridding...")
-        # Fallback to simple gridding
-        interpolated = np.full(grid_dims, np.nan)
-        grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
-        grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
-        
-        # Average scores for tiles in same grid cell
-        for i in range(len(scores)):
-            if np.isnan(interpolated[grid_y[i], grid_x[i]]):
-                interpolated[grid_y[i], grid_x[i]] = scores[i]
-            else:
-                interpolated[grid_y[i], grid_x[i]] = (interpolated[grid_y[i], grid_x[i]] + scores[i]) / 2
-    
-    # Apply Gaussian smoothing for continuous appearance
-    print(f"Applying Gaussian smoothing (sigma={smoothing_sigma})...")
-    
-    # Handle NaN values for smoothing
-    valid_mask = ~np.isnan(interpolated)
-    if np.any(valid_mask):
-        # Create a version with zeros instead of NaN for smoothing
-        smooth_input = np.where(valid_mask, interpolated, 0)
-        weight_input = valid_mask.astype(float)
-        
-        # Apply Gaussian filter
-        smoothed_scores = ndimage.gaussian_filter(smooth_input, sigma=smoothing_sigma)
-        smoothed_weights = ndimage.gaussian_filter(weight_input, sigma=smoothing_sigma)
-        
-        # Normalize by weights to handle edge effects
-        final_heatmap = np.divide(smoothed_scores, smoothed_weights, 
-                                out=np.full_like(smoothed_scores, np.nan),
-                                where=smoothed_weights > 0.01)
+    if len(positive_scores) > 0:
+        pos_threshold = np.percentile(positive_scores, threshold_percentile)
     else:
-        final_heatmap = interpolated
+        pos_threshold = 0.1
+        
+    if len(negative_scores) > 0:
+        neg_threshold = np.percentile(negative_scores, 100 - threshold_percentile)
+    else:
+        neg_threshold = -0.1
     
-    # Print statistics
-    valid_cells = np.sum(~np.isnan(final_heatmap))
+    print(f"Hotspot thresholds: positive > {pos_threshold:.3f}, negative < {neg_threshold:.3f}")
+    
+    # Initialize grid with NaN (transparent)
+    heatmap_grid = np.full(grid_dims, np.nan)
+    hotspot_info = []
+    
+    # Convert coordinates to grid coordinates
+    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
+    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
+    
+    # Only show significant hotspots
+    for i in range(len(scores)):
+        score = scores[i]
+        gx, gy = grid_x[i], grid_y[i]
+        
+        # Only add to heatmap if score is significant
+        if score > pos_threshold or score < neg_threshold:
+            # If multiple significant tiles in same grid cell, take the most extreme
+            current_val = heatmap_grid[gy, gx]
+            if np.isnan(current_val):
+                heatmap_grid[gy, gx] = score
+            else:
+                # Keep the most extreme value
+                if abs(score) > abs(current_val):
+                    heatmap_grid[gy, gx] = score
+            
+            # Store hotspot info
+            hotspot_info.append({
+                'x': coords_x[i],
+                'y': coords_y[i], 
+                'score': score,
+                'grid_x': gx,
+                'grid_y': gy
+            })
+    
+    # Statistics
+    valid_cells = np.sum(~np.isnan(heatmap_grid))
     total_cells = grid_dims[0] * grid_dims[1]
     coverage = (valid_cells / total_cells) * 100
     
-    print(f"Smooth heatmap statistics:")
+    print(f"Hotspot statistics:")
     print(f"  • Grid size: {grid_width} x {grid_height} = {total_cells:,} cells")
-    print(f"  • Cells with data: {valid_cells:,} ({coverage:.1f}%)")
-    if valid_cells > 0:
-        print(f"  • Score range: [{np.nanmin(final_heatmap):.4f}, {np.nanmax(final_heatmap):.4f}]")
-        print(f"  • Score mean: {np.nanmean(final_heatmap):.4f}")
+    print(f"  • Hotspot cells: {valid_cells:,} ({coverage:.1f}%)")
+    print(f"  • Total hotspots: {len(hotspot_info):,}")
     
-    return final_heatmap
+    if valid_cells > 0:
+        print(f"  • Score range: [{np.nanmin(heatmap_grid):.4f}, {np.nanmax(heatmap_grid):.4f}]")
+        print(f"  • Score mean: {np.nanmean(heatmap_grid):.4f}")
+    
+    return heatmap_grid, hotspot_info
 
 def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, colormap='custom', high_res=True):
     """Plot and save the heatmap overlay in high resolution"""
@@ -350,7 +340,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True, smoothing_sigma=4.0, background_quality=4):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, high_res=True, hotspot_threshold=75.0, background_quality=4):
     """Create heatmap for a single slide"""
     print(f"\nProcessing slide: {slide_name}")
     
@@ -383,8 +373,8 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         slide_thumb = slide.get_thumbnail(thumb_size)
         print(f"Background image size: {slide_thumb.size}")
         
-        # Create the smooth heatmap
-        heatmap_grid = create_smooth_heatmap(df_slide, slide_dims, downsampling, smoothing_sigma=smoothing_sigma)
+        # Create hotspot visualization (only significant areas)
+        heatmap_grid, hotspot_info = create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_percentile=hotspot_threshold)
         
         # Plot and save
         plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, high_res=high_res)
@@ -416,10 +406,11 @@ def main():
                        help='Transparency of heatmap overlay (0.0-1.0, default: 0.6)')
     parser.add_argument('--side-by-side', action='store_true', 
                        help='Generate side-by-side comparison instead of high-resolution single heatmap')
-    parser.add_argument('--smoothing', type=float, default=4.0, 
-                       help='Gaussian smoothing sigma for heatmap (default: 4.0, higher = smoother)')
+# Removed smoothing parameter - using hotspot approach instead
     parser.add_argument('--background-quality', type=int, default=4, 
                        help='Background image quality factor (default: 4, lower = higher quality)')
+    parser.add_argument('--hotspot-threshold', type=float, default=75.0, 
+                       help='Percentile threshold for hotspots (default: 75.0, higher = fewer hotspots)')
     
     args = parser.parse_args()
     
@@ -434,9 +425,9 @@ def main():
     print(f"Processing {len(slide_names)} slide(s): {slide_names}")
     print(f"Downsampling factor: {args.downsampling}")
     print(f"Background quality factor: {args.background_quality}")
+    print(f"Hotspot threshold: {args.hotspot_threshold}th percentile")
     print(f"Heatmap transparency: {args.alpha}")
-    print(f"Smoothing sigma: {args.smoothing}")
-    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'High-resolution single heatmap'}")
+    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'High-resolution hotspot visualization'}")
     
     # Validate arguments
     if multiple_slides:
@@ -497,13 +488,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode, args.smoothing, args.background_quality):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode, args.hotspot_threshold, args.background_quality):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode, args.smoothing, args.background_quality):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode, args.hotspot_threshold, args.background_quality):
             success_count = 1
     
     # Summary
