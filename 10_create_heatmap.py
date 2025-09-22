@@ -11,12 +11,22 @@ The heatmap uses a diverging colormap where:
 - Blue: High negative SHAP value (strong evidence for 'no cancer')
 
 Usage:
+    # Single slide - High-resolution heatmap (default)
     python 10_create_heatmap.py \
         --scores-csv spatial_analysis/tile_scores.csv \
         --slide-name '22HI050183-1-A02-1' \
         --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
         --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
         --downsampling 32
+        
+    # Single slide - Side-by-side comparison
+    python 10_create_heatmap.py \
+        --scores-csv spatial_analysis/tile_scores.csv \
+        --slide-name '22HI050183-1-A02-1' \
+        --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
+        --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
+        --downsampling 32 \
+        --side-by-side
         
     # Process multiple slides
     python 10_create_heatmap.py \
@@ -138,9 +148,9 @@ def create_heatmap_grid(df_slide, slide_dims, downsampling, tile_size=512):
     
     return average_heatmap
 
-def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, colormap='RdBu_r'):
-    """Plot and save the heatmap overlay"""
-    print("Generating heatmap visualization...")
+def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, colormap='RdBu_r', high_res=True):
+    """Plot and save the heatmap overlay in high resolution"""
+    print("Generating high-resolution heatmap visualization...")
     
     # Calculate color normalization
     # Use percentiles to handle outliers
@@ -157,51 +167,110 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.6, 
     
     print(f"Color scale: [{vmin:.4f}, {vmax:.4f}]")
     
-    # Create the plot
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(24, 12))
-    
-    # Left panel: Original slide
-    ax1.imshow(slide_thumb)
-    ax1.set_title(f'Original Slide: {slide_name}', fontsize=14)
-    ax1.axis('off')
-    
-    # Right panel: Heatmap overlay
-    ax2.imshow(slide_thumb)
-    
-    # Create heatmap overlay
-    # We need to handle NaN values properly for the overlay
-    heatmap_rgba = plt.cm.get_cmap(colormap)(norm(heatmap_grid))
-    
-    # Set alpha to 0 for NaN values (transparent)
-    nan_mask = np.isnan(heatmap_grid)
-    heatmap_rgba[nan_mask, 3] = 0  # Set alpha channel to 0 for NaN
-    heatmap_rgba[~nan_mask, 3] = alpha  # Set alpha for valid values
-    
-    # Resize heatmap to match thumbnail dimensions
-    heatmap_pil = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
-    heatmap_resized = heatmap_pil.resize(slide_thumb.size, Image.Resampling.NEAREST)
-    
-    ax2.imshow(heatmap_resized)
-    ax2.set_title(f'SHAP Score Heatmap: {slide_name}', fontsize=14)
-    ax2.axis('off')
-    
-    # Add a colorbar
-    cbar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=colormap), 
-                       ax=[ax1, ax2], shrink=0.6, aspect=40, pad=0.02)
-    cbar.set_label('SHAP Value\n(Contribution to Cancer Prediction)', rotation=270, labelpad=25, fontsize=12)
-    
-    # Add color scale explanation
-    fig.text(0.5, 0.02, 
-            'Red: Strong evidence for Cancer | White: Neutral | Blue: Strong evidence for No Cancer',
-            ha='center', fontsize=12, style='italic')
-    
-    plt.tight_layout()
-    plt.subplots_adjust(bottom=0.08)
-    plt.savefig(output_file, dpi=150, bbox_inches='tight')
-    print(f"Heatmap saved to {output_file}")
-    plt.close()
+    if high_res:
+        # High-resolution single heatmap
+        # Calculate figure size based on heatmap dimensions
+        aspect_ratio = heatmap_grid.shape[1] / heatmap_grid.shape[0]  # width/height
+        fig_height = 12
+        fig_width = fig_height * aspect_ratio
+        
+        fig, ax = plt.subplots(1, 1, figsize=(fig_width, fig_height))
+        
+        # Create heatmap overlay on the slide thumbnail
+        ax.imshow(slide_thumb, extent=[0, heatmap_grid.shape[1], heatmap_grid.shape[0], 0])
+        
+        # Create heatmap overlay
+        # Use matplotlib.colormaps instead of deprecated plt.cm.get_cmap
+        try:
+            cmap = plt.colormaps[colormap]
+        except:
+            cmap = plt.cm.get_cmap(colormap)  # Fallback for older matplotlib
+            
+        heatmap_rgba = cmap(norm(heatmap_grid))
+        
+        # Set alpha to 0 for NaN values (transparent)
+        nan_mask = np.isnan(heatmap_grid)
+        heatmap_rgba[nan_mask, 3] = 0  # Set alpha channel to 0 for NaN
+        heatmap_rgba[~nan_mask, 3] = alpha  # Set alpha for valid values
+        
+        # Display heatmap at native resolution
+        ax.imshow(heatmap_rgba, extent=[0, heatmap_grid.shape[1], heatmap_grid.shape[0], 0])
+        ax.set_title(f'SHAP Score Heatmap: {slide_name}', fontsize=16, pad=20)
+        ax.axis('off')
+        
+        # Add a colorbar
+        try:
+            cbar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), 
+                               ax=ax, shrink=0.8, aspect=30, pad=0.02)
+        except:
+            cbar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=colormap), 
+                               ax=ax, shrink=0.8, aspect=30, pad=0.02)
+        cbar.set_label('SHAP Value\n(Contribution to Cancer Prediction)', rotation=270, labelpad=25, fontsize=14)
+        
+        # Add color scale explanation
+        fig.text(0.5, 0.02, 
+                'Red: Strong evidence for Cancer | White: Neutral | Blue: Strong evidence for No Cancer',
+                ha='center', fontsize=14, style='italic')
+        
+        plt.tight_layout()
+        plt.subplots_adjust(bottom=0.08)
+        plt.savefig(output_file, dpi=300, bbox_inches='tight', facecolor='white')
+        print(f"High-resolution heatmap saved to {output_file}")
+        plt.close()
+        
+    else:
+        # Original side-by-side layout (kept for backward compatibility)
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(24, 12))
+        
+        # Left panel: Original slide
+        ax1.imshow(slide_thumb)
+        ax1.set_title(f'Original Slide: {slide_name}', fontsize=14)
+        ax1.axis('off')
+        
+        # Right panel: Heatmap overlay
+        ax2.imshow(slide_thumb)
+        
+        # Create heatmap overlay
+        try:
+            cmap = plt.colormaps[colormap]
+            heatmap_rgba = cmap(norm(heatmap_grid))
+        except:
+            heatmap_rgba = plt.cm.get_cmap(colormap)(norm(heatmap_grid))
+        
+        # Set alpha to 0 for NaN values (transparent)
+        nan_mask = np.isnan(heatmap_grid)
+        heatmap_rgba[nan_mask, 3] = 0  # Set alpha channel to 0 for NaN
+        heatmap_rgba[~nan_mask, 3] = alpha  # Set alpha for valid values
+        
+        # Resize heatmap to match thumbnail dimensions
+        heatmap_pil = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
+        heatmap_resized = heatmap_pil.resize(slide_thumb.size, Image.Resampling.NEAREST)
+        
+        ax2.imshow(heatmap_resized)
+        ax2.set_title(f'SHAP Score Heatmap: {slide_name}', fontsize=14)
+        ax2.axis('off')
+        
+        # Add a colorbar
+        try:
+            cbar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), 
+                               ax=[ax1, ax2], shrink=0.6, aspect=40, pad=0.02)
+        except:
+            cbar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=colormap), 
+                               ax=[ax1, ax2], shrink=0.6, aspect=40, pad=0.02)
+        cbar.set_label('SHAP Value\n(Contribution to Cancer Prediction)', rotation=270, labelpad=25, fontsize=12)
+        
+        # Add color scale explanation
+        fig.text(0.5, 0.02, 
+                'Red: Strong evidence for Cancer | White: Neutral | Blue: Strong evidence for No Cancer',
+                ha='center', fontsize=12, style='italic')
+        
+        plt.tight_layout()
+        plt.subplots_adjust(bottom=0.08)
+        plt.savefig(output_file, dpi=150, bbox_inches='tight')
+        print(f"Heatmap saved to {output_file}")
+        plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=32):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=32, high_res=True):
     """Create heatmap for a single slide"""
     print(f"\nProcessing slide: {slide_name}")
     
@@ -234,7 +303,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         heatmap_grid = create_heatmap_grid(df_slide, slide_dims, downsampling)
         
         # Plot and save
-        plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file)
+        plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, high_res=high_res)
         
         slide.close()
         return True
@@ -261,6 +330,8 @@ def main():
                        help='Factor to downsample the WSI for the grid (default: 32)')
     parser.add_argument('--alpha', type=float, default=0.6, 
                        help='Transparency of heatmap overlay (0.0-1.0, default: 0.6)')
+    parser.add_argument('--side-by-side', action='store_true', 
+                       help='Generate side-by-side comparison instead of high-resolution single heatmap')
     
     args = parser.parse_args()
     
@@ -270,10 +341,12 @@ def main():
     # Parse slide names
     slide_names = [s.strip() for s in args.slide_name.split(',')]
     multiple_slides = len(slide_names) > 1
+    high_res_mode = not args.side_by_side  # Default to high-res unless side-by-side is requested
     
     print(f"Processing {len(slide_names)} slide(s): {slide_names}")
     print(f"Downsampling factor: {args.downsampling}")
     print(f"Heatmap transparency: {args.alpha}")
+    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else 'High-resolution single heatmap'}")
     
     # Validate arguments
     if multiple_slides:
@@ -334,13 +407,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, high_res_mode):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, high_res_mode):
             success_count = 1
     
     # Summary
