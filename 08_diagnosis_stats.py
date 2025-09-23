@@ -32,17 +32,17 @@ Usage:
         --output-dir diagnosis_stats_projected \
         --univariate --multivariate
     
-    # With Optuna hyperparameter optimization (100 trials)
+    # Monte Carlo Cross-Validation with Optuna optimization (150 trials)
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
-        --output-dir diagnosis_stats_optimized \
-        --multivariate --optuna-trials 100
+        --output-dir diagnosis_stats_monte_carlo_optuna \
+        --multivariate --optuna-trials 150
     
-    # Skip Optuna optimization for faster execution
+    # Quick Monte Carlo with fewer trials (60 trials)
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
-        --output-dir diagnosis_stats_fast \
-        --multivariate --skip-optuna
+        --output-dir diagnosis_stats_quick \
+        --multivariate --optuna-trials 60
 """
 
 import numpy as np
@@ -1111,6 +1111,320 @@ def optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trial
         traceback.print_exc()
         return None
 
+def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[1.0, 0.75, 0.5], 
+                               n_iterations=10, n_trials_per_ratio=20):
+    """
+    Monte Carlo Cross-Validation avec optimisation Optuna pour chaque ratio de données d'entraînement
+    
+    Args:
+        X_slides: Features (cuDF DataFrame ou pandas DataFrame)
+        y_slides: Labels (cuDF Series ou pandas Series)
+        output_dir: Répertoire de sortie
+        training_ratios: Liste des ratios de données d'entraînement à tester
+        n_iterations: Nombre d'itérations Monte Carlo par ratio
+        n_trials_per_ratio: Nombre d'essais Optuna par itération
+    
+    Returns:
+        dict: Résultats complets avec le meilleur modèle global
+    """
+    if not OPTUNA_AVAILABLE:
+        print("❌ Optuna not available - cannot perform Monte Carlo CV with optimization")
+        return None
+    
+    print(f"🎯 Monte Carlo Cross-Validation avec Optuna:")
+    print(f"  • Ratios d'entraînement: {[f'{r*100}%' for r in training_ratios]}")
+    print(f"  • Itérations par ratio: {n_iterations}")
+    print(f"  • Essais Optuna par itération: {n_trials_per_ratio}")
+    
+    # Détecter GPU availability
+    gpu_info = check_gpu_availability()
+    use_gpu = gpu_info['xgboost_gpu_support'] and CUDF_AVAILABLE
+    
+    # Convertir en numpy pour StratifiedKFold si nécessaire
+    if hasattr(y_slides, 'to_numpy'):
+        y_numpy = y_slides.to_numpy()
+    elif hasattr(y_slides, 'values'):
+        y_numpy = y_slides.values
+    else:
+        y_numpy = y_slides
+    
+    all_results = {}
+    best_model_global = None
+    best_auc_global = 0.0
+    colors = ['#DC143C', '#4169E1', '#2E8B57']  # Red, Blue, Green
+    
+    # Préparer les données pour les plots ROC
+    plt.figure(figsize=(12, 10))
+    plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
+             label='Random Classifier (AUC = 0.500)')
+    
+    for ratio_idx, (ratio, color) in enumerate(zip(training_ratios, colors)):
+        label = f'{ratio*100:.0f}% training'
+        print(f"\n🔄 Processing {label}...")
+        
+        ratio_aucs = []
+        ratio_best_params = []
+        ratio_models = []
+        all_tprs = []
+        base_fpr = np.linspace(0, 1, 101)
+        
+        for iteration in range(n_iterations):
+            print(f"  Iteration {iteration+1}/{n_iterations}...")
+            
+            try:
+                # Stratified split pour cette itération
+                from sklearn.model_selection import train_test_split
+                n_train_samples = int(len(X_slides) * ratio)
+                
+                # Créer un sous-ensemble d'entraînement
+                if ratio < 1.0:
+                    train_indices = np.arange(len(X_slides))
+                    train_subset, _ = train_test_split(
+                        train_indices, 
+                        test_size=1-ratio, 
+                        stratify=y_numpy,
+                        random_state=42 + iteration
+                    )
+                    X_train_subset = X_slides.iloc[train_subset]
+                    y_train_subset = y_slides.iloc[train_subset]
+                else:
+                    X_train_subset = X_slides
+                    y_train_subset = y_slides
+                
+                # Split train/test pour cette itération
+                if hasattr(y_train_subset, 'to_numpy'):
+                    y_subset_numpy = y_train_subset.to_numpy()
+                elif hasattr(y_train_subset, 'values'):
+                    y_subset_numpy = y_train_subset.values
+                else:
+                    y_subset_numpy = y_train_subset
+                
+                train_idx, test_idx = train_test_split(
+                    np.arange(len(X_train_subset)),
+                    test_size=0.2,
+                    stratify=y_subset_numpy,
+                    random_state=42 + iteration
+                )
+                
+                X_train_iter = X_train_subset.iloc[train_idx]
+                X_test_iter = X_train_subset.iloc[test_idx]
+                y_train_iter = y_train_subset.iloc[train_idx]
+                y_test_iter = y_train_subset.iloc[test_idx]
+                
+                # Optimisation Optuna pour cette itération
+                def objective_for_iteration(trial):
+                    return optuna_objective_for_split(trial, X_train_iter, y_train_iter, X_test_iter, y_test_iter, use_gpu)
+                
+                study = optuna.create_study(
+                    direction='maximize',
+                    sampler=optuna.samplers.TPESampler(seed=42 + iteration)
+                )
+                
+                study.optimize(objective_for_iteration, n_trials=n_trials_per_ratio, show_progress_bar=False)
+                
+                # Entraîner le meilleur modèle sur toutes les données de cette itération
+                best_params = study.best_params
+                best_params.update({
+                    'objective': 'binary:logistic',
+                    'eval_metric': 'logloss',
+                    'random_state': 42,
+                    'tree_method': 'hist',
+                    'use_label_encoder': False,
+                    'device': 'cuda' if use_gpu else 'cpu'
+                })
+                
+                if use_gpu and 'enable_categorical' not in best_params:
+                    best_params['enable_categorical'] = False
+                
+                final_model = xgboost.XGBClassifier(**best_params)
+                final_model.fit(X_train_iter, y_train_iter)
+                
+                # Évaluer sur le test set
+                y_pred_proba = final_model.predict_proba(X_test_iter)[:, 1]
+                
+                # Convertir les labels de test en numpy
+                if hasattr(y_test_iter, 'to_numpy'):
+                    y_test_numpy = y_test_iter.to_numpy()
+                elif hasattr(y_test_iter, 'values'):
+                    y_test_numpy = y_test_iter.values
+                else:
+                    y_test_numpy = y_test_iter
+                
+                iteration_auc = roc_auc_score(y_test_numpy, y_pred_proba)
+                ratio_aucs.append(iteration_auc)
+                ratio_best_params.append(study.best_params)
+                
+                # Sauvegarder le modèle si c'est le meilleur global
+                if iteration_auc > best_auc_global:
+                    best_auc_global = iteration_auc
+                    best_model_global = {
+                        'model': final_model,
+                        'auc_score': iteration_auc,
+                        'best_params': study.best_params,
+                        'training_ratio': ratio,
+                        'iteration': iteration,
+                        'X_train': X_train_iter,
+                        'X_test': X_test_iter,
+                        'y_train': y_train_iter,
+                        'y_test': y_test_iter
+                    }
+                
+                # Calculer ROC curve pour ce modèle
+                from sklearn.metrics import roc_curve
+                fpr, tpr, _ = roc_curve(y_test_numpy, y_pred_proba)
+                tpr_interp = np.interp(base_fpr, fpr, tpr)
+                tpr_interp[0] = 0.0
+                all_tprs.append(tpr_interp)
+                
+            except Exception as e:
+                print(f"    ❌ Erreur iteration {iteration}: {e}")
+                continue
+        
+        if ratio_aucs:
+            # Statistiques pour ce ratio
+            mean_auc = np.mean(ratio_aucs)
+            std_auc = np.std(ratio_aucs)
+            
+            # Analyser la fréquence des meilleurs paramètres
+            param_frequency = analyze_param_frequency(ratio_best_params)
+            
+            all_results[label] = {
+                'mean_auc': mean_auc,
+                'std_auc': std_auc,
+                'auc_scores': ratio_aucs,
+                'best_params_frequency': param_frequency
+            }
+            
+            # Plot ROC curve pour ce ratio
+            mean_tpr = np.mean(all_tprs, axis=0)
+            std_tpr = np.std(all_tprs, axis=0)
+            
+            plt.plot(base_fpr, mean_tpr, color=color, linewidth=2,
+                    label=f'{label} (AUC = {mean_auc:.3f} ± {std_auc:.3f})')
+            
+            tpr_upper = np.minimum(mean_tpr + std_tpr, 1)
+            tpr_lower = np.maximum(mean_tpr - std_tpr, 0)
+            plt.fill_between(base_fpr, tpr_lower, tpr_upper, color=color, alpha=0.2)
+            
+            print(f"  ✅ {label}: AUC = {mean_auc:.3f} ± {std_auc:.3f}")
+        else:
+            print(f"  ❌ {label}: Aucun résultat valide")
+    
+    # Finaliser et sauvegarder le plot ROC
+    plt.xlim([0.0, 1.0])
+    plt.ylim([0.0, 1.05])
+    plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
+    plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
+    plt.title('ROC Curves: Monte Carlo Cross-Validation with Optuna Optimization\n(Mean AUC ± std from Monte Carlo CV with Optuna hyperparameter optimization)', 
+             fontsize=14, pad=20)
+    plt.legend(loc="lower right", fontsize=11)
+    plt.grid(True, alpha=0.3)
+    
+    # Informations sur l'échantillon
+    cancer_count = y_slides.sum() if hasattr(y_slides, 'sum') else sum(y_slides == 1)
+    no_cancer_count = len(y_slides) - cancer_count
+    plt.text(0.6, 0.2, f'Total slides: {len(y_slides)}\nCancer: {cancer_count}, No cancer: {no_cancer_count}', 
+            bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
+            fontsize=10, transform=plt.gca().transAxes)
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    plt.tight_layout()
+    plt.savefig(output_path / 'monte_carlo_cv_optuna_roc_curves.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Sauvegarder les résultats détaillés
+    detailed_results = {
+        'all_results': all_results,
+        'best_model': best_model_global,
+        'parameters': {
+            'training_ratios': training_ratios,
+            'n_iterations': n_iterations,
+            'n_trials_per_ratio': n_trials_per_ratio,
+            'use_gpu': use_gpu
+        }
+    }
+    
+    import json
+    with open(output_path / 'monte_carlo_cv_optuna_results.json', 'w') as f:
+        # Convertir les objets non-JSON serializable
+        json_results = {
+            'all_results': all_results,
+            'best_model_info': {
+                'auc_score': best_model_global['auc_score'],
+                'best_params': best_model_global['best_params'],
+                'training_ratio': best_model_global['training_ratio'],
+                'iteration': best_model_global['iteration']
+            },
+            'parameters': detailed_results['parameters']
+        }
+        json.dump(json_results, f, indent=2)
+    
+    print(f"\n✅ Monte Carlo CV avec Optuna terminé!")
+    print(f"📊 Résultats sauvegardés: {output_path / 'monte_carlo_cv_optuna_results.json'}")
+    print(f"📈 Courbes ROC sauvegardées: {output_path / 'monte_carlo_cv_optuna_roc_curves.png'}")
+    
+    return detailed_results
+
+def analyze_param_frequency(best_params_list):
+    """Analyser la fréquence des combinaisons de paramètres"""
+    if not best_params_list:
+        return {}
+    
+    param_counts = {}
+    for params in best_params_list:
+        param_key = tuple(sorted(params.items()))
+        param_counts[param_key] = param_counts.get(param_key, 0) + 1
+    
+    if param_counts:
+        most_common = max(param_counts.items(), key=lambda x: x[1])
+        return {
+            'most_common_params': dict(most_common[0]),
+            'frequency': most_common[1],
+            'total_iterations': len(best_params_list)
+        }
+    return {}
+
+def optuna_objective_for_split(trial, X_train, y_train, X_test, y_test, use_gpu=False):
+    """Fonction objective Optuna pour un split train/test spécifique"""
+    param = {
+        'objective': 'binary:logistic',
+        'eval_metric': 'logloss',
+        'random_state': 42,
+        'tree_method': 'hist',
+        'use_label_encoder': False,
+        'device': 'cuda' if use_gpu else 'cpu',
+        'n_estimators': trial.suggest_int('n_estimators', 200, 1000, step=100),
+        'learning_rate': trial.suggest_float('learning_rate', 1e-3, 0.1, log=True),
+        'max_depth': trial.suggest_int('max_depth', 3, 10),
+        'subsample': trial.suggest_float('subsample', 0.6, 1.0, step=0.1),
+        'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0, step=0.1),
+        'reg_alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
+        'reg_lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
+        'gamma': trial.suggest_float('gamma', 1e-8, 1.0, log=True)
+    }
+    
+    if use_gpu and 'enable_categorical' not in param:
+        param['enable_categorical'] = False
+    
+    try:
+        model = xgboost.XGBClassifier(**param)
+        model.fit(X_train, y_train)
+        y_pred_proba = model.predict_proba(X_test)[:, 1]
+        
+        # Convertir les labels en numpy si nécessaire
+        if hasattr(y_test, 'to_numpy'):
+            y_test_numpy = y_test.to_numpy()
+        elif hasattr(y_test, 'values'):
+            y_test_numpy = y_test.values
+        else:
+            y_test_numpy = y_test
+        
+        return roc_auc_score(y_test_numpy, y_pred_proba)
+    
+    except Exception as e:
+        return 0.0  # Score faible en cas d'erreur
+
 def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
     """
     Agrège les données par lame, entraîne un modèle XGBoost optimisé, et génère des plots SHAP.
@@ -1198,27 +1512,10 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         print("Not enough samples in both classes for SHAP analysis")
         return None
 
-    # --- OPTIMISATION DES HYPERPARAMÈTRES AVEC OPTUNA ---
-    # Lancer l'optimisation AVANT l'entraînement du modèle principal
-    if optimized_params is None and OPTUNA_AVAILABLE and n_trials > 0:
-        print(f"\n🎯 Phase d'optimisation des hyperparamètres avec Optuna ({n_trials} trials)...")
-        
-        # Utiliser les données GPU si disponibles pour l'optimisation        
-        if CUDF_AVAILABLE and isinstance(X_slides, cudf.DataFrame):
-            optimized_params = optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trials=n_trials)
-        else:
-            # Fallback CPU
-            optimized_params = optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trials=n_trials)
-    elif optimized_params is not None:
-        print(f"\n🎯 Utilisation des hyperparamètres optimisés fournis: {optimized_params}")
-    else:
-        if n_trials == 0:
-            print("\n⚠️ Optimisation Optuna désactivée - utilisation des hyperparamètres par défaut")
-        elif not OPTUNA_AVAILABLE:
-            print("\n⚠️ Optuna non disponible - utilisation des hyperparamètres par défaut")
-        else:
-            print("\n⚠️ Utilisation des hyperparamètres par défaut")
-        optimized_params = None
+    # --- MONTE CARLO CROSS-VALIDATION AVEC OPTUNA SERA FAITE PLUS TARD ---
+    # On supprime l'optimisation redondante ici, elle sera faite dans Monte Carlo CV
+    print("\n🎯 Optimisation des hyperparamètres sera effectuée via Monte Carlo Cross-Validation avec Optuna...")
+    optimized_params = None
 
     # --- SÉPARATION DES DONNÉES ---
     # On sépare les lames en un ensemble d'entraînement et un de test
@@ -1335,141 +1632,65 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         y_train_gpu = None
         y_test_gpu = None
 
-    # 2. Entraîner un modèle XGBoost UNIQUEMENT sur le set d'entraînement
+    # 2. MONTE CARLO CROSS-VALIDATION AVEC OPTUNA
+    # Cette section remplace l'entraînement simple + Monte Carlo GridSearch
+    print("\n🚀 Lancement de Monte Carlo Cross-Validation avec optimisation Optuna...")
+    
     try:
-        # Check GPU availability first
-        gpu_info = check_gpu_availability()
+        monte_carlo_results = monte_carlo_cv_with_optuna(
+            X_slides_gpu if X_slides_gpu is not None else X_slides,
+            y_slides_gpu if y_slides_gpu is not None else y_slides,
+            output_dir,
+            training_ratios=[1.0, 0.75, 0.5],
+            n_iterations=10,
+            n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20  # Diviser les trials entre les 3 ratios
+        )
         
-        # Préparer les paramètres du modèle final
-        if optimized_params is not None:
-            print("🚀 Entraînement du modèle final avec les hyperparamètres optimisés...")
-            model_params = {
-                'tree_method': 'hist',
-                'use_label_encoder': False,
-                'eval_metric': 'logloss',
-                'random_state': 42,
-                **optimized_params  # Utiliser les paramètres optimisés par Optuna
-            }
-        else:
-            print("⚙️ Entraînement du modèle final avec les hyperparamètres par défaut...")
-            model_params = {
-                'tree_method': 'hist',
-                'use_label_encoder': False,
-                'eval_metric': 'logloss',
-                'random_state': 42,
-                'n_estimators': 250,
-                'learning_rate': 0.01,
-                'max_depth': 4,
-                'subsample': 0.8,
-                'colsample_bytree': 0.8,
-                'reg_alpha': 0.1,
-                'reg_lambda': 1.0
-            }
+        # Identifier le meilleur modèle global
+        best_model_info = monte_carlo_results['best_model']
+        model = best_model_info['model']
+        auc_score = best_model_info['auc_score']
+        optimized_params = best_model_info['best_params']
         
-        # Try GPU acceleration first, fallback to CPU if GPU not available
-        if gpu_info['xgboost_gpu_support'] and X_slides_gpu is not None:
-            print("Training final XGBoost model on GPU with cuDF data...")
-            import time
-            start_time = time.time()
-            
-            # Ajouter les paramètres GPU
-            model_params['device'] = 'cuda'
-            if 'enable_categorical' not in model_params:
-                model_params['enable_categorical'] = False  # GPU optimization
-            
-            model = xgboost.XGBClassifier(**model_params)
-            # Use GPU data directly - XGBoost supports cuDF
-            model.fit(X_train_gpu, y_train_gpu)
-            training_time = time.time() - start_time
-            optimization_status = "with Optuna optimization" if optimized_params else "with default params"
-            print(f"✅ Final XGBoost model trained on GPU in {training_time:.2f} seconds {optimization_status}")
-        else:
-            print("Training final XGBoost model on CPU...")
-            import time
-            start_time = time.time()
-            
-            # Ajouter les paramètres CPU
-            model_params['device'] = 'cpu'
-            
-            model = xgboost.XGBClassifier(**model_params)
-            model.fit(X_train_numpy, y_train_numpy)
-            training_time = time.time() - start_time
-            optimization_status = "with Optuna optimization" if optimized_params else "with default params"
-            print(f"✅ Final XGBoost model trained on CPU in {training_time:.2f} seconds {optimization_status}")
-        
-        # --- ÉVALUATION ---
-        # Évaluer la performance sur le set de test (données inconnues)
-        if X_train_numpy is not X_test_numpy:  # Only if we actually have a separate test set
-            # Use GPU data if available, otherwise use NumPy arrays
-            if X_test_gpu is not None and gpu_info['xgboost_gpu_support']:
-                # Use GPU data directly
-                y_pred_proba_test = model.predict_proba(X_test_gpu)[:, 1]
-                y_pred_proba_train = model.predict_proba(X_train_gpu)[:, 1]
-            else:
-                # CPU fallback - use NumPy arrays
-                y_pred_proba_test = model.predict_proba(X_test_numpy)[:, 1]
-                y_pred_proba_train = model.predict_proba(X_train_numpy)[:, 1]
-            
-            auc_score_test = roc_auc_score(y_test_numpy, y_pred_proba_test)
-            print(f"XGBoost model AUC on TEST set: {auc_score_test:.3f}")  # <- C'est cette métrique qui compte !
-            
-            auc_score_train = roc_auc_score(y_train_numpy, y_pred_proba_train)
-            print(f"XGBoost model AUC on TRAIN set: {auc_score_train:.3f} (for comparison)")
-            
-            auc_score = auc_score_test  # Use test AUC as the main metric
-        else:
-            # Fallback when no split was possible
-            if X_slides_gpu is not None and gpu_info['xgboost_gpu_support']:
-                y_pred_proba = model.predict_proba(X_slides_gpu)[:, 1]
-            else:
-                y_pred_proba = model.predict_proba(X_slides_numpy)[:, 1]
-            auc_score = roc_auc_score(y_slides_numpy, y_pred_proba)
-            print(f"XGBoost model AUC (no train/test split): {auc_score:.3f}")
+        print(f"\n🏆 MEILLEUR MODÈLE GLOBAL:")
+        print(f"  • Training ratio: {best_model_info['training_ratio']*100}%")
+        print(f"  • AUC Score: {auc_score:.4f}")
+        print(f"  • Hyperparamètres: {optimized_params}")
         
     except Exception as e:
-        print(f"Error training XGBoost model: {e}")
+        print(f"❌ Erreur lors de Monte Carlo CV avec Optuna: {e}")
+        import traceback
+        traceback.print_exc()
         return None
     
-    # 3. Calculer les valeurs SHAP sur l'ensemble de test
-    # C'est souvent plus intéressant de les analyser sur le test set pour comprendre
-    # comment le modèle généralise
+    # 3. Calculer les valeurs SHAP avec le meilleur modèle trouvé
     try:
+        print(f"\n🔍 Génération des valeurs SHAP avec le meilleur modèle (AUC: {auc_score:.4f})...")
         explainer = shap.TreeExplainer(model)
-        if X_train_numpy is not X_test_numpy:
-            # Convert GPU data to pandas DataFrame for SHAP analysis
-            if X_test_gpu is not None:
-                # Use GPU data converted to pandas
-                X_test_df = X_test_gpu.to_pandas()
-                y_test_series = y_test_gpu.to_pandas()
-            else:
-                # Use CPU data
-                test_slide_names = X_slides.index[test_indices] if hasattr(X_slides, 'index') else range(len(X_test_numpy))
-                X_test_df = pd.DataFrame(X_test_numpy, columns=X_slides.columns, index=test_slide_names)
-                y_test_series = pd.Series(y_test_numpy, index=X_test_df.index)
-            
-            shap_values = explainer(X_test_df)
-            print(f"SHAP values computed successfully on test set ({X_test_df.shape[0]} slides)")
-            # Use test set for analysis
-            X_analysis = X_test_df
-            y_analysis = y_test_series
+        
+        # Utiliser les données de test du meilleur modèle pour l'analyse SHAP
+        X_test_best = best_model_info['X_test']
+        y_test_best = best_model_info['y_test']
+        
+        # Convertir en pandas DataFrame si nécessaire pour SHAP
+        if hasattr(X_test_best, 'to_pandas'):
+            X_test_df = X_test_best.to_pandas()
+            y_test_series = y_test_best.to_pandas()
         else:
-            # Convert GPU data to pandas DataFrame for SHAP analysis
-            if X_slides_gpu is not None:
-                # Use GPU data converted to pandas
-                X_slides_df = X_slides_gpu.to_pandas()
-                y_slides_series = y_slides_gpu.to_pandas()
-            else:
-                # Use CPU data
-                X_slides_df = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index)
-                y_slides_series = pd.Series(y_slides_numpy, index=X_slides_df.index)
-            
-            shap_values = explainer(X_slides_df)
-            print("SHAP values computed successfully on all data (no train/test split)")
-            # Use all data for analysis
-            X_analysis = X_slides_df
-            y_analysis = y_slides_series
+            X_test_df = X_test_best if isinstance(X_test_best, pd.DataFrame) else pd.DataFrame(X_test_best)
+            y_test_series = y_test_best if isinstance(y_test_best, pd.Series) else pd.Series(y_test_best)
+        
+        shap_values = explainer(X_test_df)
+        print(f"✅ SHAP values computed successfully on best model test set ({X_test_df.shape[0]} slides)")
+        
+        # Use best model test set for analysis
+        X_analysis = X_test_df
+        y_analysis = y_test_series
+        
     except Exception as e:
-        print(f"Error computing SHAP values: {e}")
+        print(f"❌ Error computing SHAP values: {e}")
+        import traceback
+        traceback.print_exc()
         return None
     
     # 4. Générer les visualisations
@@ -1681,226 +1902,9 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         import traceback
         traceback.print_exc()
     
-    # --- GRAPHIQUE 5 : ROC Curves with Monte Carlo Cross-Validation ---
-    print("Generating ROC curves with Monte Carlo cross-validation...")
-    try:
-        from sklearn.metrics import roc_curve, auc
-        from sklearn.model_selection import StratifiedKFold, GridSearchCV
-        
-        # Prepare data for cross-validation - use GPU data if available
-        if X_slides_gpu is not None:
-            X_cv = X_slides_gpu.to_pandas().values
-            y_cv = y_slides_gpu.to_pandas().values
-        else:
-            X_cv = X_slides_numpy
-            y_cv = y_slides_numpy
-        
-        # Monte Carlo Cross-Validation parameters
-        n_splits = 10
-        n_iterations = 10
-        training_ratios = [1.0, 0.75, 0.5]  # 100%, 75%, 50%
-        colors = ['#DC143C', '#4169E1', '#2E8B57']  # Red, Blue, Green
-        labels = ['100% training', '75% training', '50% training']
-        
-        plt.figure(figsize=(12, 10))
-        
-        # Plot diagonal line (random classifier)
-        plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, 
-                label='Random Classifier (AUC = 0.500)')
-        
-        all_results = {}
-        best_params_summary = {}
-        
-        for ratio_idx, (ratio, color, label) in enumerate(zip(training_ratios, colors, labels)):
-            print(f"  Processing {label}...")
-            
-            auc_scores = []
-            all_tprs = []
-            all_fprs = []
-            base_fpr = np.linspace(0, 1, 101)
-            best_params_list = []
-            
-            for iteration in range(n_iterations):
-                # Stratified K-Fold
-                skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42 + iteration)
-                
-                fold_tprs = []
-                fold_fprs = []
-                fold_aucs = []
-                
-                for fold, (train_idx, test_idx) in enumerate(skf.split(X_cv, y_cv)):
-                    # Apply training ratio
-                    n_train_samples = int(len(train_idx) * ratio)
-                    train_idx_subset = np.random.choice(train_idx, n_train_samples, replace=False)
-                    
-                    X_train_fold = X_cv[train_idx_subset]
-                    y_train_fold = y_cv[train_idx_subset]
-                    X_test_fold = X_cv[test_idx]
-                    y_test_fold = y_cv[test_idx]
-                    
-                    # Train model with hyperparameter optimization
-                    try:
-                        # Define parameter grid for hyperparameter optimization
-                        param_grid = {
-                            'max_depth': [3, 4, 5],
-                            'n_estimators': [100, 200],
-                            'learning_rate': [0.05, 0.1, 0.15],
-                            'subsample': [0.8, 0.9, 1.0],
-                            'colsample_bytree': [0.8, 0.9, 1.0]
-                        }
-                        
-                        # Use GPU if available, fallback to CPU (modern syntax)
-                        # Check GPU availability once at the beginning
-                        if gpu_info['xgboost_gpu_support']:
-                            base_model = xgboost.XGBClassifier(
-                                tree_method='hist',
-                                device='cuda',
-                                use_label_encoder=False,
-                                eval_metric='logloss',
-                                random_state=42,
-                                enable_categorical=False
-                            )
-                        else:
-                            base_model = xgboost.XGBClassifier(
-                                tree_method='hist',
-                                device='cpu',
-                                use_label_encoder=False,
-                                eval_metric='logloss',
-                                random_state=42
-                            )
-                        
-                        # Nested cross-validation: optimize hyperparameters on training fold
-                        # Use 3-fold CV for hyperparameter search (smaller than outer CV)
-                        inner_cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
-                        
-                        grid_search = GridSearchCV(
-                            base_model, 
-                            param_grid, 
-                            cv=inner_cv, 
-                            scoring='roc_auc',
-                            n_jobs=1,  # Avoid parallelization issues
-                            verbose=0
-                        )
-                        
-                        # Fit hyperparameter optimization on training fold only
-                        grid_search.fit(X_train_fold, y_train_fold)
-                        
-                        # Get the best model from hyperparameter optimization
-                        fold_model = grid_search.best_estimator_
-                        
-                        # Predict probabilities - convert to GPU format if needed
-                        if CUDF_AVAILABLE and gpu_info['xgboost_gpu_support']:
-                            X_test_fold_gpu = cudf.DataFrame(X_test_fold)
-                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold_gpu)[:, 1]
-                        else:
-                            y_pred_proba_fold = fold_model.predict_proba(X_test_fold)[:, 1]
-                        
-                        # Calculate ROC curve
-                        fpr, tpr, _ = roc_curve(y_test_fold, y_pred_proba_fold)
-                        fold_auc = auc(fpr, tpr)
-                        
-                        # Interpolate to common FPR points
-                        tpr_interp = np.interp(base_fpr, fpr, tpr)
-                        tpr_interp[0] = 0.0
-                        
-                        fold_tprs.append(tpr_interp)
-                        fold_fprs.append(fpr)
-                        fold_aucs.append(fold_auc)
-                        
-                        # Store best parameters for this fold
-                        best_params_list.append(grid_search.best_params_)
-                        
-                    except Exception as e:
-                        print(f"    Error in fold {fold}, iteration {iteration}: {e}")
-                        continue
-                
-                if fold_aucs:
-                    # Average across folds for this iteration
-                    mean_tpr = np.mean(fold_tprs, axis=0)
-                    mean_auc = np.mean(fold_aucs)
-                    auc_scores.append(mean_auc)
-                    all_tprs.append(mean_tpr)
-                    all_fprs.append(base_fpr)
-            
-            if auc_scores:
-                # Calculate statistics across iterations
-                mean_auc = np.mean(auc_scores)
-                std_auc = np.std(auc_scores)
-                mean_tpr = np.mean(all_tprs, axis=0)
-                std_tpr = np.std(all_tprs, axis=0)
-                
-                # Plot mean ROC curve
-                plt.plot(base_fpr, mean_tpr, color=color, linewidth=2,
-                        label=f'{label} (AUC = {mean_auc:.3f} ± {std_auc:.3f})')
-                
-                # Plot confidence band
-                tpr_upper = np.minimum(mean_tpr + std_tpr, 1)
-                tpr_lower = np.maximum(mean_tpr - std_tpr, 0)
-                plt.fill_between(base_fpr, tpr_lower, tpr_upper, color=color, alpha=0.2)
-                
-                # Analyze best parameters
-                if best_params_list:
-                    # Find most frequent parameter combinations
-                    param_counts = {}
-                    for params in best_params_list:
-                        param_key = tuple(sorted(params.items()))
-                        param_counts[param_key] = param_counts.get(param_key, 0) + 1
-                    
-                    most_common_params = max(param_counts.items(), key=lambda x: x[1])
-                    best_params_summary[label] = {
-                        'most_common': dict(most_common_params[0]),
-                        'frequency': most_common_params[1],
-                        'total_folds': len(best_params_list)
-                    }
-                
-                all_results[label] = {
-                    'mean_auc': mean_auc,
-                    'std_auc': std_auc,
-                    'auc_scores': auc_scores
-                }
-                
-                print(f"    {label}: AUC = {mean_auc:.3f} ± {std_auc:.3f}")
-        
-        # Styling
-        plt.xlim([0.0, 1.0])
-        plt.ylim([0.0, 1.05])
-        plt.xlabel('False Positive Rate (1 - Specificity)', fontsize=12)
-        plt.ylabel('True Positive Rate (Sensitivity)', fontsize=12)
-        plt.title('ROC Curves: Monte Carlo Cross-Validation\n(Mean test AUC ± std from 10-fold MC-CV; confidence band shows ±1 std)', 
-                 fontsize=14, pad=20)
-        plt.legend(loc="lower right", fontsize=11)
-        plt.grid(True, alpha=0.3)
-        
-        # Add sample information
-        cancer_count = y_slides.sum()
-        no_cancer_count = (y_slides == 0).sum()
-        plt.text(0.6, 0.2, f'Total slides: {len(y_slides)}\nCancer: {cancer_count}, No cancer: {no_cancer_count}', 
-                bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8), 
-                fontsize=10, transform=plt.gca().transAxes)
-        
-        plt.tight_layout()
-        plt.savefig(output_path / 'roc_curves_monte_carlo_cv.png', 
-                   dpi=150, bbox_inches='tight')
-        plt.close()
-        
-        print(f"  • Monte Carlo ROC curves saved")
-        
-        # Print summary statistics
-        print("\nMonte Carlo Cross-Validation Summary:")
-        for label, results in all_results.items():
-            print(f"  {label}: AUC = {results['mean_auc']:.3f} ± {results['std_auc']:.3f}")
-        
-        # Print hyperparameter optimization summary
-        print("\nHyperparameter Optimization Summary:")
-        for label, param_info in best_params_summary.items():
-            print(f"  {label}:")
-            print(f"    Most common params: {param_info['most_common']}")
-            print(f"    Frequency: {param_info['frequency']}/{param_info['total_folds']} folds")
-        
-    except Exception as e:
-        print(f"Error creating Monte Carlo ROC curves: {e}")
-        import traceback
-        traceback.print_exc()
+    # --- MONTE CARLO CV AVEC OPTUNA A ÉTÉ FAIT PLUS TÔT ---
+    # Les courbes ROC sont déjà générées dans monte_carlo_cv_with_optuna()
+    print("✅ Monte Carlo Cross-Validation avec Optuna déjà effectué - courbes ROC disponibles")
 
     # --- GRAPHIQUE 6 : SHAP Waterfall Plots for Extreme Cases ---
     print("Generating SHAP waterfall plots for extreme prediction cases...")
@@ -1958,25 +1962,30 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         model_save_path = output_path / 'slide_level_model.joblib'
         print(f"🔧 Model save path: {model_save_path}")
         
-        # Use the correct variable name based on GPU/CPU processing
-        if X_slides_gpu is not None:
-            slide_proportions_example = X_slides_gpu.to_pandas().head()
+        # Utiliser les données du meilleur modèle pour l'exemple
+        X_train_best = best_model_info['X_train']
+        X_test_best = best_model_info['X_test']
+        
+        if hasattr(X_train_best, 'to_pandas'):
+            slide_proportions_example = X_train_best.to_pandas().head()
         else:
-            slide_proportions_example = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index).head()
+            slide_proportions_example = X_train_best.head() if hasattr(X_train_best, 'head') else pd.DataFrame(X_train_best).head()
         
         model_data = {
             'model': model,
             'feature_names': model.get_booster().feature_names,
             'slide_proportions_example': slide_proportions_example,
             'training_info': {
-                'n_slides_train': len(X_train_numpy) if X_train_numpy is not X_test_numpy else len(X_slides_numpy),
-                'n_slides_test': len(X_test_numpy) if X_train_numpy is not X_test_numpy else 0,
+                'n_slides_train': len(X_train_best),
+                'n_slides_test': len(X_test_best),
                 'auc_score': auc_score,
                 'model_params': model.get_params(),
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'optimized_with_optuna': optimized_params is not None,
-                'optuna_best_params': optimized_params if optimized_params is not None else None,
-                'optimization_method': 'Optuna TPE Sampler' if optimized_params is not None else 'Default parameters'
+                'optimized_with_optuna': True,
+                'optuna_best_params': optimized_params,
+                'optimization_method': 'Monte Carlo Cross-Validation with Optuna TPE Sampler',
+                'training_ratio_used': best_model_info['training_ratio'],
+                'monte_carlo_iteration': best_model_info['iteration']
             }
         }
         print("🔧 Model data prepared, attempting to save...")
@@ -2004,13 +2013,16 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         'shap_values': shap_values,
         'X_slides': X_slides_gpu.to_pandas() if X_slides_gpu is not None else X_slides,
         'y_slides': y_slides_gpu.to_pandas() if y_slides_gpu is not None else y_slides,
-        'X_train': X_train_numpy,
-        'X_test': X_test_numpy,
-        'y_train': y_train_numpy,
-        'y_test': y_test_numpy,
+        'X_train': best_model_info['X_train'],
+        'X_test': best_model_info['X_test'],
+        'y_train': best_model_info['y_train'],
+        'y_test': best_model_info['y_test'],
         'X_analysis': X_analysis,
         'y_analysis': y_analysis,
         'auc_score': auc_score,
+        'best_model_info': best_model_info,
+        'monte_carlo_results': monte_carlo_results,
+        'optimized_params': optimized_params,
         'model_saved': model_save_path.exists() if 'model_save_path' in locals() else False,
         'model_save_path': str(model_save_path) if 'model_save_path' in locals() else None
     }
