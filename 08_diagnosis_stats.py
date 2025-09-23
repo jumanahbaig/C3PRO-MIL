@@ -1646,16 +1646,72 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
             n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20  # Diviser les trials entre les 3 ratios
         )
         
-        # Identifier le meilleur modèle global
-        best_model_info = monte_carlo_results['best_model']
-        model = best_model_info['model']
-        auc_score = best_model_info['auc_score']
-        optimized_params = best_model_info['best_params']
-        
-        print(f"\n🏆 MEILLEUR MODÈLE GLOBAL:")
-        print(f"  • Training ratio: {best_model_info['training_ratio']*100}%")
-        print(f"  • AUC Score: {auc_score:.4f}")
-        print(f"  • Hyperparamètres: {optimized_params}")
+        # --- NOUVEAU BLOC DE CODE ROBUSTE ---
+        # 3. ENTRAÎNEMENT DU MODÈLE FINAL ROBUSTE
+        print("\n" + "="*60)
+        print("MODÈLE FINAL : Entraînement avec les hyperparamètres optimaux")
+        print("="*60)
+
+        try:
+            # Étape 1 : Ignorer le "meilleur modèle" potentiellement sur-appris.
+            # Nous allons récupérer les hyperparamètres du run le plus stable (100% des données).
+            print("✅ Récupération des hyperparamètres stables (issus du run à 100% des données)...")
+
+            # Vérifier si les résultats pour '100% training' existent
+            if '100% training' in monte_carlo_results['all_results']:
+                stable_run_key = '100% training'
+            else:
+                # Fallback : prendre le premier ratio disponible si 100% n'a pas été exécuté
+                stable_run_key = list(monte_carlo_results['all_results'].keys())[0]
+                print(f"⚠️ Le run '100% training' n'a pas été trouvé. Utilisation du premier run disponible : '{stable_run_key}'")
+
+            stable_run_info = monte_carlo_results['all_results'][stable_run_key]
+            stable_params = stable_run_info['best_params_frequency']['most_common_params']
+
+            # L'AUC à retenir est la MOYENNE du run stable, pas le score maximal.
+            stable_auc_score = stable_run_info['mean_auc']
+
+            print(f"📊 Performance attendue (AUC moyen stable) : {stable_auc_score:.4f}")
+            print(f"🛠️ Hyperparamètres retenus : {stable_params}")
+
+            # Ajouter les paramètres fixes nécessaires pour XGBoost
+            stable_params.update({
+                'objective': 'binary:logistic', 'eval_metric': 'logloss', 'random_state': 42,
+                'tree_method': 'hist', 'use_label_encoder': False
+            })
+
+            # Déterminer si le GPU doit être utilisé pour l'entraînement final
+            gpu_info = check_gpu_availability()
+            use_gpu = gpu_info['xgboost_gpu_support']
+            stable_params['device'] = 'cuda' if use_gpu else 'cpu'
+
+            # Étape 2 : Entraîner le modèle final sur 100% des données.
+            print("\n💪 Entraînement du modèle final ROBUSTE sur la TOTALITÉ des données...")
+
+            # S'assurer que les données complètes sont utilisées (X_slides, y_slides)
+            final_robust_model = xgboost.XGBClassifier(**stable_params)
+
+            # Utiliser la version pandas des données pour la compatibilité avec .fit()
+            if hasattr(X_slides, 'to_pandas'):
+                X_slides_pd = X_slides.to_pandas()
+                y_slides_pd = y_slides.to_pandas()
+            else:
+                X_slides_pd = X_slides
+                y_slides_pd = y_slides
+
+            final_robust_model.fit(X_slides_pd, y_slides_pd)
+            print("✅ Modèle final entraîné avec succès !")
+
+            # Étape 3 : Utiliser ce nouveau modèle pour toutes les analyses suivantes.
+            model = final_robust_model
+            auc_score = stable_auc_score  # On utilise le score moyen et fiable pour les rapports
+            optimized_params = stable_params  # Mettre à jour les paramètres pour la sauvegarde
+
+        except Exception as model_error:
+            print(f"❌ Erreur lors de l'entraînement du modèle final : {model_error}")
+            import traceback
+            traceback.print_exc()
+            return None
         
     except Exception as e:
         print(f"❌ Erreur lors de Monte Carlo CV avec Optuna: {e}")
@@ -1663,29 +1719,26 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         traceback.print_exc()
         return None
     
-    # 3. Calculer les valeurs SHAP avec le meilleur modèle trouvé
+    # 4. Calculer les valeurs SHAP avec le modèle final robuste
     try:
-        print(f"\n🔍 Génération des valeurs SHAP avec le meilleur modèle (AUC: {auc_score:.4f})...")
+        print(f"\n🔍 Génération des valeurs SHAP avec le modèle final STABLE (AUC moyen: {auc_score:.4f})...")
         explainer = shap.TreeExplainer(model)
         
-        # Utiliser les données de test du meilleur modèle pour l'analyse SHAP
-        X_test_best = best_model_info['X_test']
-        y_test_best = best_model_info['y_test']
-        
+        # Utiliser toutes les données pour l'analyse SHAP avec le modèle final robuste
         # Convertir en pandas DataFrame si nécessaire pour SHAP
-        if hasattr(X_test_best, 'to_pandas'):
-            X_test_df = X_test_best.to_pandas()
-            y_test_series = y_test_best.to_pandas()
+        if hasattr(X_slides, 'to_pandas'):
+            X_slides_df = X_slides.to_pandas()
+            y_slides_series = y_slides.to_pandas()
         else:
-            X_test_df = X_test_best if isinstance(X_test_best, pd.DataFrame) else pd.DataFrame(X_test_best)
-            y_test_series = y_test_best if isinstance(y_test_best, pd.Series) else pd.Series(y_test_best)
+            X_slides_df = X_slides_pd if 'X_slides_pd' in locals() else X_slides
+            y_slides_series = y_slides_pd if 'y_slides_pd' in locals() else y_slides
         
-        shap_values = explainer(X_test_df)
-        print(f"✅ SHAP values computed successfully on best model test set ({X_test_df.shape[0]} slides)")
+        shap_values = explainer(X_slides_df)
+        print(f"✅ SHAP values computed successfully on all data ({X_slides_df.shape[0]} slides)")
         
-        # Use best model test set for analysis
-        X_analysis = X_test_df
-        y_analysis = y_test_series
+        # Use all data for analysis
+        X_analysis = X_slides_df
+        y_analysis = y_slides_series
         
     except Exception as e:
         print(f"❌ Error computing SHAP values: {e}")
@@ -1962,30 +2015,27 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         model_save_path = output_path / 'slide_level_model.joblib'
         print(f"🔧 Model save path: {model_save_path}")
         
-        # Utiliser les données du meilleur modèle pour l'exemple
-        X_train_best = best_model_info['X_train']
-        X_test_best = best_model_info['X_test']
-        
-        if hasattr(X_train_best, 'to_pandas'):
-            slide_proportions_example = X_train_best.to_pandas().head()
+        # Utiliser les données complètes pour l'exemple (modèle final robuste)
+        if hasattr(X_slides_pd, 'head'):
+            slide_proportions_example = X_slides_pd.head()
         else:
-            slide_proportions_example = X_train_best.head() if hasattr(X_train_best, 'head') else pd.DataFrame(X_train_best).head()
+            slide_proportions_example = X_slides_df.head() if 'X_slides_df' in locals() else pd.DataFrame(X_slides).head()
         
         model_data = {
             'model': model,
             'feature_names': model.get_booster().feature_names,
             'slide_proportions_example': slide_proportions_example,
             'training_info': {
-                'n_slides_train': len(X_train_best),
-                'n_slides_test': len(X_test_best),
+                'n_slides_train': len(X_slides_pd),
+                'n_slides_test': 0,  # Modèle final entraîné sur toutes les données
                 'auc_score': auc_score,
                 'model_params': model.get_params(),
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
                 'optimized_with_optuna': True,
                 'optuna_best_params': optimized_params,
-                'optimization_method': 'Monte Carlo Cross-Validation with Optuna TPE Sampler',
-                'training_ratio_used': best_model_info['training_ratio'],
-                'monte_carlo_iteration': best_model_info['iteration']
+                'optimization_method': 'Final Robust Model - Monte Carlo Cross-Validation with Optuna TPE Sampler',
+                'training_ratio_used': 1.0,  # Modèle final utilise 100% des données
+                'monte_carlo_iteration': 'Final robust model'
             }
         }
         print("🔧 Model data prepared, attempting to save...")
@@ -2013,14 +2063,19 @@ def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
         'shap_values': shap_values,
         'X_slides': X_slides_gpu.to_pandas() if X_slides_gpu is not None else X_slides,
         'y_slides': y_slides_gpu.to_pandas() if y_slides_gpu is not None else y_slides,
-        'X_train': best_model_info['X_train'],
-        'X_test': best_model_info['X_test'],
-        'y_train': best_model_info['y_train'],
-        'y_test': best_model_info['y_test'],
+        'X_train': X_slides_pd,  # Modèle final entraîné sur toutes les données
+        'X_test': None,  # Pas de données de test séparées pour le modèle final
+        'y_train': y_slides_pd,  # Modèle final entraîné sur toutes les données
+        'y_test': None,  # Pas de données de test séparées pour le modèle final
         'X_analysis': X_analysis,
         'y_analysis': y_analysis,
         'auc_score': auc_score,
-        'best_model_info': best_model_info,
+        'final_model_info': {
+            'training_ratio': 1.0,
+            'auc_score': auc_score,
+            'optimized_params': optimized_params,
+            'method': 'Final robust model trained on all data'
+        },
         'monte_carlo_results': monte_carlo_results,
         'optimized_params': optimized_params,
         'model_saved': model_save_path.exists() if 'model_save_path' in locals() else False,
