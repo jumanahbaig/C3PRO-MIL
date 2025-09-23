@@ -1760,13 +1760,19 @@ def perform_shap_analysis(df, output_dir):
         model_save_path = output_path / 'slide_level_model.joblib'
         print(f"🔧 Model save path: {model_save_path}")
         
+        # Use the correct variable name based on GPU/CPU processing
+        if X_slides_gpu is not None:
+            slide_proportions_example = X_slides_gpu.to_pandas().head()
+        else:
+            slide_proportions_example = pd.DataFrame(X_slides_numpy, columns=X_slides.columns, index=X_slides.index).head()
+        
         model_data = {
             'model': model,
             'feature_names': model.get_booster().feature_names,
-            'slide_proportions_example': slide_level_proportions.head(),
+            'slide_proportions_example': slide_proportions_example,
             'training_info': {
-                'n_slides_train': len(X_train) if X_train is not X_test else len(X_slides),
-                'n_slides_test': len(X_test) if X_train is not X_test else 0,
+                'n_slides_train': len(X_train_numpy) if X_train_numpy is not X_test_numpy else len(X_slides_numpy),
+                'n_slides_test': len(X_test_numpy) if X_train_numpy is not X_test_numpy else 0,
                 'auc_score': auc_score,
                 'model_params': model.get_params(),
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
