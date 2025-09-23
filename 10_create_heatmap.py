@@ -282,7 +282,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     if non_zero_scores.size > 0:
         # Utilisation des percentiles pour une meilleure plage de couleurs
         vmin = np.percentile(non_zero_scores, 1)
-        vmax = np.percentile(non_zero_scores, 99)
+        vmax = np.percentile(non_zero_scores, 95)
         norm = Normalize(vmin=vmin, vmax=vmax, clip=True)
     else:
         # Cas où il n'y a aucun score à afficher
