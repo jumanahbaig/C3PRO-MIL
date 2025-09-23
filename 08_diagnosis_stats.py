@@ -31,6 +31,18 @@ Usage:
         --clustering-results tile_projection_results/projected_tiles.csv \
         --output-dir diagnosis_stats_projected \
         --univariate --multivariate
+    
+    # With Optuna hyperparameter optimization (100 trials)
+    python 08_diagnosis_stats.py \
+        --clustering-results global_clustering_results/final_clusters.csv \
+        --output-dir diagnosis_stats_optimized \
+        --multivariate --optuna-trials 100
+    
+    # Skip Optuna optimization for faster execution
+    python 08_diagnosis_stats.py \
+        --clustering-results global_clustering_results/final_clusters.csv \
+        --output-dir diagnosis_stats_fast \
+        --multivariate --skip-optuna
 """
 
 import numpy as np
@@ -87,6 +99,15 @@ except ImportError:
     SHAP_AVAILABLE = False
     print("Warning: shap and xgboost not available - SHAP analysis will be skipped")
     print("Install with: pip install shap xgboost")
+
+# Optuna for hyperparameter optimization
+try:
+    import optuna
+    OPTUNA_AVAILABLE = True
+except ImportError:
+    OPTUNA_AVAILABLE = False
+    print("Warning: optuna not available - hyperparameter optimization will be skipped")
+    print("Install with: pip install optuna")
 
 # GPU data preparation with cuDF
 try:
@@ -916,7 +937,10 @@ def perform_debug_model_training(df, output_dir):
                 'auc_score': auc_score,
                 'model_params': model.get_params(),
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'debug_mode': True
+                'debug_mode': True,
+                'optimized_with_optuna': False,
+                'optuna_best_params': None,
+                'optimization_method': 'Debug mode - fast training'
             }
         }
         print("🔧 Model data prepared, attempting to save...")
@@ -948,9 +972,154 @@ def perform_debug_model_training(df, output_dir):
         'debug_mode': True
     }
 
-def perform_shap_analysis(df, output_dir):
+def optuna_objective(trial, X, y):
     """
-    Agrège les données par lame, entraîne un modèle XGBoost, et génère des plots SHAP.
+    Fonction objective pour l'optimisation Optuna des hyperparamètres XGBoost
+    
+    Args:
+        trial: Trial Optuna pour suggérer les hyperparamètres
+        X: Features (cuDF DataFrame ou pandas DataFrame)
+        y: Labels (cuDF Series ou pandas Series)
+    
+    Returns:
+        float: Score AUC moyen de la validation croisée
+    """
+    # Définit l'espace de recherche des hyperparamètres
+    param = {
+        'objective': 'binary:logistic',
+        'eval_metric': 'logloss',
+        'random_state': 42,
+        'tree_method': 'hist',
+        'use_label_encoder': False,
+        'n_estimators': trial.suggest_int('n_estimators', 200, 1000, step=100),
+        'learning_rate': trial.suggest_float('learning_rate', 1e-3, 0.1, log=True),
+        'max_depth': trial.suggest_int('max_depth', 3, 10),
+        'subsample': trial.suggest_float('subsample', 0.6, 1.0, step=0.1),
+        'colsample_bytree': trial.suggest_float('colsample_bytree', 0.6, 1.0, step=0.1),
+        'reg_alpha': trial.suggest_float('reg_alpha', 1e-8, 10.0, log=True),
+        'reg_lambda': trial.suggest_float('reg_lambda', 1e-8, 10.0, log=True),
+        'gamma': trial.suggest_float('gamma', 1e-8, 1.0, log=True)
+    }
+    
+    # Détection GPU et configuration du device
+    gpu_info = check_gpu_availability()
+    if gpu_info['xgboost_gpu_support'] and CUDF_AVAILABLE:
+        param['device'] = 'cuda'
+    else:
+        param['device'] = 'cpu'
+    
+    model = xgboost.XGBClassifier(**param)
+    
+    # Cross-validation manuelle (obligatoire pour cuDF avec scikit-learn)
+    from sklearn.model_selection import StratifiedKFold
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    scores = []
+    
+    # Convertir en numpy pour StratifiedKFold si nécessaire
+    if hasattr(y, 'to_numpy'):
+        y_numpy = y.to_numpy()
+    elif hasattr(y, 'values'):
+        y_numpy = y.values
+    else:
+        y_numpy = y
+    
+    try:
+        for train_idx, test_idx in cv.split(X, y_numpy):
+            X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
+            y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+            
+            model.fit(X_train, y_train)
+            preds_proba = model.predict_proba(X_test)[:, 1]
+            
+            # Le score AUC est calculé avec les labels de test ramenés sur CPU si nécessaire
+            if hasattr(y_test, 'to_numpy'):
+                y_test_numpy = y_test.to_numpy()
+            elif hasattr(y_test, 'values'):
+                y_test_numpy = y_test.values
+            else:
+                y_test_numpy = y_test
+                
+            score = roc_auc_score(y_test_numpy, preds_proba)
+            scores.append(score)
+    
+    except Exception as e:
+        print(f"Error in optuna trial: {e}")
+        return 0.0  # Retourner un score faible en cas d'erreur
+    
+    return np.mean(scores)
+
+def optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trials=100):
+    """
+    Optimise les hyperparamètres XGBoost avec Optuna
+    
+    Args:
+        X_slides: Features (cuDF DataFrame ou pandas DataFrame)
+        y_slides: Labels (cuDF Series ou pandas Series)
+        output_dir: Répertoire de sortie
+        n_trials: Nombre d'essais Optuna
+    
+    Returns:
+        dict: Meilleurs hyperparamètres trouvés
+    """
+    if not OPTUNA_AVAILABLE:
+        print("Optuna not available - skipping hyperparameter optimization")
+        return None
+    
+    print(f"\n🚀 Lancement de l'optimisation des hyperparamètres avec Optuna ({n_trials} essais)...")
+    print(f"Données d'optimisation: {X_slides.shape[0]} lames, {X_slides.shape[1]} features")
+    
+    # Créer l'étude Optuna
+    study = optuna.create_study(direction='maximize', 
+                               study_name='xgboost_optimization',
+                               sampler=optuna.samplers.TPESampler(seed=42))
+    
+    # Lancer l'optimisation
+    try:
+        study.optimize(lambda trial: optuna_objective(trial, X_slides, y_slides), 
+                      n_trials=n_trials,
+                      show_progress_bar=True)
+        
+        # Afficher les résultats
+        best_params = study.best_params
+        print(f"\n🏆 Meilleurs hyperparamètres trouvés:")
+        for param, value in best_params.items():
+            print(f"  • {param}: {value}")
+        print(f"🎯 Meilleur score AUC en CV: {study.best_value:.4f}")
+        
+        # Sauvegarder les résultats de l'optimisation
+        output_path = Path(output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+        
+        optimization_results = {
+            'best_params': best_params,
+            'best_value': study.best_value,
+            'n_trials': len(study.trials),
+            'study_name': study.study_name
+        }
+        
+        import json
+        with open(output_path / 'optuna_optimization_results.json', 'w') as f:
+            json.dump(optimization_results, f, indent=2)
+        
+        print(f"✅ Résultats d'optimisation sauvegardés dans: {output_path / 'optuna_optimization_results.json'}")
+        
+        return best_params
+        
+    except Exception as e:
+        print(f"❌ Erreur lors de l'optimisation Optuna: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+def perform_shap_analysis(df, output_dir, optimized_params=None, n_trials=50):
+    """
+    Agrège les données par lame, entraîne un modèle XGBoost optimisé, et génère des plots SHAP.
+    
+    Args:
+        df: DataFrame des données de clustering
+        output_dir: Répertoire de sortie
+        optimized_params: Hyperparamètres optimisés par Optuna (optionnel)
+        n_trials: Nombre d'essais pour l'optimisation Optuna
     """
     if not SHAP_AVAILABLE:
         print("SHAP and XGBoost not available - skipping SHAP analysis")
@@ -1028,6 +1197,28 @@ def perform_shap_analysis(df, output_dir):
     if cancer_count < 2 or no_cancer_count < 2:
         print("Not enough samples in both classes for SHAP analysis")
         return None
+
+    # --- OPTIMISATION DES HYPERPARAMÈTRES AVEC OPTUNA ---
+    # Lancer l'optimisation AVANT l'entraînement du modèle principal
+    if optimized_params is None and OPTUNA_AVAILABLE and n_trials > 0:
+        print(f"\n🎯 Phase d'optimisation des hyperparamètres avec Optuna ({n_trials} trials)...")
+        
+        # Utiliser les données GPU si disponibles pour l'optimisation        
+        if CUDF_AVAILABLE and isinstance(X_slides, cudf.DataFrame):
+            optimized_params = optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trials=n_trials)
+        else:
+            # Fallback CPU
+            optimized_params = optimize_hyperparameters_with_optuna(X_slides, y_slides, output_dir, n_trials=n_trials)
+    elif optimized_params is not None:
+        print(f"\n🎯 Utilisation des hyperparamètres optimisés fournis: {optimized_params}")
+    else:
+        if n_trials == 0:
+            print("\n⚠️ Optimisation Optuna désactivée - utilisation des hyperparamètres par défaut")
+        elif not OPTUNA_AVAILABLE:
+            print("\n⚠️ Optuna non disponible - utilisation des hyperparamètres par défaut")
+        else:
+            print("\n⚠️ Utilisation des hyperparamètres par défaut")
+        optimized_params = None
 
     # --- SÉPARATION DES DONNÉES ---
     # On sépare les lames en un ensemble d'entraînement et un de test
@@ -1149,55 +1340,62 @@ def perform_shap_analysis(df, output_dir):
         # Check GPU availability first
         gpu_info = check_gpu_availability()
         
+        # Préparer les paramètres du modèle final
+        if optimized_params is not None:
+            print("🚀 Entraînement du modèle final avec les hyperparamètres optimisés...")
+            model_params = {
+                'tree_method': 'hist',
+                'use_label_encoder': False,
+                'eval_metric': 'logloss',
+                'random_state': 42,
+                **optimized_params  # Utiliser les paramètres optimisés par Optuna
+            }
+        else:
+            print("⚙️ Entraînement du modèle final avec les hyperparamètres par défaut...")
+            model_params = {
+                'tree_method': 'hist',
+                'use_label_encoder': False,
+                'eval_metric': 'logloss',
+                'random_state': 42,
+                'n_estimators': 250,
+                'learning_rate': 0.01,
+                'max_depth': 4,
+                'subsample': 0.8,
+                'colsample_bytree': 0.8,
+                'reg_alpha': 0.1,
+                'reg_lambda': 1.0
+            }
+        
         # Try GPU acceleration first, fallback to CPU if GPU not available
         if gpu_info['xgboost_gpu_support'] and X_slides_gpu is not None:
-            print("Training XGBoost model on GPU with cuDF data...")
+            print("Training final XGBoost model on GPU with cuDF data...")
             import time
             start_time = time.time()
             
-            model = xgboost.XGBClassifier(
-                tree_method='hist',  # Modern GPU syntax
-                device='cuda',  # Specify GPU device
-                use_label_encoder=False, 
-                eval_metric='logloss', 
-                random_state=42, 
-                n_estimators=250,
-                learning_rate=0.01,
-                max_depth=4,
-                # GPU-optimized parameters
-                subsample=0.8,  # GPU performs better with subsampling
-                colsample_bytree=0.8,  # Feature subsampling for GPU efficiency
-                reg_alpha=0.1,  # L1 regularization
-                reg_lambda=1.0,  # L2 regularization
-                # Modern GPU optimizations
-                enable_categorical=False  # Disable categorical features for better GPU performance
-            )
+            # Ajouter les paramètres GPU
+            model_params['device'] = 'cuda'
+            if 'enable_categorical' not in model_params:
+                model_params['enable_categorical'] = False  # GPU optimization
+            
+            model = xgboost.XGBClassifier(**model_params)
             # Use GPU data directly - XGBoost supports cuDF
             model.fit(X_train_gpu, y_train_gpu)
             training_time = time.time() - start_time
-            print(f"XGBoost trained successfully on GPU with cuDF data in {training_time:.2f} seconds")
+            optimization_status = "with Optuna optimization" if optimized_params else "with default params"
+            print(f"✅ Final XGBoost model trained on GPU in {training_time:.2f} seconds {optimization_status}")
         else:
-            print("Training XGBoost model on CPU...")
+            print("Training final XGBoost model on CPU...")
             import time
             start_time = time.time()
             
-            model = xgboost.XGBClassifier(
-                tree_method='hist',  # CPU-optimized method
-                device='cpu',  # Explicitly specify CPU
-                use_label_encoder=False, 
-                eval_metric='logloss', 
-                random_state=42,
-                learning_rate=0.01,
-                n_estimators=250,
-                max_depth=4,
-                subsample=0.8,
-                colsample_bytree=0.8,
-                reg_alpha=0.1,
-                reg_lambda=1.0
-            )
+            # Ajouter les paramètres CPU
+            model_params['device'] = 'cpu'
+            
+            model = xgboost.XGBClassifier(**model_params)
             model.fit(X_train_numpy, y_train_numpy)
             training_time = time.time() - start_time
-            print(f"XGBoost trained successfully on CPU in {training_time:.2f} seconds")
+            optimization_status = "with Optuna optimization" if optimized_params else "with default params"
+            print(f"✅ Final XGBoost model trained on CPU in {training_time:.2f} seconds {optimization_status}")
         
         # --- ÉVALUATION ---
         # Évaluer la performance sur le set de test (données inconnues)
@@ -1775,7 +1973,10 @@ def perform_shap_analysis(df, output_dir):
                 'n_slides_test': len(X_test_numpy) if X_train_numpy is not X_test_numpy else 0,
                 'auc_score': auc_score,
                 'model_params': model.get_params(),
-                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'optimized_with_optuna': optimized_params is not None,
+                'optuna_best_params': optimized_params if optimized_params is not None else None,
+                'optimization_method': 'Optuna TPE Sampler' if optimized_params is not None else 'Default parameters'
             }
         }
         print("🔧 Model data prepared, attempting to save...")
@@ -1948,6 +2149,10 @@ def main():
                        help='Debug mode: Skip SHAP analysis optimization, just train and save model quickly')
     parser.add_argument('--generate-survival-data', action='store_true',
                        help='Generate survival data Excel file (disabled by default for speed)')
+    parser.add_argument('--optuna-trials', type=int, default=50,
+                       help='Number of Optuna optimization trials (default: 50)')
+    parser.add_argument('--skip-optuna', action='store_true',
+                       help='Skip Optuna hyperparameter optimization and use default parameters')
     
     args = parser.parse_args()
     
@@ -1969,6 +2174,10 @@ def main():
         print(f"Minimum cluster size for multivariate: {args.min_cluster_size}")
         if args.debug_model:
             print("🔧 DEBUG MODE: Fast model training only (no SHAP optimization)")
+        elif args.skip_optuna:
+            print("⚠️ Optuna optimization: DISABLED (--skip-optuna)")
+        else:
+            print(f"🚀 Optuna optimization: ENABLED ({args.optuna_trials} trials)")
     print(f"Generate survival data: {'Yes' if args.generate_survival_data else 'No (use --generate-survival-data to enable)'}")
     
     # Check GPU availability and print status
@@ -2001,11 +2210,16 @@ def main():
         
         # Choose between debug mode and full SHAP analysis
         if args.debug_model:
-            print("\n🔧 DEBUG MODE ACTIVATED - Skipping full SHAP analysis")
+            print("\n🔧 DEBUG MODE ACTIVATED - Skipping full SHAP analysis and Optuna optimization")
             shap_results = perform_debug_model_training(df, args.output_dir)
         else:
-            # Perform SHAP analysis (always done when multivariate is requested)
-            shap_results = perform_shap_analysis(df, args.output_dir)
+            # Perform SHAP analysis with optional Optuna optimization
+            if args.skip_optuna:
+                print("\n⚠️ Skipping Optuna optimization as requested")
+                shap_results = perform_shap_analysis(df, args.output_dir, optimized_params=None, n_trials=0)
+            else:
+                print(f"\n🚀 Running SHAP analysis with Optuna optimization ({args.optuna_trials} trials)")
+                shap_results = perform_shap_analysis(df, args.output_dir, optimized_params=None, n_trials=args.optuna_trials)
     
     # Save results
     save_results(df, univariate_results, multivariate_results, crosstab_data, slide_composition_data, shap_results, args.output_dir, args)
