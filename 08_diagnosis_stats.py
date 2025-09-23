@@ -400,7 +400,7 @@ def create_proportion_plot(df, output_dir):
     print("Proportion plots saved")
     return crosstab, None
 
-def perform_multivariate_analysis(df, min_cluster_size=2000, alpha=0.05):
+def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
     """Perform multivariate analysis using logistic regression"""
     if not SKLEARN_AVAILABLE:
         print("Scikit-learn not available - skipping multivariate analysis")
@@ -2208,8 +2208,8 @@ def main():
                        help='Perform multivariate analysis (logistic regression)')
     parser.add_argument('--alpha', type=float, default=0.05, 
                        help='Significance level (default: 0.05)')
-    parser.add_argument('--min-cluster-size', type=int, default=2000, 
-                       help='Minimum cluster size for multivariate analysis (default: 2000)')
+    parser.add_argument('--min-cluster-size', type=int, default=1000, 
+                       help='Minimum cluster size for multivariate analysis (default: 1000)')
     parser.add_argument('--clinical-file', default='data_clinical_outcomes.xlsx',
                        help='Path to clinical outcomes Excel file (default: data_clinical_outcomes.xlsx)')
     parser.add_argument('--debug-model', action='store_true',

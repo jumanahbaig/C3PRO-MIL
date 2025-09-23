@@ -254,11 +254,11 @@ def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_p
     
     return heatmap_grid, hotspot_info
 
-def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.6, sigma=25.0, cmap_name='jet'):
+def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.5, sigma=25.0, cmap_name='heat'):
     """
     Génère et sauvegarde une heatmap lissée et masquée.
     - sigma: Contrôle le lissage.
-    - cmap_name: Palette de couleurs (ex: 'jet', 'viridis', 'hot').
+    - cmap_name: Palette de couleurs (ex: 'heat', 'viridis', 'hot').
     """
     print(f"Génération de la heatmap lissée (sigma={sigma}) et masquée...")
 
@@ -322,7 +322,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     print(f"Heatmap masquée sauvegardée dans {output_file}")
     plt.close()
 
-def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.7, sigma=25.0, cmap_name='jet'):
+def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.7, sigma=25.0, cmap_name='heat'):
     """
     Génère une heatmap où les scores sont normalisés par la densité cellulaire.
     """
@@ -546,7 +546,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.6, sigma=25.0, background_quality=4, normalize_by_density=False):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False):
     """Crée une heatmap lissée et masquée pour une seule lame"""
     print(f"\nTraitement de la lame : {slide_name}")
     
@@ -573,7 +573,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         else:
             # Comportement précédent : heatmap standard
             score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
-            plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='jet')
+            plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='heat')
         
         slide.close()
         return True
