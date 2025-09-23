@@ -562,7 +562,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         slide_dims = slide.level_dimensions[0]
         
         # Création du fond d'image
-        thumb_downsampling = max(background_quality, downsampling // 4)
+        thumb_downsampling = background_quality
         thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
         
