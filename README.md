@@ -9,7 +9,7 @@ This pipeline processes whole slide images through the following stages:
 1. **Tissue Segmentation**: TRIDENT framework for automated tissue detection
 2. **Cell Segmentation**: StarDist for nucleus detection 
 3. **Feature Extraction**: UNI2 foundation model for cell-level features
-4. **Clustering Analysis**: Multiple clustering approaches for cell phenotype discovery
+4. **Clustering Analysis**: KNN-Leiden and UMAP-KMeans clustering approaches
 5. **Statistical Analysis**: Diagnostic and survival analysis
 6. **Spatial Analysis**: Generation of diagnostic heatmaps
 
@@ -215,53 +215,51 @@ python 06_KNNLeiden_clustering_global.py \
 ### Step 7: Advanced Clustering
 
 #### 07_hdbscan_clustering_gpu.py
-HDBSCAN clustering with UMAP dimensionality reduction and GPU acceleration.
+Alternative clustering approach using HDBSCAN with UMAP dimensionality reduction.
 
 ```bash
 python 07_hdbscan_clustering_gpu.py \
-    --input ./output/features/ \
-    --optimize-optuna \
-    --umap-components 50 \
-    --generate-quality-report
+    --input output/features \
+    --test-mode \
+    --normalize-per-slide \
+    --min-cluster-size 0 \
+    --min-samples 20 \
+    --pca-components 300 \
+    --max-test-files 10
 ```
 
 **Input**: Feature vectors
-**Output**: HDBSCAN clustering results with optimization
+**Output**: HDBSCAN clustering results
 
-#### 07_project_tiles_to_global_clusters.py
+### Step 8: Tile Projection
+
+#### 08_project_tiles_to_global_clusters.py
 Projects non-sampled tiles to global clustering space using multiple methods.
 
 ```bash
-# KNN projection
-python 07_project_tiles_to_global_clusters.py \
-    --phase1-dir phase1_results \
-    --global-results global_clustering_results \
-    --features-dir ./output/features/ \
-    --method knn \
-    --gpu-mode
-
-# MLP projection
-python 07_project_tiles_to_global_clusters.py \
-    --phase1-dir phase1_results \
-    --global-results global_clustering_results \
+python 08_project_tiles_to_global_clusters.py \
+    --phase1-dir ./output/KNN_Leiden_perslide_K25_R05 \
+    --global-results ./output/KNN_Leiden_global_K25_R065_17092025 \
     --features-dir ./output/features/ \
     --method mlp \
-    --gpu-mode
+    --gpu-mode \
+    --output-dir ./output/projected_results
 ```
 
 **Input**: Phase 1 results and global clustering results
 **Output**: Complete tile-to-cluster assignments
 
-### Step 8: Statistical Analysis
+### Step 9: Statistical Analysis
 
 #### 08_diagnosis_stats.py
 Statistical analysis of cluster-diagnosis associations.
 
 ```bash
 python 08_diagnosis_stats.py \
-    --clustering-results global_clustering_results/final_clusters.csv \
-    --output-dir diagnosis_stats_results \
-    --univariate --multivariate
+    --clustering-results ./output/projected_results/projected_tiles.csv \
+    --output-dir ./output/diagnosis_stats_results \
+    --multivariate \
+    --optuna-trials 100
 ```
 
 **Features**:
@@ -273,33 +271,35 @@ python 08_diagnosis_stats.py \
 **Input**: Clustering results with diagnosis labels
 **Output**: Statistical analysis results and visualizations
 
-### Step 9: Spatial Analysis
+### Step 10: Spatial Analysis
 
 #### 09_generate_spatial_scores.py
 Generates tile-level SHAP scores for spatial interpretation.
 
 ```bash
 python 09_generate_spatial_scores.py \
-    --clustering-results global_clustering_results/final_clusters.csv \
-    --model-path diagnosis_stats_results/slide_level_model.joblib \
-    --output-file spatial_analysis/tile_scores.csv
+    --clustering-results ./output/projected_results/projected_tiles.csv \
+    --model-path ./output/diagnosis_stats_results/slide_level_model.joblib \
+    --output-file ./output/spatial_scores_analysis/tile_scores.csv
 ```
 
 **Input**: Clustering results and trained model
 **Output**: Tile-level diagnostic importance scores
 
-### Step 10: Heatmap Generation
+### Step 11: Heatmap Generation
 
 #### 10_create_heatmap.py
 Creates spatial heatmaps showing diagnostic importance across tissue regions.
 
 ```bash
 python 10_create_heatmap.py \
-    --scores-csv spatial_analysis/tile_scores.csv \
-    --slide-name 'HI050183-1-A02-1' \
-    --wsi-path /path/to/slides/HI050183-1-A02-1.svs \
-    --output-image heatmaps/HI050183-1-A02-1_heatmap.png \
-    --downsampling 32
+    --scores-csv ./output/spatial_scores_analysis/tile_scores.csv \
+    --slide-name '23HI004858-1-A01-1' \
+    --wsi-path /u/trinhvq/Documents/maxencepelloux/STUDY1/Cancer100/23HI004858-1-A01-1.ndpi \
+    --output-image ./output/heatmaps/slide_23HI004858-1-A01-1_heatmap.png \
+    --background-quality 1 \
+    --downsampling 64 \
+    --sigma 2
 ```
 
 **Input**: Tile-level scores and whole slide images
@@ -369,43 +369,117 @@ pip install -r requirements_feature_extraction.txt
 
 ### Complete Pipeline Execution
 ```bash
-# 1. Create project and import tissue segmentation
-qupath script 00_create_project.groovy --args /path/to/slides/
-./run_pipeline_00a_import_trident_geojson.sh -t ./trident_output -p ./QuPath_Project
+# 1. TRIDENT tissue segmentation
+python ./run_trident_segmentation.py \
+    --qupath_project /u/trinhvq/Documents/maxencepelloux/STUDY1/QuPathCancer100 \
+    --trident_output_dir ./output/trident/trident_output_cancer100 \
+    --trident_script_path ../TRIDENT/run_batch_of_slides.py \
+    --gpu 0
 
-# 2. Cell segmentation
-./run_pipeline_01_unified_stardist.sh -a -v -m gpu
+# 2. Import TRIDENT results
+./run_pipeline_00a_import_trident_geojson.sh \
+    -t ./output/trident/trident_output_cancer100 \
+    -p /u/trinhvq/Documents/maxencepelloux/STUDY1/QuPathCancer100
 
-# 3. Tile extraction
-./run_pipeline_02_batch_tiling.sh -p ./QuPath_Project/project.qpproj -o ./output/tiles -s 224
+# 3. Cell segmentation with StarDist
+./run_pipeline_01_unified_stardist.sh \
+    -p /u/trinhvq/Documents/maxencepelloux/STUDY1/QuPathCancer100/project.qpproj \
+    -q -v -m gpu
 
-# 4. Feature extraction
-python 03_uni2_feature_extraction_OPTIMIZED.py \
-    --image_dir ./output/tiles \
-    --output_csv ./output/features/features.csv \
-    --hf_token $HUGGING_FACE_TOKEN
+# 4. Quality control export
+./run_pipeline_01_unified_qc_export.sh \
+    -p /u/trinhvq/Documents/maxencepelloux/STUDY1/QuPathCancer100/project.qpproj \
+    -n 20 -u -t token.json
 
-# 5. Clustering analysis
-python 06_KNNLeiden_clustering_per_slide.py --features-dir ./output/features/ --gpu-mode
-python 06_KNNLeiden_clustering_global.py --phase1-dir phase1_results --gpu-mode
+# 5. Feature extraction
+export HF_TOKEN="your_huggingface_token"
+./run_pipeline_03_ENHANCED.sh \
+    -d output/tiles_Cancer100 \
+    -t $HF_TOKEN \
+    --batch 192 \
+    --optimized
 
-# 6. Statistical analysis
+# 6. Per-slide clustering
+python 06_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --k-neighbors 25 \
+    --resolution 0.6 \
+    --samples-per-cluster 100 \
+    --output-dir ./output/KNN_Leiden_perslide_K25_R05 \
+    --gpu-mode
+
+# 7. Global clustering
+python 06_KNNLeiden_clustering_global.py \
+    --phase1-dir ./output/KNN_Leiden_perslide_K25_R05 \
+    --k-neighbors 25 \
+    --resolution 0.65 \
+    --gpu-mode \
+    --output-dir ./output/KNN_Leiden_global_K25_R065
+
+# 8. Project tiles to global clusters
+python 08_project_tiles_to_global_clusters.py \
+    --phase1-dir ./output/KNN_Leiden_perslide_K25_R05 \
+    --global-results ./output/KNN_Leiden_global_K25_R065 \
+    --features-dir ./output/features/ \
+    --method mlp \
+    --gpu-mode \
+    --output-dir ./output/projected_results
+
+# 9. Statistical analysis
 python 08_diagnosis_stats.py \
-    --clustering-results global_clustering_results/final_clusters.csv \
-    --output-dir diagnosis_stats_results \
-    --univariate --multivariate
+    --clustering-results ./output/projected_results/projected_tiles.csv \
+    --output-dir ./output/diagnosis_stats_results \
+    --multivariate \
+    --optuna-trials 100
 
-# 7. Spatial analysis and heatmap generation
+# 10. Generate spatial scores
 python 09_generate_spatial_scores.py \
-    --clustering-results global_clustering_results/final_clusters.csv \
-    --model-path diagnosis_stats_results/slide_level_model.joblib \
-    --output-file spatial_analysis/tile_scores.csv
+    --clustering-results ./output/projected_results/projected_tiles.csv \
+    --model-path ./output/diagnosis_stats_results/slide_level_model.joblib \
+    --output-file ./output/spatial_scores_analysis/tile_scores.csv
 
+# 11. Create heatmaps
 python 10_create_heatmap.py \
-    --scores-csv spatial_analysis/tile_scores.csv \
-    --slide-name 'slide_name' \
-    --wsi-path /path/to/slide.svs \
-    --output-image heatmaps/slide_heatmap.png
+    --scores-csv ./output/spatial_scores_analysis/tile_scores.csv \
+    --slide-name '23HI004858-1-A01-1' \
+    --wsi-path /u/trinhvq/Documents/maxencepelloux/STUDY1/Cancer100/23HI004858-1-A01-1.ndpi \
+    --output-image ./output/heatmaps/slide_23HI004858-1-A01-1_heatmap.png \
+    --background-quality 1 \
+    --downsampling 64 \
+    --sigma 2
+```
+
+### Subset Testing Examples
+
+#### Test with specific slides
+```bash
+# Per-slide clustering on subset
+python 06_KNNLeiden_clustering_per_slide.py \
+    --features-dir ./output/features/ \
+    --slides-subset 22HI050183-1-A02-1 22HI050189-1-A02-1 22HI050193-1-A01-1 22HI051485-1-A01-3 \
+    --k-neighbors 25 \
+    --resolution 0.6 \
+    --samples-per-cluster 100 \
+    --output-dir KNN_Leiden_perslide_subset \
+    --gpu-mode
+
+# Global clustering in test mode
+python 06_KNNLeiden_clustering_global.py \
+    --phase1-dir ./output/KNN_Leiden_perslide_K25_R05 \
+    --test-mode \
+    --harmony \
+    --k-neighbors 25 \
+    --resolution 0.7 \
+    --gpu-mode \
+    --output-dir ./output/KNN_Leiden_global_subset_h_K25_R07
+```
+
+#### Alternative clustering with UMAP-KMeans
+```bash
+python lambda_labs_clustering.py \
+    --npz-file ALL_COMBINED_features_float32.npz \
+    --chunk-size-gb 3 \
+    --k 40
 ```
 
 ## Citation
