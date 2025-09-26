@@ -249,7 +249,54 @@ python 08_project_tiles_to_global_clusters.py \
 **Input**: Phase 1 results and global clustering results
 **Output**: Complete tile-to-cluster assignments
 
-### Step 9: Statistical Analysis
+### Step 9: Diversified Cluster Sampling
+
+#### 11_diversified_cluster_sampling.py
+Samples tiles from each global cluster in a diversified and spatially representative manner.
+
+```bash
+# Full sampling (1000 tiles per cluster)
+python 11_diversified_cluster_sampling.py \
+    --projected-tiles ./output/projected_results/projected_tiles.csv \
+    --tiles-base-dir output \
+    --output-dir cluster_samples \
+    --samples-per-cluster 1000
+
+# Test mode (quick validation)
+python 11_diversified_cluster_sampling.py \
+    --projected-tiles ./output/projected_results/projected_tiles.csv \
+    --tiles-base-dir output \
+    --output-dir cluster_samples_test \
+    --test-mode \
+    --samples-per-cluster 10 \
+    --max-clusters 3
+
+# Custom spatial parameters
+python 11_diversified_cluster_sampling.py \
+    --projected-tiles ./output/projected_results/projected_tiles.csv \
+    --tiles-base-dir output \
+    --output-dir cluster_samples \
+    --samples-per-cluster 500 \
+    --min-spatial-distance 500 \
+    --max-tiles-per-slide 100
+```
+
+**Features**:
+- GPU-accelerated spatial clustering for efficient processing
+- Intelligent spatial sampling to avoid redundant adjacent tiles
+- Slide-based stratification for balanced representation
+- Automatic average image generation per cluster
+- Quality control visualizations and statistics
+- Test mode for quick validation
+
+**Input**: Projected tiles results from script 07
+**Output**: 
+- Organized cluster directories with sampled tiles
+- Average images for each cluster (224x224 and 448x448)
+- Quality control visualizations
+- Sampling statistics and metadata
+
+### Step 10: Statistical Analysis
 
 #### 08_diagnosis_stats.py
 Statistical analysis of cluster-diagnosis associations.
@@ -271,7 +318,7 @@ python 08_diagnosis_stats.py \
 **Input**: Clustering results with diagnosis labels
 **Output**: Statistical analysis results and visualizations
 
-### Step 10: Spatial Analysis
+### Step 11: Spatial Analysis
 
 #### 09_generate_spatial_scores.py
 Generates tile-level SHAP scores for spatial interpretation.
@@ -286,7 +333,7 @@ python 09_generate_spatial_scores.py \
 **Input**: Clustering results and trained model
 **Output**: Tile-level diagnostic importance scores
 
-### Step 11: Heatmap Generation
+### Step 12: Heatmap Generation
 
 #### 10_create_heatmap.py
 Creates spatial heatmaps showing diagnostic importance across tissue regions.
@@ -334,6 +381,13 @@ output/
 ├── tiles/                          # Extracted cell tiles
 ├── features/                       # UNI2 feature vectors
 ├── clustering_results/             # Clustering analysis results
+├── projected_results/              # Tile projection results
+├── cluster_samples/                # Diversified cluster samples
+│   ├── cluster_000/                # Cluster 0 sampled tiles
+│   │   ├── cell_*.jpg              # Individual tile images
+│   │   ├── cluster_000_average.jpg # Average image (224x224)
+│   │   └── cluster_000_average_large.jpg # Large average (448x448)
+│   └── sampling_visualizations/    # Quality control plots
 ├── diagnosis_stats_results/        # Statistical analysis
 ├── spatial_analysis/               # Spatial score analysis
 └── heatmaps/                       # Diagnostic heatmaps
@@ -432,13 +486,20 @@ python 08_diagnosis_stats.py \
     --multivariate \
     --optuna-trials 100
 
-# 10. Generate spatial scores
+# 10. Diversified cluster sampling
+python 11_diversified_cluster_sampling.py \
+    --projected-tiles ./output/projected_results/projected_tiles.csv \
+    --tiles-base-dir output \
+    --output-dir ./output/cluster_samples \
+    --samples-per-cluster 1000
+
+# 11. Generate spatial scores
 python 09_generate_spatial_scores.py \
     --clustering-results ./output/projected_results/projected_tiles.csv \
     --model-path ./output/diagnosis_stats_results/slide_level_model.joblib \
     --output-file ./output/spatial_scores_analysis/tile_scores.csv
 
-# 11. Create heatmaps
+# 12. Create heatmaps
 python 10_create_heatmap.py \
     --scores-csv ./output/spatial_scores_analysis/tile_scores.csv \
     --slide-name '23HI004858-1-A01-1' \
