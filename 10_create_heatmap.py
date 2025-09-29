@@ -590,7 +590,7 @@ def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='magma', alpha=0.7):
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='jet', alpha=0.7):
     """
     Génère une heatmap basée sur la MOYENNE des scores pro-cancer (SHAP > 0).
     Idéal pour la sensibilité et la détection de signaux d'alerte isolés.
@@ -682,7 +682,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                                            downsampling=downsampling, 
                                            sigma=sigma, 
                                            percentile_clip=percentile_clip,
-                                           colormap='magma', 
+                                           colormap='jet', 
                                            alpha=alpha)
             final_image.save(output_file, 'PNG')
             print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
