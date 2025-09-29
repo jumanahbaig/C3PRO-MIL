@@ -423,14 +423,30 @@ def copy_tiles_to_cluster_dirs(sampled_tiles_df, tiles_base_dir, output_dir):
     """Copy sampled tiles to organized cluster subdirectories"""
     
     print("Copying sampled tiles to cluster directories...")
+    print(f"Tiles base directory: {tiles_base_dir}")
     
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
     tiles_base_path = Path(tiles_base_dir)
     
+    # Debug: Check if base directory exists
+    if not tiles_base_path.exists():
+        print(f"ERROR: Tiles base directory does not exist: {tiles_base_path}")
+        print("Please check the --tiles-base-dir parameter")
+        return {'successful_copies': 0, 'failed_copies': 0, 'missing_files': len(sampled_tiles_df)}
+    
     copy_stats = defaultdict(int)
     failed_copies = []
+    
+    # Debug: Show first few tile filenames
+    print("Sample tile filenames:")
+    for i, (_, row) in enumerate(sampled_tiles_df.head(3).iterrows()):
+        tile_filename = row['tile_filename']
+        source_path = tiles_base_path / tile_filename
+        print(f"  {i+1}. {tile_filename}")
+        print(f"     → {source_path}")
+        print(f"     → Exists: {source_path.exists()}")
     
     # Group by cluster
     for cluster_id, cluster_group in tqdm(sampled_tiles_df.groupby('projected_global_cluster_id'), 
@@ -661,13 +677,13 @@ def create_sampling_visualizations(sampled_tiles_df, analysis_results, output_di
     
     # 4. Summary statistics table
     summary_stats = {
-        'total_clusters': sampled_tiles_df['projected_global_cluster_id'].nunique(),
-        'total_sampled_tiles': len(sampled_tiles_df),
-        'total_slides_represented': sampled_tiles_df['slide_name'].nunique(),
-        'avg_tiles_per_cluster': sampled_tiles_df['projected_global_cluster_id'].value_counts().mean(),
-        'avg_slides_per_cluster': cluster_slide_diversity.mean(),
-        'min_tiles_per_cluster': cluster_sample_counts.min(),
-        'max_tiles_per_cluster': cluster_sample_counts.max()
+        'total_clusters': int(sampled_tiles_df['projected_global_cluster_id'].nunique()),
+        'total_sampled_tiles': int(len(sampled_tiles_df)),
+        'total_slides_represented': int(sampled_tiles_df['slide_name'].nunique()),
+        'avg_tiles_per_cluster': float(sampled_tiles_df['projected_global_cluster_id'].value_counts().mean()),
+        'avg_slides_per_cluster': float(cluster_slide_diversity.mean()),
+        'min_tiles_per_cluster': int(cluster_sample_counts.min()),
+        'max_tiles_per_cluster': int(cluster_sample_counts.max())
     }
     
     with open(viz_dir / 'sampling_summary_stats.json', 'w') as f:
@@ -753,6 +769,8 @@ def main():
                        help='Skip average image generation')
     parser.add_argument('--skip-visualizations', action='store_true',
                        help='Skip quality control visualizations')
+    parser.add_argument('--debug-paths', action='store_true',
+                       help='Show debug information about file paths')
     
     args = parser.parse_args()
     
@@ -778,6 +796,28 @@ def main():
     
     # Step 1: Load projected tiles
     df = load_projected_tiles(args.projected_tiles)
+    
+    # Debug paths if requested
+    if args.debug_paths:
+        print(f"\nDEBUG: Path analysis")
+        print(f"Sample tile filenames from CSV:")
+        for i, filename in enumerate(df['tile_filename'].head(5)):
+            print(f"  {i+1}. {filename}")
+        
+        tiles_base_path = Path(args.tiles_base_dir)
+        print(f"\nTiles base directory: {tiles_base_path}")
+        print(f"Base directory exists: {tiles_base_path.exists()}")
+        
+        if tiles_base_path.exists():
+            print(f"Contents of base directory:")
+            try:
+                contents = list(tiles_base_path.iterdir())[:10]
+                for item in contents:
+                    print(f"  - {item.name} ({'dir' if item.is_dir() else 'file'})")
+                if len(list(tiles_base_path.iterdir())) > 10:
+                    print(f"  ... and {len(list(tiles_base_path.iterdir())) - 10} more items")
+            except Exception as e:
+                print(f"  Error listing contents: {e}")
     
     # Step 2: Extract spatial coordinates
     df_with_coords = extract_spatial_coordinates(df)
@@ -835,9 +875,9 @@ def main():
         summary_stats = create_sampling_visualizations(sampled_tiles_df, analysis_results, args.output_dir)
     else:
         summary_stats = {
-            'total_clusters': sampled_tiles_df['projected_global_cluster_id'].nunique(),
-            'total_sampled_tiles': len(sampled_tiles_df),
-            'total_slides_represented': sampled_tiles_df['slide_name'].nunique()
+            'total_clusters': int(sampled_tiles_df['projected_global_cluster_id'].nunique()),
+            'total_sampled_tiles': int(len(sampled_tiles_df)),
+            'total_slides_represented': int(sampled_tiles_df['slide_name'].nunique())
         }
     
     # Step 10: Save results
