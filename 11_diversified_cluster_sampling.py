@@ -48,18 +48,28 @@ Usage:
         --samples-per-cluster 10 \
         --max-clusters 3
 
-    # Custom spatial parameters
+    # Custom spatial parameters with strict sampling
     python 11_diversified_cluster_sampling.py \
         --projected-tiles tile_projection_results/projected_tiles.csv \
         --tiles-base-dir output \
         --output-dir cluster_samples \
         --samples-per-cluster 500 \
         --min-spatial-distance 500 \
-        --max-tiles-per-slide 100
+        --max-tiles-per-slide 100 \
+        --sampling-method strict
+
+    # Use legacy GPU clustering method (faster but approximate)
+    python 11_diversified_cluster_sampling.py \
+        --projected-tiles tile_projection_results/projected_tiles.csv \
+        --tiles-base-dir output \
+        --output-dir cluster_samples \
+        --samples-per-cluster 1000 \
+        --sampling-method clustering \
+        --use-legacy-gpu
 
 Dependencies:
-    pip install numpy pandas scikit-learn tqdm pillow
-    pip install cupy-cuda12x cuml  # GPU acceleration
+    pip install numpy pandas scikit-learn scipy tqdm pillow
+    pip install cupy-cuda12x cuml  # GPU acceleration (optional)
     pip install matplotlib seaborn plotly  # Visualizations
 """
 
@@ -84,6 +94,7 @@ warnings.filterwarnings("ignore")
 # Core ML libraries
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
+from scipy.spatial.distance import cdist
 
 # GPU acceleration
 try:
@@ -244,11 +255,102 @@ def analyze_cluster_distribution(df):
     
     return analysis_results
 
+def strict_spatial_sampling(cluster_data, n_samples, min_spatial_distance=200):
+    """
+    Applies a strict spatial sampling to ensure a minimum distance between selected tiles.
+    Uses a greedy iterative approach (Farthest Point Sampling).
+
+    Args:
+        cluster_data (pd.DataFrame): DataFrame containing tiles for a single cluster. 
+                                     Must have 'centroid_x' and 'centroid_y'.
+        n_samples (int): The target number of samples.
+        min_spatial_distance (int): The minimum required distance between the centroids of any two sampled tiles.
+
+    Returns:
+        pd.DataFrame: The sampled tiles.
+    """
+    # Si nous avons moins de tuiles que demandé, on retourne tout
+    if len(cluster_data) <= n_samples:
+        return cluster_data.copy()
+
+    # Extraire les coordonnées en un array NumPy pour la performance
+    all_coords = cluster_data[['centroid_x', 'centroid_y']].values
+    
+    # Garder une trace des indices disponibles
+    available_indices = np.arange(len(cluster_data))
+    
+    # Initialiser la liste des indices sélectionnés
+    selected_indices = []
+
+    # 1. Choisir le premier point au hasard
+    np.random.seed(42)  # Pour la reproductibilité
+    first_idx_pos = np.random.randint(0, len(available_indices))
+    first_idx = available_indices[first_idx_pos]
+    selected_indices.append(first_idx)
+    
+    # Retirer l'indice choisi des indices disponibles
+    available_indices = np.delete(available_indices, first_idx_pos)
+
+    # 2. Itérer jusqu'à atteindre n_samples
+    pbar = tqdm(total=n_samples, desc="  Strict Spatial Sampling", initial=1, leave=False)
+    
+    while len(selected_indices) < n_samples and len(available_indices) > 0:
+        
+        # Coordonnées des points déjà sélectionnés
+        selected_coords = all_coords[selected_indices]
+        
+        # Coordonnées des points encore disponibles
+        available_coords = all_coords[available_indices]
+
+        # Calculer la distance de chaque point disponible à TOUS les points déjà sélectionnés
+        # `dist_matrix` aura une forme de (n_available, n_selected)
+        dist_matrix = cdist(available_coords, selected_coords, 'euclidean')
+
+        # Pour chaque point disponible, trouver sa distance minimale à un point sélectionné
+        # C'est la distance qui nous intéresse pour le critère de `min_spatial_distance`
+        min_dist_to_selected = dist_matrix.min(axis=1)
+
+        # 3. Filtrer les points disponibles en ne gardant que ceux qui respectent la distance minimale
+        valid_mask = min_dist_to_selected >= min_spatial_distance
+        
+        # Si aucun point ne respecte la condition, on doit arrêter
+        if not np.any(valid_mask):
+            print(f"\n    Warning: Could not find any more tiles respecting min_distance={min_spatial_distance}. Stopping at {len(selected_indices)} samples.")
+            break
+            
+        valid_available_indices = available_indices[valid_mask]
+        valid_min_distances = min_dist_to_selected[valid_mask]
+
+        # 4. Choisir le prochain point : celui qui est le plus loin possible des points déjà sélectionnés
+        # Cela maximise la "dispersion" de notre échantillonnage.
+        next_idx_pos_in_valid = np.argmax(valid_min_distances)
+        next_idx = valid_available_indices[next_idx_pos_in_valid]
+        
+        selected_indices.append(next_idx)
+        
+        # Trouver la position de `next_idx` dans `available_indices` pour le supprimer
+        original_pos_to_remove = np.where(available_indices == next_idx)[0]
+        available_indices = np.delete(available_indices, original_pos_to_remove)
+        
+        pbar.update(1)
+
+    pbar.close()
+    
+    final_sampled_df = cluster_data.iloc[selected_indices].copy()
+    
+    print(f"  Strict spatial sampling: {len(cluster_data):,} → {len(final_sampled_df):,} tiles (min_dist={min_spatial_distance})")
+    
+    return final_sampled_df.reset_index(drop=True)
+
 def spatial_clustering_sampling(cluster_data, n_samples, min_spatial_distance=200, use_gpu=True):
     """
+    DEPRECATED: Use strict_spatial_sampling instead for guaranteed minimum distance.
+    
     Apply spatial clustering to sample representative tiles from a cluster
     Avoids selecting adjacent/overlapping tiles
     """
+    
+    print("  Warning: Using deprecated spatial_clustering_sampling. Consider using strict_spatial_sampling for guaranteed minimum distance.")
     
     if len(cluster_data) <= n_samples:
         # If we have fewer tiles than requested, return all
@@ -390,10 +492,17 @@ def diversified_sampling_per_cluster(df, cluster_id, n_samples, max_tiles_per_sl
         target_samples = slide_targets[i]
         
         if target_samples > 0:
-            # Apply spatial sampling within this slide
-            slide_sampled = spatial_clustering_sampling(
-                slide_data, target_samples, min_spatial_distance, use_gpu
-            )
+            # Apply selected spatial sampling method within this slide
+            if use_gpu and hasattr(diversified_sampling_per_cluster, '_use_legacy_gpu') and diversified_sampling_per_cluster._use_legacy_gpu:
+                # Use legacy GPU clustering method
+                slide_sampled = spatial_clustering_sampling(
+                    slide_data, target_samples, min_spatial_distance, use_gpu
+                )
+            else:
+                # Use strict spatial sampling (default)
+                slide_sampled = strict_spatial_sampling(
+                    slide_data, target_samples, min_spatial_distance
+                )
             sampled_tiles_list.append(slide_sampled)
     
     # Combine all sampled tiles
@@ -771,6 +880,10 @@ def main():
                        help='Skip quality control visualizations')
     parser.add_argument('--debug-paths', action='store_true',
                        help='Show debug information about file paths')
+    parser.add_argument('--sampling-method', choices=['strict', 'clustering'], default='strict',
+                       help='Spatial sampling method: strict (guaranteed min distance) or clustering (faster, approximate)')
+    parser.add_argument('--use-legacy-gpu', action='store_true',
+                       help='Use legacy GPU clustering method instead of strict sampling')
     
     args = parser.parse_args()
     
@@ -784,8 +897,18 @@ def main():
     print(f"Tiles base directory: {args.tiles_base_dir}")
     print(f"Output directory: {args.output_dir}")
     print(f"Samples per cluster: {args.samples_per_cluster}")
+    print(f"Minimum spatial distance: {args.min_spatial_distance}")
+    print(f"Sampling method: {args.sampling_method}")
     print(f"Test mode: {args.test_mode}")
     print(f"GPU acceleration: {GPU_AVAILABLE}")
+    
+    # Configure sampling method
+    if args.use_legacy_gpu or args.sampling_method == 'clustering':
+        diversified_sampling_per_cluster._use_legacy_gpu = True
+        print("Using legacy GPU clustering method")
+    else:
+        diversified_sampling_per_cluster._use_legacy_gpu = False
+        print("Using strict spatial sampling (guaranteed minimum distance)")
     
     if args.test_mode:
         print(f"Test mode parameters:")
