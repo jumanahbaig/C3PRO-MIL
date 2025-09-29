@@ -552,10 +552,8 @@ def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     grid_width = int(np.ceil(slide_dims[0] / downsampling))
     grid_height = int(np.ceil(slide_dims[1] / downsampling))
 
-    df_pro_cancer = df_slide[df_slide['shap_value'] > 0].copy()
-    if df_pro_cancer.empty: 
-        print("Aucun score pro-cancer trouvé, retour de l'image originale")
-        return slide_thumb.convert('RGB')
+    df_pro_cancer = df_slide.copy()  # 1. On garde TOUTES les tuiles
+    df_pro_cancer['shap_value'] = df_pro_cancer['shap_value'].clip(lower=0)  # 2. On met les scores négatifs à 0
 
     score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
     
@@ -573,10 +571,12 @@ def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
 
     non_zero_scores = smoothed_grid[smoothed_grid > 0]
     if non_zero_scores.size == 0: 
-        print("Aucun score après lissage, retour de l'image originale")
-        return slide_thumb.convert('RGB')
-        
-    vmax = np.percentile(non_zero_scores, percentile_clip)
+        print("Aucun score positif après lissage, création d'une heatmap neutre")
+        # Create a neutral heatmap with all zeros - this will appear as the base color
+        vmax = 1.0  # Set a default max value
+    else:
+        vmax = np.percentile(non_zero_scores, percentile_clip)
+    
     norm = Normalize(vmin=0, vmax=vmax, clip=True)
 
     cmap = plt.get_cmap(colormap)
@@ -599,10 +599,8 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     grid_width = int(np.ceil(slide_dims[0] / downsampling))
     grid_height = int(np.ceil(slide_dims[1] / downsampling))
 
-    df_pro_cancer = df_slide[df_slide['shap_value'] > 0].copy()
-    if df_pro_cancer.empty: 
-        print("Aucun score pro-cancer trouvé, retour de l'image originale")
-        return slide_thumb.convert('RGB')
+    df_pro_cancer = df_slide.copy()  # 1. On garde TOUTES les tuiles
+    df_pro_cancer['shap_value'] = df_pro_cancer['shap_value'].clip(lower=0)  # 2. On met les scores négatifs à 0
 
     score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
     tile_count_grid = np.zeros((grid_height, grid_width), dtype=np.int32)
@@ -626,10 +624,12 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
 
     non_zero_scores = smoothed_grid[smoothed_grid > 0]
     if non_zero_scores.size == 0: 
-        print("Aucun score après lissage, retour de l'image originale")
-        return slide_thumb.convert('RGB')
-        
-    vmax = np.percentile(non_zero_scores, percentile_clip)
+        print("Aucun score positif après lissage, création d'une heatmap neutre")
+        # Create a neutral heatmap with all zeros - this will appear as the base color
+        vmax = 1.0  # Set a default max value
+    else:
+        vmax = np.percentile(non_zero_scores, percentile_clip)
+    
     norm = Normalize(vmin=0, vmax=vmax, clip=True)
 
     cmap = plt.get_cmap(colormap)
