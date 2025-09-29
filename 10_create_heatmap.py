@@ -3,31 +3,28 @@
 Generate Spatial Heatmap from Tile Scores
 
 This script takes a CSV of tile scores and a whole-slide image (WSI)
-to generate and overlay a heatmap based on the Averaging Grid method.
+to generate and overlay a heatmap. It supports multiple visualization methods:
 
-The visualization shows only significant decision hotspots where:
-- Red areas: High cancer significance (strong evidence for cancer)
-- Blue areas: Evidence against cancer (protective regions)
-- Transparent areas: Non-significant regions (filtered out)
+- 'sum': Tumor burden visualization - highlights areas with high total pro-cancer evidence
+- 'avg': Sensitivity visualization - highlights areas with high average pro-cancer signal
+- 'legacy': Original smoothed heatmap methods for backward compatibility
 
 Usage:
-    # Single slide - High-resolution heatmap with crisp background (default)
+    # Single slide - Sum method (tumor burden, default)
     python 10_create_heatmap.py \
         --scores-csv spatial_analysis/tile_scores.csv \
         --slide-name '22HI050183-1-A02-1' \
         --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
         --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
-        --downsampling 16 \
-        --background-quality 2
+        --method sum
         
-    # Single slide - Side-by-side comparison
+    # Single slide - Average method (sensitivity)
     python 10_create_heatmap.py \
         --scores-csv spatial_analysis/tile_scores.csv \
         --slide-name '22HI050183-1-A02-1' \
         --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
         --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
-        --downsampling 32 \
-        --side-by-side
+        --method avg
         
     # Process multiple slides
     python 10_create_heatmap.py \
@@ -35,7 +32,7 @@ Usage:
         --slide-name '22HI050183-1-A02-1,22HI050184-1-A02-1' \
         --wsi-dir /path/to/slides/ \
         --output-dir heatmaps/ \
-        --downsampling 32
+        --method sum
 """
 
 import pandas as pd
@@ -546,13 +543,115 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False):
-    """Crée une heatmap lissée et masquée pour une seule lame"""
-    print(f"\nTraitement de la lame : {slide_name}")
+def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='plasma', alpha=0.7):
+    """
+    Génère une heatmap basée sur la SOMME normalisée des scores pro-cancer (SHAP > 0).
+    Idéal pour visualiser la 'charge tumorale' ou les zones de prolifération.
+    """
+    print(f"Génération de la heatmap par SOMME (sigma={sigma}, percentile={percentile_clip})...")
+    grid_width = int(np.ceil(slide_dims[0] / downsampling))
+    grid_height = int(np.ceil(slide_dims[1] / downsampling))
+
+    df_pro_cancer = df_slide[df_slide['shap_value'] > 0].copy()
+    if df_pro_cancer.empty: 
+        print("Aucun score pro-cancer trouvé, retour de l'image originale")
+        return slide_thumb.convert('RGB')
+
+    score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
+    
+    coords_x = df_pro_cancer['centroid_x'].values
+    coords_y = df_pro_cancer['centroid_y'].values
+    scores = df_pro_cancer['shap_value'].values
+    
+    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
+    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
+
+    for i in range(len(scores)):
+        score_sum_grid[grid_y[i], grid_x[i]] += scores[i]
+
+    smoothed_grid = gaussian_filter(score_sum_grid, sigma=sigma)
+
+    non_zero_scores = smoothed_grid[smoothed_grid > 0]
+    if non_zero_scores.size == 0: 
+        print("Aucun score après lissage, retour de l'image originale")
+        return slide_thumb.convert('RGB')
+        
+    vmax = np.percentile(non_zero_scores, percentile_clip)
+    norm = Normalize(vmin=0, vmax=vmax, clip=True)
+
+    cmap = plt.get_cmap(colormap)
+    heatmap_rgba = cmap(norm(smoothed_grid))
+    alpha_channel = (smoothed_grid > 0).astype(float) * alpha
+    heatmap_rgba[:, :, 3] = alpha_channel
+    
+    heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
+    heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
+    
+    final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
+    return final_image.convert('RGB')
+
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='magma', alpha=0.7):
+    """
+    Génère une heatmap basée sur la MOYENNE des scores pro-cancer (SHAP > 0).
+    Idéal pour la sensibilité et la détection de signaux d'alerte isolés.
+    """
+    print(f"Génération de la heatmap par MOYENNE (sigma={sigma}, percentile={percentile_clip})...")
+    grid_width = int(np.ceil(slide_dims[0] / downsampling))
+    grid_height = int(np.ceil(slide_dims[1] / downsampling))
+
+    df_pro_cancer = df_slide[df_slide['shap_value'] > 0].copy()
+    if df_pro_cancer.empty: 
+        print("Aucun score pro-cancer trouvé, retour de l'image originale")
+        return slide_thumb.convert('RGB')
+
+    score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
+    tile_count_grid = np.zeros((grid_height, grid_width), dtype=np.int32)
+
+    coords_x = df_pro_cancer['centroid_x'].values
+    coords_y = df_pro_cancer['centroid_y'].values
+    scores = df_pro_cancer['shap_value'].values
+    
+    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
+    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
+
+    for i in range(len(scores)):
+        score_sum_grid[grid_y[i], grid_x[i]] += scores[i]
+        tile_count_grid[grid_y[i], grid_x[i]] += 1
+    
+    avg_grid = np.zeros_like(score_sum_grid)
+    non_zero_mask = tile_count_grid > 0
+    avg_grid[non_zero_mask] = score_sum_grid[non_zero_mask] / tile_count_grid[non_zero_mask]
+
+    smoothed_grid = gaussian_filter(avg_grid, sigma=sigma)
+
+    non_zero_scores = smoothed_grid[smoothed_grid > 0]
+    if non_zero_scores.size == 0: 
+        print("Aucun score après lissage, retour de l'image originale")
+        return slide_thumb.convert('RGB')
+        
+    vmax = np.percentile(non_zero_scores, percentile_clip)
+    norm = Normalize(vmin=0, vmax=vmax, clip=True)
+
+    cmap = plt.get_cmap(colormap)
+    heatmap_rgba = cmap(norm(smoothed_grid))
+    alpha_channel = (smoothed_grid > 0).astype(float) * alpha
+    heatmap_rgba[:, :, 3] = alpha_channel
+    
+    heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
+    heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
+    
+    final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
+    return final_image.convert('RGB')
+
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='sum', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False):
+    """
+    Orchestre la création de la heatmap pour une lame, en choisissant la méthode (sum, avg, ou legacy).
+    """
+    print(f"\nTraitement de la lame : {slide_name} (Méthode: {method})")
     
     df_slide = df_scores[df_scores['slide_name'] == slide_name].copy()
     if df_slide.empty:
-        print(f"Erreur : Aucune donnée pour la lame '{slide_name}'")
+        print(f"Erreur : Aucune donnée pour '{slide_name}'")
         return False
     
     print(f"Trouvé {len(df_slide):,} tuiles pour cette lame")
@@ -566,20 +665,39 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, downs
         thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
         
-        if normalize_by_density:
-            # Nouvelle approche : normalisation par densité
-            score_grid, density_grid, mask_grid = create_score_and_density_grids(df_slide, slide_dims, downsampling)
-            plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma)
+        if method == 'sum':
+            # Nouvelle méthode : heatmap par somme (charge tumorale)
+            final_image = create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling, sigma)
+            final_image.save(output_file, 'PNG')
+            print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
+            
+        elif method == 'avg':
+            # Nouvelle méthode : heatmap par moyenne (sensibilité)
+            final_image = create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling, sigma)
+            final_image.save(output_file, 'PNG')
+            print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
+            
+        elif method == 'legacy':
+            # Méthodes précédentes pour compatibilité
+            if normalize_by_density:
+                score_grid, density_grid, mask_grid = create_score_and_density_grids(df_slide, slide_dims, downsampling)
+                plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma)
+            else:
+                score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
+                plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='YlGn')
+                
         else:
-            # Comportement précédent : heatmap standard
-            score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
-            plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='YlGn')
+            print(f"Erreur : Méthode '{method}' non reconnue. Choisissez 'sum', 'avg', ou 'legacy'.")
+            slide.close()
+            return False
         
         slide.close()
         return True
         
     except Exception as e:
         print(f"Erreur lors du traitement de la lame {slide_name}: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 def main():
@@ -610,6 +728,8 @@ def main():
                        help='Percentile threshold for hotspots (default: 75.0, higher = fewer hotspots)')
     parser.add_argument('--normalize-by-density', action='store_true', 
                        help='Normalise la heatmap par la densité cellulaire locale')
+    parser.add_argument('--method', type=str, default='sum', choices=['sum', 'avg', 'legacy'],
+                       help="Méthode d'agrégation des scores : 'sum' (charge tumorale), 'avg' (sensibilité), ou 'legacy' (ancienne méthode)")
     
     args = parser.parse_args()
     
@@ -627,7 +747,8 @@ def main():
     print(f"Gaussian smoothing sigma: {args.sigma}")
     print(f"Heatmap transparency: {args.alpha}")
     print(f"Density normalization: {'Enabled' if args.normalize_by_density else 'Disabled'}")
-    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else 'Standard smoothed heatmap')}")
+    print(f"Method: {args.method}")
+    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap')}")
     
     # Validate arguments
     if multiple_slides:
@@ -688,13 +809,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, args.downsampling, args.alpha, args.sigma, args.background_quality, args.normalize_by_density):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, args.downsampling, args.alpha, args.sigma, args.background_quality, args.normalize_by_density):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density):
             success_count = 1
     
     # Summary
