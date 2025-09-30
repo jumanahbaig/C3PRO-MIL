@@ -7,6 +7,7 @@ to generate and overlay a heatmap. It supports multiple visualization methods:
 
 - 'avg': Sensitivity visualization - highlights areas with high average pro-cancer signal
 - 'legacy': Original smoothed heatmap methods for backward compatibility
+- 'raw-img': Raw HES image with GeoJSON segmentation overlay (no heatmap)
 
 Usage:
     # Single slide - Average method (sensitivity, default)
@@ -24,6 +25,16 @@ Usage:
         --wsi-dir /path/to/slides/ \
         --output-dir heatmaps/ \
         --method avg
+        
+    # Raw HES image with GeoJSON segmentation (no heatmap)
+    python 10_create_heatmap.py \
+        --slide-name '22HI050183-1-A02-1' \
+        --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
+        --output-image raw_images/22HI050183-1-A02-1_raw.png \
+        --raw-img \
+        --geojson-dir /path/to/geojson/ \
+        --contour-color 0,255,0 \
+        --contour-thickness 3
 """
 
 import pandas as pd
@@ -746,6 +757,96 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         plt.close()
 
 
+def create_raw_image_with_geojson(slide_thumb, slide_dims, downsampling=16, geojson_path=None, contour_color=(255, 0, 0), contour_thickness=2):
+    """
+    Crée une image HES brute avec la segmentation GeoJSON projetée dessus.
+    
+    Args:
+        slide_thumb: Image thumbnail de la lame
+        slide_dims: Dimensions de la lame (width, height)
+        downsampling: Facteur de sous-échantillonnage
+        geojson_path: Chemin vers le fichier GeoJSON
+        contour_color: Couleur des contours (R, G, B)
+        contour_thickness: Épaisseur des contours
+    
+    Returns:
+        PIL Image: Image HES avec contours GeoJSON
+    """
+    print(f"Génération de l'image HES brute avec segmentation GeoJSON...")
+    
+    # Convertir l'image en RGB si nécessaire
+    if slide_thumb.mode != 'RGB':
+        slide_thumb = slide_thumb.convert('RGB')
+    
+    # Créer une copie pour dessiner les contours
+    result_image = slide_thumb.copy()
+    
+    if not geojson_path or not CV2_AVAILABLE:
+        print("Warning: GeoJSON path not provided or OpenCV not available. Returning raw image without contours.")
+        return result_image
+    
+    try:
+        # Charger le GeoJSON
+        with open(geojson_path, 'r') as f:
+            geojson_data = json.load(f)
+            
+        features = geojson_data.get('features', [])
+        if not features:
+            print(f"Warning: No features found in GeoJSON file {geojson_path}")
+            return result_image
+            
+    except FileNotFoundError:
+        print(f"Warning: GeoJSON file not found at {geojson_path}")
+        return result_image
+    except json.JSONDecodeError:
+        print(f"Warning: Invalid JSON format in {geojson_path}")
+        return result_image
+    
+    # Convertir l'image PIL en array numpy pour OpenCV
+    img_array = np.array(result_image)
+    
+    # Calculer les dimensions de la grille
+    grid_width = int(np.ceil(slide_dims[0] / downsampling))
+    grid_height = int(np.ceil(slide_dims[1] / downsampling))
+    
+    # Redimensionner l'image pour correspondre à la grille
+    img_resized = cv2.resize(img_array, (grid_width, grid_height))
+    
+    polygons_drawn = 0
+    for feature in features:
+        geom = feature.get('geometry', {})
+        if geom.get('type') == 'Polygon':
+            coords = geom.get('coordinates', [])
+            if coords:
+                # Prendre le premier anneau du polygone (contour extérieur)
+                exterior_ring = coords[0]
+                
+                # Mettre à l'échelle les coordonnées selon le downsampling
+                scaled_coords = []
+                for x, y in exterior_ring:
+                    scaled_x = int(x / downsampling)
+                    scaled_y = int(y / downsampling)
+                    # S'assurer que les coordonnées restent dans les limites de la grille
+                    scaled_x = max(0, min(scaled_x, grid_width - 1))
+                    scaled_y = max(0, min(scaled_y, grid_height - 1))
+                    scaled_coords.append([scaled_x, scaled_y])
+                
+                if len(scaled_coords) >= 3:  # Un polygone a besoin d'au moins 3 points
+                    polygon = np.array(scaled_coords, dtype=np.int32)
+                    # Dessiner le contour du polygone
+                    cv2.polylines(img_resized, [polygon], isClosed=True, color=contour_color, thickness=contour_thickness)
+                    polygons_drawn += 1
+    
+    print(f"Drawn {polygons_drawn} polygon contours on raw image")
+    
+    # Redimensionner l'image de retour à la taille originale du thumbnail
+    final_img_array = cv2.resize(img_resized, slide_thumb.size)
+    
+    # Convertir de retour en image PIL
+    result_image = Image.fromarray(final_img_array)
+    
+    return result_image
+
 def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='RdYlBu_custom', alpha=0.7, geojson_path=None):
     """
     Génère une heatmap basée sur la MOYENNE, masquée pour ne pas déborder du tissu.
@@ -829,18 +930,21 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='RdYlBu_custom', geojson_dir=None):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='RdYlBu_custom', geojson_dir=None, raw_img=False, contour_color=(255, 0, 0), contour_thickness=2):
     """
     Orchestre la création de la heatmap pour une lame, en choisissant la méthode (avg ou legacy).
     """
     print(f"\nTraitement de la lame : {slide_name} (Méthode: {method})")
     
-    df_slide = df_scores[df_scores['slide_name'] == slide_name].copy()
-    if df_slide.empty:
-        print(f"Erreur : Aucune donnée pour '{slide_name}'")
-        return False
-    
-    print(f"Trouvé {len(df_slide):,} tuiles pour cette lame")
+    # Pour le mode raw-img, on n'a pas besoin des données de scores
+    if not raw_img:
+        df_slide = df_scores[df_scores['slide_name'] == slide_name].copy()
+        if df_slide.empty:
+            print(f"Erreur : Aucune donnée pour '{slide_name}'")
+            return False
+        print(f"Trouvé {len(df_slide):,} tuiles pour cette lame")
+    else:
+        print("Mode raw-img : génération de l'image HES brute avec segmentation GeoJSON")
     
     # Recherche du fichier GeoJSON correspondant
     geojson_path = None
@@ -860,7 +964,17 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
         thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
         
-        if method == 'avg':
+        if raw_img:
+            # Mode raw-img : générer l'image HES brute avec segmentation GeoJSON
+            final_image = create_raw_image_with_geojson(slide_thumb, slide_dims, 
+                                                      downsampling=downsampling, 
+                                                      geojson_path=geojson_path,
+                                                      contour_color=contour_color,
+                                                      contour_thickness=contour_thickness)
+            final_image.save(output_file, 'PNG')
+            print(f"Image HES brute avec segmentation sauvegardée dans {output_file}")
+            
+        elif method == 'avg':
             # Nouvelle méthode : heatmap par moyenne (sensibilité)
             final_image = create_avg_heatmap(df_slide, slide_dims, slide_thumb, 
                                            downsampling=downsampling, 
@@ -933,8 +1047,23 @@ def main():
                             'Custom: RdYlBu_custom, RdYlBu_custom_r, RdYlBu_contrast, RdYlBu_contrast_r')
     parser.add_argument('--geojson-dir', 
                        help='Directory containing GeoJSON files for tissue masks (optional, enables precise tissue masking)')
+    parser.add_argument('--raw-img', action='store_true',
+                       help='Generate raw HES image with GeoJSON segmentation overlay (no heatmap)')
+    parser.add_argument('--contour-color', type=str, default='255,0,0',
+                       help='Color for GeoJSON contours in raw-img mode (R,G,B format, default: 255,0,0 for red)')
+    parser.add_argument('--contour-thickness', type=int, default=2,
+                       help='Thickness of GeoJSON contours in raw-img mode (default: 2)')
     
     args = parser.parse_args()
+    
+    # Parse contour color
+    try:
+        contour_color = tuple(map(int, args.contour_color.split(',')))
+        if len(contour_color) != 3 or not all(0 <= c <= 255 for c in contour_color):
+            raise ValueError("Invalid color values")
+    except (ValueError, AttributeError):
+        print("Warning: Invalid contour color format. Using default red (255,0,0)")
+        contour_color = (255, 0, 0)
     
     print("Spatial Heatmap Generation")
     print("=" * 50)
@@ -956,7 +1085,11 @@ def main():
     print(f"GeoJSON masking: {'Enabled' if args.geojson_dir else 'Disabled'}")
     if args.geojson_dir:
         print(f"GeoJSON directory: {args.geojson_dir}")
-    print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap')}")
+    print(f"Raw image mode: {'Enabled' if args.raw_img else 'Disabled'}")
+    if args.raw_img:
+        print(f"Contour color: {contour_color}")
+        print(f"Contour thickness: {args.contour_thickness}")
+    print(f"Output mode: {'Raw HES image with GeoJSON' if args.raw_img else ('Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap'))}")
     
     # Validate arguments
     if multiple_slides:
@@ -974,29 +1107,34 @@ def main():
             print("Error: --output-image required when processing a single slide")
             sys.exit(1)
     
-    # Load scores
-    print(f"\nLoading scores from: {args.scores_csv}")
-    try:
-        df_scores = pd.read_csv(args.scores_csv)
-        print(f"Loaded scores for {len(df_scores):,} tiles from {df_scores['slide_name'].nunique()} slides")
-    except Exception as e:
-        print(f"Error loading scores CSV: {e}")
-        sys.exit(1)
-    
-    # Check if requested slides are in the data
-    available_slides = set(df_scores['slide_name'].unique())
-    requested_slides = set(slide_names)
-    missing_slides = requested_slides - available_slides
-    
-    if missing_slides:
-        print(f"Warning: The following slides were not found in the scores CSV:")
-        for slide in missing_slides:
-            print(f"  • {slide}")
-        slide_names = [s for s in slide_names if s in available_slides]
-        if not slide_names:
-            print("Error: No valid slides to process")
+    # Load scores (only if not in raw-img mode)
+    if not args.raw_img:
+        print(f"\nLoading scores from: {args.scores_csv}")
+        try:
+            df_scores = pd.read_csv(args.scores_csv)
+            print(f"Loaded scores for {len(df_scores):,} tiles from {df_scores['slide_name'].nunique()} slides")
+        except Exception as e:
+            print(f"Error loading scores CSV: {e}")
             sys.exit(1)
-        print(f"Proceeding with {len(slide_names)} available slides")
+    else:
+        print("\nRaw image mode: skipping scores loading")
+        df_scores = None
+    
+    # Check if requested slides are in the data (only if not in raw-img mode)
+    if not args.raw_img:
+        available_slides = set(df_scores['slide_name'].unique())
+        requested_slides = set(slide_names)
+        missing_slides = requested_slides - available_slides
+        
+        if missing_slides:
+            print(f"Warning: The following slides were not found in the scores CSV:")
+            for slide in missing_slides:
+                print(f"  • {slide}")
+            slide_names = [s for s in slide_names if s in available_slides]
+            if not slide_names:
+                print("Error: No valid slides to process")
+                sys.exit(1)
+            print(f"Proceeding with {len(slide_names)} available slides")
     
     # Process slides
     success_count = 0
@@ -1017,13 +1155,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir, raw_img=args.raw_img, contour_color=contour_color, contour_thickness=args.contour_thickness):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir, raw_img=args.raw_img, contour_color=contour_color, contour_thickness=args.contour_thickness):
             success_count = 1
     
     # Summary
@@ -1033,9 +1171,15 @@ def main():
     
     if success_count > 0:
         if multiple_slides:
-            print(f"Heatmaps saved to: {args.output_dir}")
+            if args.raw_img:
+                print(f"Raw HES images with GeoJSON saved to: {args.output_dir}")
+            else:
+                print(f"Heatmaps saved to: {args.output_dir}")
         else:
-            print(f"Heatmap saved to: {args.output_image}")
+            if args.raw_img:
+                print(f"Raw HES image with GeoJSON saved to: {args.output_image}")
+            else:
+                print(f"Heatmap saved to: {args.output_image}")
 
 if __name__ == "__main__":
     main()
