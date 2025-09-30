@@ -251,11 +251,11 @@ def create_hotspot_visualization(df_slide, slide_dims, downsampling, threshold_p
     
     return heatmap_grid, hotspot_info
 
-def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.5, sigma=25.0, cmap_name='YlOrRd'):
+def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.5, sigma=25.0, cmap_name='seismic'):
     """
     Génère et sauvegarde une heatmap lissée et masquée.
     - sigma: Contrôle le lissage.
-    - cmap_name: Palette de couleurs (ex: 'YlOrRd', 'YlOrRd', 'hot').
+    - cmap_name: Palette de couleurs (ex: 'seismic', 'YlOrRd', 'hot').
     """
     print(f"Génération de la heatmap lissée (sigma={sigma}) et masquée...")
 
@@ -319,7 +319,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     print(f"Heatmap masquée sauvegardée dans {output_file}")
     plt.close()
 
-def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.7, sigma=25.0, cmap_name='YlOrRd'):
+def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=0.7, sigma=25.0, cmap_name='seismic'):
     """
     Génère une heatmap où les scores sont normalisés par la densité cellulaire.
     """
@@ -590,7 +590,7 @@ def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='YlOrRd', alpha=0.7):
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='seismic', alpha=0.7):
     """
     Génère une heatmap basée sur la MOYENNE des scores pro-cancer (SHAP > 0).
     Idéal pour la sensibilité et la détection de signaux d'alerte isolés.
@@ -682,7 +682,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                                            downsampling=downsampling, 
                                            sigma=sigma, 
                                            percentile_clip=percentile_clip,
-                                           colormap='YlOrRd', 
+                                           colormap='seismic', 
                                            alpha=alpha)
             final_image.save(output_file, 'PNG')
             print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
@@ -694,7 +694,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                 plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma)
             else:
                 score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
-                plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='YlOrRd')
+                plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='seismic')
                 
         else:
             print(f"Erreur : Méthode '{method}' non reconnue. Choisissez 'sum', 'avg', ou 'legacy'.")
