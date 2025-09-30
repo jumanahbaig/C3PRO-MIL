@@ -5,20 +5,11 @@ Generate Spatial Heatmap from Tile Scores
 This script takes a CSV of tile scores and a whole-slide image (WSI)
 to generate and overlay a heatmap. It supports multiple visualization methods:
 
-- 'sum': Tumor burden visualization - highlights areas with high total pro-cancer evidence
 - 'avg': Sensitivity visualization - highlights areas with high average pro-cancer signal
 - 'legacy': Original smoothed heatmap methods for backward compatibility
 
 Usage:
-    # Single slide - Sum method (tumor burden, default)
-    python 10_create_heatmap.py \
-        --scores-csv spatial_analysis/tile_scores.csv \
-        --slide-name '22HI050183-1-A02-1' \
-        --wsi-path /path/to/slides/22HI050183-1-A02-1.svs \
-        --output-image heatmaps/22HI050183-1-A02-1_heatmap.png \
-        --method sum
-        
-    # Single slide - Average method (sensitivity)
+    # Single slide - Average method (sensitivity, default)
     python 10_create_heatmap.py \
         --scores-csv spatial_analysis/tile_scores.csv \
         --slide-name '22HI050183-1-A02-1' \
@@ -32,7 +23,7 @@ Usage:
         --slide-name '22HI050183-1-A02-1,22HI050184-1-A02-1' \
         --wsi-dir /path/to/slides/ \
         --output-dir heatmaps/ \
-        --method sum
+        --method avg
 """
 
 import pandas as pd
@@ -543,67 +534,21 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         print(f"Heatmap saved to {output_file}")
         plt.close()
 
-def create_sum_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='plasma', alpha=0.7):
+
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='jet', alpha=0.7):
     """
-    Génère une heatmap basée sur la SOMME normalisée des scores pro-cancer (SHAP > 0).
-    Idéal pour visualiser la 'charge tumorale' ou les zones de prolifération.
-    """
-    print(f"Génération de la heatmap par SOMME (sigma={sigma}, percentile={percentile_clip})...")
-    grid_width = int(np.ceil(slide_dims[0] / downsampling))
-    grid_height = int(np.ceil(slide_dims[1] / downsampling))
-
-    df_pro_cancer = df_slide.copy()  # 1. On garde TOUTES les tuiles
-    df_pro_cancer['shap_value'] = df_pro_cancer['shap_value'].clip(lower=0)  # 2. On met les scores négatifs à 0
-
-    score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
-    
-    coords_x = df_pro_cancer['centroid_x'].values
-    coords_y = df_pro_cancer['centroid_y'].values
-    scores = df_pro_cancer['shap_value'].values
-    
-    grid_x = np.clip((coords_x / downsampling).astype(int), 0, grid_width - 1)
-    grid_y = np.clip((coords_y / downsampling).astype(int), 0, grid_height - 1)
-
-    for i in range(len(scores)):
-        score_sum_grid[grid_y[i], grid_x[i]] += scores[i]
-
-    smoothed_grid = gaussian_filter(score_sum_grid, sigma=sigma)
-
-    non_zero_scores = smoothed_grid[smoothed_grid > 0]
-    if non_zero_scores.size == 0: 
-        print("Aucun score positif après lissage, création d'une heatmap neutre")
-        # Create a neutral heatmap with all zeros - this will appear as the base color
-        vmax = 1.0  # Set a default max value
-    else:
-        vmax = np.percentile(non_zero_scores, percentile_clip)
-    
-    norm = Normalize(vmin=0, vmax=vmax, clip=True)
-
-    cmap = plt.get_cmap(colormap)
-    heatmap_rgba = cmap(norm(smoothed_grid))
-    alpha_channel = (smoothed_grid > 0).astype(float) * alpha
-    heatmap_rgba[:, :, 3] = alpha_channel
-    
-    heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
-    heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
-    
-    final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
-    return final_image.convert('RGB')
-
-def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='seismic', alpha=0.7):
-    """
-    Génère une heatmap basée sur la MOYENNE des scores pro-cancer (SHAP > 0).
-    Idéal pour la sensibilité et la détection de signaux d'alerte isolés.
+    Génère une heatmap basée sur la MOYENNE, masquée pour ne pas déborder du tissu.
     """
     print(f"Génération de la heatmap par MOYENNE (sigma={sigma}, percentile={percentile_clip})...")
     grid_width = int(np.ceil(slide_dims[0] / downsampling))
     grid_height = int(np.ceil(slide_dims[1] / downsampling))
 
-    df_pro_cancer = df_slide.copy()  # 1. On garde TOUTES les tuiles
-    df_pro_cancer['shap_value'] = df_pro_cancer['shap_value'].clip(lower=0)  # 2. On met les scores négatifs à 0
+    df_pro_cancer = df_slide.copy()
+    df_pro_cancer['shap_value'] = df_pro_cancer['shap_value'].clip(lower=0)
 
     score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
     tile_count_grid = np.zeros((grid_height, grid_width), dtype=np.int32)
+    mask_grid = np.zeros((grid_height, grid_width), dtype=np.float32) # NOUVEAU: Grille pour le masque
 
     coords_x = df_pro_cancer['centroid_x'].values
     coords_y = df_pro_cancer['centroid_y'].values
@@ -615,18 +560,27 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     for i in range(len(scores)):
         score_sum_grid[grid_y[i], grid_x[i]] += scores[i]
         tile_count_grid[grid_y[i], grid_x[i]] += 1
+        mask_grid[grid_y[i], grid_x[i]] = 1.0 # NOUVEAU: On peuple le masque là où il y a du tissu
     
     avg_grid = np.zeros_like(score_sum_grid)
     non_zero_mask = tile_count_grid > 0
     avg_grid[non_zero_mask] = score_sum_grid[non_zero_mask] / tile_count_grid[non_zero_mask]
 
+    # On lisse la grille de moyenne ET le masque
     smoothed_grid = gaussian_filter(avg_grid, sigma=sigma)
+    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma) # NOUVEAU: On lisse aussi le masque
+
+    # NOUVEAU: On crée le masque binaire final à partir du masque lissé
+    tissue_mask = smoothed_mask > 0.01
+
+    # NOUVEAU: L'ÉTAPE CLÉ DU "CROP"
+    # On met à zéro tous les pixels de la heatmap qui sont en dehors du masque de tissu.
+    smoothed_grid[~tissue_mask] = 0
 
     non_zero_scores = smoothed_grid[smoothed_grid > 0]
     if non_zero_scores.size == 0: 
         print("Aucun score positif après lissage, création d'une heatmap neutre")
-        # Create a neutral heatmap with all zeros - this will appear as the base color
-        vmax = 1.0  # Set a default max value
+        vmax = 1.0
     else:
         vmax = np.percentile(non_zero_scores, percentile_clip)
     
@@ -634,9 +588,12 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
 
     cmap = plt.get_cmap(colormap)
     heatmap_rgba = cmap(norm(smoothed_grid))
+    
+    # On gère la transparence
     alpha_channel = (smoothed_grid > 0).astype(float) * alpha
     heatmap_rgba[:, :, 3] = alpha_channel
-    
+    heatmap_rgba[~tissue_mask, 3] = 0 # NOUVEAU: Force la transparence totale hors du tissu
+
     heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
     heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
     
@@ -665,18 +622,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
         thumb_size = (slide_dims[0] // thumb_downsampling, slide_dims[1] // thumb_downsampling)
         slide_thumb = slide.get_thumbnail(thumb_size)
         
-        if method == 'sum':
-            # Nouvelle méthode : heatmap par somme (charge tumorale)
-            final_image = create_sum_heatmap(df_slide, slide_dims, slide_thumb, 
-                                           downsampling=downsampling, 
-                                           sigma=sigma, 
-                                           percentile_clip=percentile_clip,
-                                           colormap='plasma', 
-                                           alpha=alpha)
-            final_image.save(output_file, 'PNG')
-            print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
-            
-        elif method == 'avg':
+        if method == 'avg':
             # Nouvelle méthode : heatmap par moyenne (sensibilité)
             final_image = create_avg_heatmap(df_slide, slide_dims, slide_thumb, 
                                            downsampling=downsampling, 
@@ -697,7 +643,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                 plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='seismic')
                 
         else:
-            print(f"Erreur : Méthode '{method}' non reconnue. Choisissez 'sum', 'avg', ou 'legacy'.")
+            print(f"Erreur : Méthode '{method}' non reconnue. Choisissez 'avg' ou 'legacy'.")
             slide.close()
             return False
         
@@ -738,8 +684,8 @@ def main():
                        help='Percentile threshold for hotspots (default: 75.0, higher = fewer hotspots)')
     parser.add_argument('--normalize-by-density', action='store_true', 
                        help='Normalise la heatmap par la densité cellulaire locale')
-    parser.add_argument('--method', type=str, default='sum', choices=['sum', 'avg', 'legacy'],
-                       help="Méthode d'agrégation des scores : 'sum' (charge tumorale), 'avg' (sensibilité), ou 'legacy' (ancienne méthode)")
+    parser.add_argument('--method', type=str, default='avg', choices=['avg', 'legacy'],
+                       help="Méthode d'agrégation des scores : 'avg' (sensibilité), ou 'legacy' (ancienne méthode)")
     parser.add_argument('--percentile-clip', type=float, default=99.0,
                        help='Percentile pour le clipping des valeurs maximales (default: 99.0)')
     
