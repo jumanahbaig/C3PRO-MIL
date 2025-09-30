@@ -600,9 +600,9 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='sum', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='jet'):
     """
-    Orchestre la création de la heatmap pour une lame, en choisissant la méthode (sum, avg, ou legacy).
+    Orchestre la création de la heatmap pour une lame, en choisissant la méthode (avg ou legacy).
     """
     print(f"\nTraitement de la lame : {slide_name} (Méthode: {method})")
     
@@ -628,7 +628,7 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                                            downsampling=downsampling, 
                                            sigma=sigma, 
                                            percentile_clip=percentile_clip,
-                                           colormap='seismic', 
+                                           colormap=colormap, 
                                            alpha=alpha)
             final_image.save(output_file, 'PNG')
             print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
@@ -637,10 +637,10 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
             # Méthodes précédentes pour compatibilité
             if normalize_by_density:
                 score_grid, density_grid, mask_grid = create_score_and_density_grids(df_slide, slide_dims, downsampling)
-                plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma)
+                plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name=colormap)
             else:
                 score_grid, mask_grid = create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling)
-                plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name='seismic')
+                plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_name, output_file, alpha=alpha, sigma=sigma, cmap_name=colormap)
                 
         else:
             print(f"Erreur : Méthode '{method}' non reconnue. Choisissez 'avg' ou 'legacy'.")
@@ -688,6 +688,8 @@ def main():
                        help="Méthode d'agrégation des scores : 'avg' (sensibilité), ou 'legacy' (ancienne méthode)")
     parser.add_argument('--percentile-clip', type=float, default=99.0,
                        help='Percentile pour le clipping des valeurs maximales (default: 99.0)')
+    parser.add_argument('--cmap', type=str, default='jet',
+                       help='Colormap à utiliser pour la heatmap (default: jet). Exemples: seismic, YlOrRd, hot, jet, plasma, viridis')
     
     args = parser.parse_args()
     
@@ -706,6 +708,7 @@ def main():
     print(f"Heatmap transparency: {args.alpha}")
     print(f"Density normalization: {'Enabled' if args.normalize_by_density else 'Disabled'}")
     print(f"Method: {args.method}")
+    print(f"Colormap: {args.cmap}")
     print(f"Percentile clip: {args.percentile_clip}")
     print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap')}")
     
@@ -768,13 +771,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap):
             success_count = 1
     
     # Summary
