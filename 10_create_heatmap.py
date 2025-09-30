@@ -253,7 +253,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     # 1. Lisser la grille des scores et la grille du masque
     # Le lissage du masque permet de légèrement "gonfler" la zone tissulaire pour que la heatmap ne soit pas coupée brutalement.
     smoothed_scores = gaussian_filter(score_grid, sigma=sigma)
-    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma)
+    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma/10)
 
     # 2. Créer un masque binaire final à partir du masque lissé
     # On garde toutes les zones où le masque lissé est supérieur à un petit seuil.
