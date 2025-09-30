@@ -1011,8 +1011,8 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
 
 def main():
     parser = argparse.ArgumentParser(description="Generate spatial heatmaps from tile scores")
-    parser.add_argument('--scores-csv', required=True, 
-                       help='Path to the tile_scores.csv file')
+    parser.add_argument('--scores-csv', 
+                       help='Path to the tile_scores.csv file (required for heatmap modes, not needed for --raw-img)')
     parser.add_argument('--slide-name', required=True, 
                        help='Slide name(s) to process (comma-separated for multiple)')
     parser.add_argument('--wsi-path', 
@@ -1092,6 +1092,10 @@ def main():
     print(f"Output mode: {'Raw HES image with GeoJSON' if args.raw_img else ('Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap'))}")
     
     # Validate arguments
+    if not args.raw_img and not args.scores_csv:
+        print("Error: --scores-csv is required for heatmap modes (not needed for --raw-img)")
+        sys.exit(1)
+    
     if multiple_slides:
         if not args.wsi_dir:
             print("Error: --wsi-dir required when processing multiple slides")
