@@ -87,29 +87,65 @@ def find_wsi_file(slide_name, wsi_dir):
     return None
 
 def find_geojson_file(slide_name, geojson_dir):
-    """Find the GeoJSON file for a given slide name"""
+    """
+    Find the GeoJSON file for a given slide name.
+    Handles complex filenames like: 03000664-00778236-22HI056822-1-A02-4.geojson
+    where the slide name (22HI056822-1-A02-4) is embedded within the filename.
+    """
     if not geojson_dir:
         return None
         
     geojson_path = Path(geojson_dir)
     
-    # Try exact match first
+    if not geojson_path.exists():
+        print(f"Warning: GeoJSON directory does not exist: {geojson_dir}")
+        return None
+    
+    # Try exact match first (legacy support)
     candidate = geojson_path / f"{slide_name}.geojson"
     if candidate.exists():
         return candidate
     
-    # Try with different extensions or patterns
+    # Try with different extensions (legacy support)
     for ext in ['.json', '.geojson']:
         candidate = geojson_path / f"{slide_name}{ext}"
         if candidate.exists():
             return candidate
     
-    # Try to find files that start with the slide name
-    for ext in ['.json', '.geojson']:
-        candidates = list(geojson_path.glob(f"{slide_name}*{ext}"))
-        if candidates:
-            return candidates[0]  # Return the first match
+    # NEW: Search for slide name within complex filenames
+    # Look for files that contain the slide name anywhere in the filename
+    print(f"Searching for slide '{slide_name}' in complex filenames...")
     
+    for ext in ['.json', '.geojson']:
+        # Get all files with the extension
+        all_files = list(geojson_path.glob(f"*{ext}"))
+        
+        for file_path in all_files:
+            filename = file_path.stem  # Get filename without extension
+            
+            # Check if slide name is contained in the filename
+            if slide_name in filename:
+                print(f"Found matching GeoJSON: {file_path.name}")
+                return file_path
+    
+    # If still not found, try a more flexible search
+    # Split slide name and look for parts (in case of slight variations)
+    slide_parts = slide_name.replace('-', ' ').split()
+    if len(slide_parts) >= 2:  # Only try if we have meaningful parts
+        main_part = slide_parts[0]  # Usually the main identifier like "22HI056822"
+        
+        for ext in ['.json', '.geojson']:
+            all_files = list(geojson_path.glob(f"*{ext}"))
+            
+            for file_path in all_files:
+                filename = file_path.stem
+                
+                # Check if the main part of slide name is in filename
+                if main_part in filename and len(main_part) >= 6:  # Avoid too short matches
+                    print(f"Found potential match by main identifier '{main_part}': {file_path.name}")
+                    return file_path
+    
+    print(f"No GeoJSON file found for slide '{slide_name}' in directory '{geojson_dir}'")
     return None
 
 def create_mask_from_geojson(geojson_path, grid_dims, downsampling):
