@@ -30,7 +30,7 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, ListedColormap
 from pathlib import Path
 import argparse
 import sys
@@ -65,6 +65,86 @@ except ImportError:
 
 # To avoid decompression bomb warnings for large images
 Image.MAX_IMAGE_PIXELS = None
+
+def create_custom_colormaps():
+    """
+    Crée des colormaps personnalisées pour les heatmaps SHAP.
+    
+    Returns:
+        dict: Dictionnaire contenant les colormaps personnalisées
+    """
+    # Palette RdYlBu (Red-Yellow-Blue) - Version 11 couleurs
+    # Parfaite pour les données SHAP avec valeurs négatives (bleu), neutres (jaune), positives (rouge)
+    rdylbu_colors = [
+        '#A50026',  # Rouge foncé (valeurs très positives)
+        '#D73027',  # Rouge
+        '#F46D43',  # Rouge-orange
+        '#FDAE61',  # Orange
+        '#FEE090',  # Orange clair
+        '#FFFFBF',  # Jaune (valeurs neutres/zéro)
+        '#E0F3F8',  # Bleu très clair
+        '#ABD9E9',  # Bleu clair
+        '#74ADD1',  # Bleu moyen
+        '#4575B4',  # Bleu
+        '#313695'   # Bleu foncé (valeurs très négatives)
+    ]
+    
+    # Créer la colormap normale (rouge = positif, bleu = négatif)
+    rdylbu_cmap = ListedColormap(rdylbu_colors, name='RdYlBu_custom')
+    
+    # Créer la colormap inversée (bleu = positif, rouge = négatif)
+    rdylbu_colors_reversed = rdylbu_colors[::-1]
+    rdylbu_cmap_r = ListedColormap(rdylbu_colors_reversed, name='RdYlBu_custom_r')
+    
+    # Palette alternative : Version plus contrastée (9 couleurs)
+    rdylbu_contrast_colors = [
+        '#B2182B',  # Rouge foncé
+        '#E08214',  # Orange
+        '#FDB863',  # Orange clair
+        '#FEE0B6',  # Beige
+        '#F7F7F7',  # Blanc/gris très clair (neutre)
+        '#D1E5F0',  # Bleu très clair
+        '#92C5DE',  # Bleu clair
+        '#4393C3',  # Bleu
+        '#2166AC'   # Bleu foncé
+    ]
+    
+    rdylbu_contrast_cmap = ListedColormap(rdylbu_contrast_colors, name='RdYlBu_contrast')
+    rdylbu_contrast_cmap_r = ListedColormap(rdylbu_contrast_colors[::-1], name='RdYlBu_contrast_r')
+    
+    return {
+        'RdYlBu_custom': rdylbu_cmap,
+        'RdYlBu_custom_r': rdylbu_cmap_r,
+        'RdYlBu_contrast': rdylbu_contrast_cmap,
+        'RdYlBu_contrast_r': rdylbu_contrast_cmap_r
+    }
+
+# Créer les colormaps personnalisées au chargement du module
+CUSTOM_COLORMAPS = create_custom_colormaps()
+
+def get_colormap(colormap_name):
+    """
+    Récupère une colormap (standard matplotlib ou personnalisée).
+    
+    Args:
+        colormap_name (str): Nom de la colormap
+        
+    Returns:
+        matplotlib colormap object
+    """
+    # Vérifier d'abord si c'est une colormap personnalisée
+    if colormap_name in CUSTOM_COLORMAPS:
+        print(f"Using custom colormap: {colormap_name}")
+        return CUSTOM_COLORMAPS[colormap_name]
+    
+    # Sinon, utiliser une colormap standard de matplotlib
+    try:
+        cmap = plt.get_cmap(colormap_name)
+        print(f"Using standard colormap: {colormap_name}")
+        return cmap
+    except ValueError:
+        print(f"Warning: Colormap '{colormap_name}' not found. Using default 'jet'.")
+        return plt.get_cmap('jet')
 
 def find_wsi_file(slide_name, wsi_dir):
     """Find the WSI file for a given slide name"""
@@ -408,7 +488,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
         norm = Normalize(vmin=0, vmax=1)
 
     # 5. Créer l'image RGBA de la heatmap
-    cmap = plt.get_cmap(cmap_name)
+    cmap = get_colormap(cmap_name)
     heatmap_rgba = cmap(norm(smoothed_scores))
     
     # 6. Gérer la transparence (Alpha)
@@ -473,7 +553,7 @@ def plot_density_normalized_heatmap(score_grid, density_grid, mask_grid, slide_t
         norm = Normalize(vmin=0, vmax=1)
 
     # 5. Créer l'image RGBA et gérer l'alpha
-    cmap = plt.get_cmap(cmap_name)
+    cmap = get_colormap(cmap_name)
     heatmap_rgba = cmap(norm(normalized_heatmap))
     
     # L'alpha peut être basé sur le masque pour montrer uniquement les zones de tissu
@@ -666,7 +746,7 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         plt.close()
 
 
-def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='jet', alpha=0.7, geojson_path=None):
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='RdYlBu_custom', alpha=0.7, geojson_path=None):
     """
     Génère une heatmap basée sur la MOYENNE, masquée pour ne pas déborder du tissu.
     Utilise un masque GeoJSON précis si disponible, sinon utilise un masque basé sur les tuiles.
@@ -735,7 +815,7 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     
     norm = Normalize(vmin=0, vmax=vmax, clip=True)
 
-    cmap = plt.get_cmap(colormap)
+    cmap = get_colormap(colormap)
     heatmap_rgba = cmap(norm(smoothed_grid))
     
     # Gestion de la transparence
@@ -749,7 +829,7 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='jet', geojson_dir=None):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='RdYlBu_custom', geojson_dir=None):
     """
     Orchestre la création de la heatmap pour une lame, en choisissant la méthode (avg ou legacy).
     """
@@ -847,8 +927,10 @@ def main():
                        help="Méthode d'agrégation des scores : 'avg' (sensibilité), ou 'legacy' (ancienne méthode)")
     parser.add_argument('--percentile-clip', type=float, default=99.0,
                        help='Percentile pour le clipping des valeurs maximales (default: 99.0)')
-    parser.add_argument('--cmap', type=str, default='jet',
-                       help='Colormap à utiliser pour la heatmap (default: jet). Exemples: seismic, YlOrRd, hot, jet, plasma, viridis')
+    parser.add_argument('--cmap', type=str, default='RdYlBu_custom',
+                       help='Colormap à utiliser pour la heatmap (default: RdYlBu_custom). '
+                            'Standard: seismic, YlOrRd, hot, jet, plasma, viridis. '
+                            'Custom: RdYlBu_custom, RdYlBu_custom_r, RdYlBu_contrast, RdYlBu_contrast_r')
     parser.add_argument('--geojson-dir', 
                        help='Directory containing GeoJSON files for tissue masks (optional, enables precise tissue masking)')
     
