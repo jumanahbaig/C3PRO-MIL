@@ -35,9 +35,19 @@ from pathlib import Path
 import argparse
 import sys
 import time
+import json
 from PIL import Image, ImageFilter
 from tqdm import tqdm
 from scipy.ndimage import gaussian_filter  # Indispensable pour le lissage
+
+# OpenCV for drawing polygons on masks
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except ImportError:
+    CV2_AVAILABLE = False
+    print("Warning: opencv-python not found. GeoJSON masking will not be available.")
+    print("Install with: pip install opencv-python-headless")
 
 # OpenSlide for reading WSIs
 try:
@@ -75,6 +85,91 @@ def find_wsi_file(slide_name, wsi_dir):
             return candidates[0]  # Return the first match
     
     return None
+
+def find_geojson_file(slide_name, geojson_dir):
+    """Find the GeoJSON file for a given slide name"""
+    if not geojson_dir:
+        return None
+        
+    geojson_path = Path(geojson_dir)
+    
+    # Try exact match first
+    candidate = geojson_path / f"{slide_name}.geojson"
+    if candidate.exists():
+        return candidate
+    
+    # Try with different extensions or patterns
+    for ext in ['.json', '.geojson']:
+        candidate = geojson_path / f"{slide_name}{ext}"
+        if candidate.exists():
+            return candidate
+    
+    # Try to find files that start with the slide name
+    for ext in ['.json', '.geojson']:
+        candidates = list(geojson_path.glob(f"{slide_name}*{ext}"))
+        if candidates:
+            return candidates[0]  # Return the first match
+    
+    return None
+
+def create_mask_from_geojson(geojson_path, grid_dims, downsampling):
+    """
+    Crée un masque binaire (uint8) à partir des polygones d'un fichier GeoJSON.
+    Les coordonnées du GeoJSON sont automatiquement mises à l'échelle selon le downsampling.
+    """
+    if not CV2_AVAILABLE:
+        print("Warning: OpenCV not available, cannot create GeoJSON mask")
+        return None
+        
+    grid_height, grid_width = grid_dims
+    # Créer un masque noir (rempli de 0)
+    mask = np.zeros((grid_height, grid_width), dtype=np.uint8)
+
+    try:
+        with open(geojson_path, 'r') as f:
+            geojson_data = json.load(f)
+            
+        features = geojson_data.get('features', [])
+        if not features:
+            print(f"Warning: No features found in GeoJSON file {geojson_path}")
+            return (mask > 0).astype(np.float32)
+            
+    except FileNotFoundError:
+        print(f"Warning: GeoJSON file not found at {geojson_path}")
+        return None
+    except json.JSONDecodeError:
+        print(f"Warning: Invalid JSON format in {geojson_path}")
+        return None
+
+    polygons_drawn = 0
+    for feature in features:
+        geom = feature.get('geometry', {})
+        if geom.get('type') == 'Polygon':
+            coords = geom.get('coordinates', [])
+            if coords:
+                # Prendre le premier anneau du polygone (contour extérieur)
+                exterior_ring = coords[0]
+                
+                # Mettre à l'échelle les coordonnées selon le downsampling
+                scaled_coords = []
+                for x, y in exterior_ring:
+                    scaled_x = int(x / downsampling)
+                    scaled_y = int(y / downsampling)
+                    # S'assurer que les coordonnées restent dans les limites de la grille
+                    scaled_x = max(0, min(scaled_x, grid_width - 1))
+                    scaled_y = max(0, min(scaled_y, grid_height - 1))
+                    scaled_coords.append([scaled_x, scaled_y])
+                
+                if len(scaled_coords) >= 3:  # Un polygone a besoin d'au moins 3 points
+                    polygon = np.array(scaled_coords, dtype=np.int32)
+                    # Dessiner le polygone en blanc (valeur 255) sur le masque
+                    cv2.fillPoly(mask, [polygon], 255)
+                    polygons_drawn += 1
+
+    print(f"Created tissue mask from GeoJSON: {polygons_drawn} polygons drawn")
+    
+    # Convertir le masque en binaire (0 ou 1) pour la suite du traitement
+    return (mask > 0).astype(np.float32)
 
 def create_heatmap_and_mask_grids(df_slide, slide_dims, downsampling):
     """
@@ -535,9 +630,10 @@ def plot_heatmap(heatmap_grid, slide_thumb, slide_name, output_file, alpha=0.8, 
         plt.close()
 
 
-def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='jet', alpha=0.7):
+def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma=25.0, percentile_clip=99.0, colormap='jet', alpha=0.7, geojson_path=None):
     """
     Génère une heatmap basée sur la MOYENNE, masquée pour ne pas déborder du tissu.
+    Utilise un masque GeoJSON précis si disponible, sinon utilise un masque basé sur les tuiles.
     """
     print(f"Génération de la heatmap par MOYENNE (sigma={sigma}, percentile={percentile_clip})...")
     grid_width = int(np.ceil(slide_dims[0] / downsampling))
@@ -548,7 +644,6 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
 
     score_sum_grid = np.zeros((grid_height, grid_width), dtype=np.float64)
     tile_count_grid = np.zeros((grid_height, grid_width), dtype=np.int32)
-    mask_grid = np.zeros((grid_height, grid_width), dtype=np.float32) # NOUVEAU: Grille pour le masque
 
     coords_x = df_pro_cancer['centroid_x'].values
     coords_y = df_pro_cancer['centroid_y'].values
@@ -560,22 +655,40 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     for i in range(len(scores)):
         score_sum_grid[grid_y[i], grid_x[i]] += scores[i]
         tile_count_grid[grid_y[i], grid_x[i]] += 1
-        mask_grid[grid_y[i], grid_x[i]] = 1.0 # NOUVEAU: On peuple le masque là où il y a du tissu
     
     avg_grid = np.zeros_like(score_sum_grid)
     non_zero_mask = tile_count_grid > 0
     avg_grid[non_zero_mask] = score_sum_grid[non_zero_mask] / tile_count_grid[non_zero_mask]
 
-    # On lisse la grille de moyenne ET le masque
+    # Lissage de la grille des scores
     smoothed_grid = gaussian_filter(avg_grid, sigma=sigma)
-    smoothed_mask = gaussian_filter(mask_grid, sigma=sigma) # NOUVEAU: On lisse aussi le masque
 
-    # NOUVEAU: On crée le masque binaire final à partir du masque lissé
-    tissue_mask = smoothed_mask > 0.01
+    # NOUVEAU: Création du masque de tissu précis
+    if geojson_path and CV2_AVAILABLE:
+        print(f"Using GeoJSON mask from: {geojson_path}")
+        tissue_mask = create_mask_from_geojson(geojson_path, (grid_height, grid_width), downsampling)
+        if tissue_mask is not None:
+            print("Successfully created precise tissue mask from GeoJSON")
+        else:
+            print("Failed to create GeoJSON mask, falling back to tile-based mask")
+            tissue_mask = None
+    else:
+        tissue_mask = None
 
-    # NOUVEAU: L'ÉTAPE CLÉ DU "CROP"
-    # On met à zéro tous les pixels de la heatmap qui sont en dehors du masque de tissu.
-    smoothed_grid[~tissue_mask] = 0
+    # Fallback: masque basé sur les tuiles si pas de GeoJSON disponible
+    if tissue_mask is None:
+        print("Using tile-based tissue mask")
+        tile_mask_grid = np.zeros((grid_height, grid_width), dtype=np.float32)
+        for i in range(len(scores)):
+            tile_mask_grid[grid_y[i], grid_x[i]] = 1.0
+        
+        # Lissage du masque basé sur les tuiles
+        smoothed_mask = gaussian_filter(tile_mask_grid, sigma=sigma)
+        tissue_mask = smoothed_mask > 0.01
+
+    # ÉTAPE CLÉ: Application du masque de tissu
+    # On met à zéro tous les pixels de la heatmap qui sont en dehors du masque de tissu
+    smoothed_grid[tissue_mask == 0] = 0
 
     non_zero_scores = smoothed_grid[smoothed_grid > 0]
     if non_zero_scores.size == 0: 
@@ -589,10 +702,10 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     cmap = plt.get_cmap(colormap)
     heatmap_rgba = cmap(norm(smoothed_grid))
     
-    # On gère la transparence
+    # Gestion de la transparence
     alpha_channel = (smoothed_grid > 0).astype(float) * alpha
     heatmap_rgba[:, :, 3] = alpha_channel
-    heatmap_rgba[~tissue_mask, 3] = 0 # NOUVEAU: Force la transparence totale hors du tissu
+    heatmap_rgba[tissue_mask == 0, 3] = 0  # Force la transparence totale hors du tissu
 
     heatmap_img = Image.fromarray((heatmap_rgba * 255).astype(np.uint8))
     heatmap_resized = heatmap_img.resize(slide_thumb.size, Image.Resampling.LANCZOS)
@@ -600,7 +713,7 @@ def create_avg_heatmap(df_slide, slide_dims, slide_thumb, downsampling=16, sigma
     final_image = Image.alpha_composite(slide_thumb.convert('RGBA'), heatmap_resized)
     return final_image.convert('RGB')
 
-def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='jet'):
+def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method='avg', downsampling=16, alpha=0.5, sigma=25.0, background_quality=4, normalize_by_density=False, percentile_clip=99.0, colormap='jet', geojson_dir=None):
     """
     Orchestre la création de la heatmap pour une lame, en choisissant la méthode (avg ou legacy).
     """
@@ -612,6 +725,15 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
         return False
     
     print(f"Trouvé {len(df_slide):,} tuiles pour cette lame")
+    
+    # Recherche du fichier GeoJSON correspondant
+    geojson_path = None
+    if geojson_dir:
+        geojson_path = find_geojson_file(slide_name, geojson_dir)
+        if geojson_path:
+            print(f"GeoJSON trouvé: {geojson_path}")
+        else:
+            print(f"Aucun fichier GeoJSON trouvé pour {slide_name} dans {geojson_dir}")
     
     try:
         slide = openslide.OpenSlide(str(wsi_path))
@@ -629,7 +751,8 @@ def create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, metho
                                            sigma=sigma, 
                                            percentile_clip=percentile_clip,
                                            colormap=colormap, 
-                                           alpha=alpha)
+                                           alpha=alpha,
+                                           geojson_path=geojson_path)
             final_image.save(output_file, 'PNG')
             print(f"Heatmap (méthode: {method}) sauvegardée dans {output_file}")
             
@@ -690,6 +813,8 @@ def main():
                        help='Percentile pour le clipping des valeurs maximales (default: 99.0)')
     parser.add_argument('--cmap', type=str, default='jet',
                        help='Colormap à utiliser pour la heatmap (default: jet). Exemples: seismic, YlOrRd, hot, jet, plasma, viridis')
+    parser.add_argument('--geojson-dir', 
+                       help='Directory containing GeoJSON files for tissue masks (optional, enables precise tissue masking)')
     
     args = parser.parse_args()
     
@@ -710,6 +835,9 @@ def main():
     print(f"Method: {args.method}")
     print(f"Colormap: {args.cmap}")
     print(f"Percentile clip: {args.percentile_clip}")
+    print(f"GeoJSON masking: {'Enabled' if args.geojson_dir else 'Disabled'}")
+    if args.geojson_dir:
+        print(f"GeoJSON directory: {args.geojson_dir}")
     print(f"Output mode: {'Side-by-side comparison' if args.side_by_side else ('Density-normalized heatmap' if args.normalize_by_density else f'{args.method.upper()} heatmap')}")
     
     # Validate arguments
@@ -771,13 +899,13 @@ def main():
             output_file = output_dir / f"{slide_name}_shap_heatmap.png"
             
             # Create heatmap
-            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap):
+            if create_heatmap_for_slide(df_scores, slide_name, wsi_path, output_file, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir):
                 success_count += 1
     
     else:
         # Single slide
         slide_name = slide_names[0]
-        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap):
+        if create_heatmap_for_slide(df_scores, slide_name, args.wsi_path, args.output_image, method=args.method, downsampling=args.downsampling, alpha=args.alpha, sigma=args.sigma, background_quality=args.background_quality, normalize_by_density=args.normalize_by_density, percentile_clip=args.percentile_clip, colormap=args.cmap, geojson_dir=args.geojson_dir):
             success_count = 1
     
     # Summary
