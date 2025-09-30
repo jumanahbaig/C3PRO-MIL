@@ -73,7 +73,7 @@ def create_custom_colormaps():
     Returns:
         dict: Dictionnaire contenant les colormaps personnalisées
     """
-    # Palette RdYlBu (Red-Yellow-Blue) - Version 11 couleurs
+    # Palette RdYlBu (Red-Yellow-Blue) - Version 11 couleurs avec bleus contrastés
     # Parfaite pour les données SHAP avec valeurs négatives (bleu), neutres (jaune), positives (rouge)
     rdylbu_colors = [
         '#A50026',  # Rouge foncé (valeurs très positives)
@@ -82,11 +82,11 @@ def create_custom_colormaps():
         '#FDAE61',  # Orange
         '#FEE090',  # Orange clair
         '#FFFFBF',  # Jaune (valeurs neutres/zéro)
-        '#E0F3F8',  # Bleu très clair
-        '#ABD9E9',  # Bleu clair
-        '#74ADD1',  # Bleu moyen
-        '#4575B4',  # Bleu
-        '#313695'   # Bleu foncé (valeurs très négatives)
+        '#D1E5F0',  # Bleu très clair (de contrast)
+        '#92C5DE',  # Bleu clair (de contrast)
+        '#4393C3',  # Bleu moyen (de contrast)
+        '#2166AC',  # Bleu foncé (de contrast)
+        '#2166AC'   # Bleu très foncé (valeurs très négatives)
     ]
     
     # Créer la colormap normale (rouge = positif, bleu = négatif)
