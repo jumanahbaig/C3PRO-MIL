@@ -389,7 +389,7 @@ def plot_smoothed_heatmap_with_mask(score_grid, mask_grid, slide_thumb, slide_na
     # 2. Créer un masque binaire final à partir du masque lissé
     # On garde toutes les zones où le masque lissé est supérieur à un petit seuil.
     # Cela évite les bords trop durs tout en contenant le "débordement".
-    tissue_mask = smoothed_mask > 0.01
+    tissue_mask = smoothed_mask > 1.0
 
     # 3. Appliquer le masque aux scores lissés
     # Mettre à zéro toutes les valeurs en dehors du tissu. C'est l'étape clé !
