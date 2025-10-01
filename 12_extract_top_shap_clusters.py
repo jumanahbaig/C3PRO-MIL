@@ -53,14 +53,31 @@ def load_scores(spatial_scores_path):
     print(f"Loaded {len(df):,} tiles from {df['slide_name'].nunique()} slides")
     return df
 
-def filter_for_slide(df, slide_name):
-    """Filter data for a specific slide"""
-    df_slide = df[df['slide_name'] == slide_name].copy()
+def filter_for_slide(df, slide_identifier):
+    """Filter data for a specific slide using flexible matching"""
+    # Try exact match first
+    df_slide = df[df['slide_name'] == slide_identifier].copy()
+    
+    # If no exact match, try partial match (contains)
     if len(df_slide) == 0:
-        print(f"Warning: No tiles found for slide: {slide_name}")
+        df_slide = df[df['slide_name'].str.contains(slide_identifier, case=False, na=False)].copy()
+    
+    if len(df_slide) == 0:
+        print(f"Warning: No tiles found for slide identifier: {slide_identifier}")
         return None
-    print(f"\nSlide {slide_name}: {len(df_slide):,} tiles")
-    return df_slide
+    
+    # Get actual slide name(s) found
+    actual_slides = df_slide['slide_name'].unique()
+    if len(actual_slides) > 1:
+        print(f"\nWarning: Identifier '{slide_identifier}' matched multiple slides:")
+        for slide in actual_slides:
+            print(f"  - {slide}")
+        print("Processing all matches together")
+    
+    actual_slide = actual_slides[0] if len(actual_slides) == 1 else slide_identifier
+    print(f"\nSlide '{slide_identifier}' → {len(df_slide):,} tiles")
+    
+    return df_slide, actual_slide
 
 def identify_top_clusters(df, n_top_clusters):
     """Identify top positive and negative SHAP clusters"""
@@ -322,15 +339,17 @@ def main():
     total_tiles_sampled = 0
     total_tiles_copied = 0
     
-    for slide_name in slide_names:
+    for slide_identifier in slide_names:
         print(f"\n{'='*60}")
-        print(f"Processing slide: {slide_name}")
+        print(f"Processing slide: {slide_identifier}")
         print(f"{'='*60}")
         
         # Filter for this slide
-        df_slide = filter_for_slide(df_all, slide_name)
-        if df_slide is None:
+        result = filter_for_slide(df_all, slide_identifier)
+        if result is None:
             continue
+        
+        df_slide, actual_slide_name = result
         
         # Identify top clusters
         top_positive, top_negative = identify_top_clusters(df_slide, args.n_top_clusters)
@@ -338,12 +357,12 @@ def main():
         # Process and copy tiles
         results, sampled_tiles_df = process_slide(
             df_slide, top_positive, top_negative, 
-            args.tiles_base_dir, args.output_dir, slide_name,
+            args.tiles_base_dir, args.output_dir, actual_slide_name,
             args.n_tiles_per_cluster, args.min_spatial_distance
         )
         
         # Save results
-        save_results(results, sampled_tiles_df, args.output_dir, slide_name, args)
+        save_results(results, sampled_tiles_df, args.output_dir, actual_slide_name, args)
         
         total_tiles_sampled += len(sampled_tiles_df)
         total_tiles_copied += results['copy_stats']['successful']
