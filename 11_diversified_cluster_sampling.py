@@ -24,6 +24,14 @@ Usage:
         --samples-per-cluster 10 \
         --max-clusters 3
 
+    # Filter clusters by minimum size (only clusters with >= 1000 tiles)
+    python 11_diversified_cluster_sampling.py \
+        --projected-tiles tile_projection_results/projected_tiles.csv \
+        --tiles-base-dir output \
+        --output-dir cluster_samples_large \
+        --samples-per-cluster 1000 \
+        --min-cluster-size 1000
+
 Dependencies:
     pip install numpy pandas scipy tqdm
 """
@@ -244,6 +252,7 @@ def save_sampling_results(sampled_tiles_df, output_dir, args, total_time):
             'samples_per_cluster': args.samples_per_cluster,
             'min_spatial_distance': args.min_spatial_distance,
             'max_tiles_per_slide': args.max_tiles_per_slide,
+            'min_cluster_size': args.min_cluster_size,
             'test_mode': args.test_mode
         },
         'results': {
@@ -281,12 +290,15 @@ def main():
                        help='Test mode: process only a few clusters')
     parser.add_argument('--max-clusters', type=int, default=3,
                        help='Max clusters in test mode (default: 3)')
+    parser.add_argument('--min-cluster-size', type=int, default=0,
+                       help='Minimum cluster size to process (default: 0)')
     
     args = parser.parse_args()
     
     print("Diversified Cluster Sampling - Script 11")
     print(f"Samples per cluster: {args.samples_per_cluster}")
     print(f"Min spatial distance: {args.min_spatial_distance}")
+    print(f"Min cluster size: {args.min_cluster_size}")
     print(f"Test mode: {args.test_mode}")
     
     start_time = time.time()
@@ -295,10 +307,18 @@ def main():
     df = load_projected_tiles(args.projected_tiles)
     df = extract_spatial_coordinates(df)
     
+    # Filter clusters by size
+    cluster_counts = df['projected_global_cluster_id'].value_counts().sort_index()
+    valid_clusters = cluster_counts[cluster_counts >= args.min_cluster_size].index
+    df = df[df['projected_global_cluster_id'].isin(valid_clusters)]
+    
+    if args.min_cluster_size > 0:
+        print(f"Filtered to {len(valid_clusters)} clusters with size >= {args.min_cluster_size}")
+        print(f"Remaining tiles: {len(df):,}")
+    
     # Test mode filtering
     if args.test_mode:
-        cluster_counts = df['projected_global_cluster_id'].value_counts().sort_index()
-        top_clusters = cluster_counts.head(args.max_clusters).index
+        top_clusters = valid_clusters[:args.max_clusters]
         df = df[df['projected_global_cluster_id'].isin(top_clusters)]
         print(f"Test mode: {len(df):,} tiles from {len(top_clusters)} clusters")
     
