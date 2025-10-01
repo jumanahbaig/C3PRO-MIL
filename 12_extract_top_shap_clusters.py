@@ -104,6 +104,18 @@ def identify_top_clusters(df, n_top_clusters):
     
     return top_positive, top_negative
 
+def identify_largest_clusters(df, n_largest=3):
+    """Identify the largest clusters by tile count"""
+    cluster_sizes = df.groupby('global_cluster_id').size().sort_values(ascending=False)
+    
+    largest_clusters = cluster_sizes.head(n_largest)
+    print(f"\nTop {n_largest} LARGEST clusters:")
+    for cluster_id, n_tiles in largest_clusters.items():
+        shap_val = df[df['global_cluster_id'] == cluster_id]['shap_value'].iloc[0]
+        print(f"  Cluster {cluster_id}: {n_tiles:,} tiles (SHAP={shap_val:.4f})")
+    
+    return largest_clusters
+
 def strict_spatial_sampling(cluster_data, n_samples, min_spatial_distance=300):
     """
     Strict spatial sampling using Farthest Point Sampling.
@@ -193,15 +205,17 @@ def copy_tiles_to_output(sampled_tiles, tiles_base_dir, output_dir, slide_name,
     
     return successful, failed
 
-def process_slide(df_slide, top_positive, top_negative, tiles_base_dir, output_dir, 
-                  slide_name, n_tiles_per_cluster, min_spatial_distance):
+def process_slide(df_slide, top_positive, top_negative, largest_clusters, tiles_base_dir, 
+                  output_dir, slide_name, n_tiles_per_cluster, min_spatial_distance):
     """Process all top clusters for the slide"""
     
     results = {
         'slide_name': slide_name,
         'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'total_tiles_in_slide': len(df_slide),
         'high_positive_SHAP': {},
         'high_negative_SHAP': {},
+        'largest_clusters': {},
         'copy_stats': {'successful': 0, 'failed': 0}
     }
     
@@ -257,6 +271,33 @@ def process_slide(df_slide, top_positive, top_negative, tiles_base_dir, output_d
             results['copy_stats']['successful'] += success
             results['copy_stats']['failed'] += fail
     
+    # Process largest clusters
+    print("\n" + "="*60)
+    print("Processing LARGEST clusters (1000 tiles each)")
+    print("="*60)
+    
+    for cluster_id, n_tiles_total in largest_clusters.items():
+        shap_value = df_slide[df_slide['global_cluster_id'] == cluster_id]['shap_value'].iloc[0]
+        sampled = sample_cluster_tiles(df_slide, cluster_id, shap_value, 
+                                       1000, min_spatial_distance)
+        
+        if len(sampled) > 0:
+            sampled['category'] = 'largest_clusters'
+            all_sampled_tiles.append(sampled)
+            
+            success, fail = copy_tiles_to_output(sampled, tiles_base_dir, output_dir, 
+                                                 slide_name, cluster_id, shap_value, 
+                                                 'largest_clusters')
+            
+            results['largest_clusters'][int(cluster_id)] = {
+                'total_tiles_in_cluster': int(n_tiles_total),
+                'shap_value': float(shap_value),
+                'n_tiles_sampled': len(sampled),
+                'n_tiles_copied': success
+            }
+            results['copy_stats']['successful'] += success
+            results['copy_stats']['failed'] += fail
+    
     # Combine all sampled tiles
     sampled_tiles_df = pd.concat(all_sampled_tiles, ignore_index=True) if all_sampled_tiles else pd.DataFrame()
     
@@ -277,7 +318,8 @@ def save_results(results, sampled_tiles_df, output_dir, slide_name, args):
             'min_spatial_distance': args.min_spatial_distance
         },
         'summary': {
-            'total_clusters_processed': len(results['high_positive_SHAP']) + len(results['high_negative_SHAP']),
+            'total_tiles_in_slide': results['total_tiles_in_slide'],
+            'total_clusters_processed': len(results['high_positive_SHAP']) + len(results['high_negative_SHAP']) + len(results['largest_clusters']),
             'total_tiles_sampled': len(sampled_tiles_df),
             'total_tiles_copied': results['copy_stats']['successful']
         }
@@ -354,9 +396,12 @@ def main():
         # Identify top clusters
         top_positive, top_negative = identify_top_clusters(df_slide, args.n_top_clusters)
         
+        # Identify largest clusters
+        largest_clusters = identify_largest_clusters(df_slide, n_largest=3)
+        
         # Process and copy tiles
         results, sampled_tiles_df = process_slide(
-            df_slide, top_positive, top_negative, 
+            df_slide, top_positive, top_negative, largest_clusters,
             args.tiles_base_dir, args.output_dir, actual_slide_name,
             args.n_tiles_per_cluster, args.min_spatial_distance
         )
