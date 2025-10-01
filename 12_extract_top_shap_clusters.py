@@ -3,14 +3,20 @@
 Extract Top SHAP Clusters for Slide Illustration - Script 12
 
 Extracts tiles from the most important clusters (highest/lowest SHAP scores)
-for a given slide, using diversified spatial sampling.
+for one or multiple slides, using diversified spatial sampling.
 
 Usage:
+    # Single slide
     python 12_extract_top_shap_clusters.py \
-        --slide-name SLIDE_001 \
+        --slide-names SLIDE_001 \
+        --spatial-scores spatial_analysis/tile_scores.csv \
+        --tiles-base-dir output
+
+    # Multiple slides
+    python 12_extract_top_shap_clusters.py \
+        --slide-names SLIDE_001,SLIDE_002,SLIDE_003 \
         --spatial-scores spatial_analysis/tile_scores.csv \
         --tiles-base-dir output \
-        --output-dir illustration_samples \
         --n-tiles-per-cluster 100 \
         --n-top-clusters 10
 
@@ -30,8 +36,8 @@ from pathlib import Path
 from tqdm import tqdm
 from scipy.spatial.distance import cdist
 
-def load_and_filter_scores(spatial_scores_path, slide_name):
-    """Load spatial scores and filter for target slide"""
+def load_scores(spatial_scores_path):
+    """Load spatial scores CSV once"""
     if not Path(spatial_scores_path).exists():
         sys.exit(f"Error: File not found: {spatial_scores_path}")
     
@@ -44,14 +50,16 @@ def load_and_filter_scores(spatial_scores_path, slide_name):
     if missing := [col for col in required_cols if col not in df.columns]:
         sys.exit(f"Error: Missing columns: {missing}")
     
-    # Filter for target slide
+    print(f"Loaded {len(df):,} tiles from {df['slide_name'].nunique()} slides")
+    return df
+
+def filter_for_slide(df, slide_name):
+    """Filter data for a specific slide"""
     df_slide = df[df['slide_name'] == slide_name].copy()
-    
     if len(df_slide) == 0:
-        sys.exit(f"Error: No tiles found for slide: {slide_name}")
-    
-    print(f"Found {len(df_slide):,} tiles for slide: {slide_name}")
-    
+        print(f"Warning: No tiles found for slide: {slide_name}")
+        return None
+    print(f"\nSlide {slide_name}: {len(df_slide):,} tiles")
     return df_slide
 
 def identify_top_clusters(df, n_top_clusters):
@@ -274,8 +282,8 @@ def save_results(results, sampled_tiles_df, output_dir, slide_name, args):
 def main():
     parser = argparse.ArgumentParser(description="Extract Top SHAP Clusters - Script 12")
     
-    parser.add_argument('--slide-name', required=True,
-                       help='Name of the slide to process')
+    parser.add_argument('--slide-names', required=True,
+                       help='Comma-separated list of slide names to process')
     parser.add_argument('--spatial-scores', required=True,
                        help='Path to spatial scores CSV from script 09')
     parser.add_argument('--tiles-base-dir', required=True,
@@ -291,41 +299,65 @@ def main():
     
     args = parser.parse_args()
     
+    # Parse slide names
+    slide_names = [s.strip() for s in args.slide_names.split(',')]
+    
     print("Extract Top SHAP Clusters - Script 12")
-    print(f"Slide: {args.slide_name}")
+    print(f"Slides to process: {len(slide_names)}")
+    for slide_name in slide_names:
+        print(f"  - {slide_name}")
     print(f"Tiles per cluster: {args.n_tiles_per_cluster}")
     print(f"Top clusters: {args.n_top_clusters}")
     print(f"Min spatial distance: {args.min_spatial_distance}")
-    
-    start_time = time.time()
     
     # Check tiles base directory
     if not Path(args.tiles_base_dir).exists():
         sys.exit(f"Error: Tiles directory not found: {args.tiles_base_dir}")
     
-    # Load and filter data
-    df_slide = load_and_filter_scores(args.spatial_scores, args.slide_name)
+    # Load spatial scores once
+    start_time = time.time()
+    df_all = load_scores(args.spatial_scores)
     
-    # Identify top clusters
-    top_positive, top_negative = identify_top_clusters(df_slide, args.n_top_clusters)
+    # Process each slide
+    total_tiles_sampled = 0
+    total_tiles_copied = 0
     
-    # Process and copy tiles
-    results, sampled_tiles_df = process_slide(
-        df_slide, top_positive, top_negative, 
-        args.tiles_base_dir, args.output_dir, args.slide_name,
-        args.n_tiles_per_cluster, args.min_spatial_distance
-    )
-    
-    # Save results
-    save_results(results, sampled_tiles_df, args.output_dir, args.slide_name, args)
+    for slide_name in slide_names:
+        print(f"\n{'='*60}")
+        print(f"Processing slide: {slide_name}")
+        print(f"{'='*60}")
+        
+        # Filter for this slide
+        df_slide = filter_for_slide(df_all, slide_name)
+        if df_slide is None:
+            continue
+        
+        # Identify top clusters
+        top_positive, top_negative = identify_top_clusters(df_slide, args.n_top_clusters)
+        
+        # Process and copy tiles
+        results, sampled_tiles_df = process_slide(
+            df_slide, top_positive, top_negative, 
+            args.tiles_base_dir, args.output_dir, slide_name,
+            args.n_tiles_per_cluster, args.min_spatial_distance
+        )
+        
+        # Save results
+        save_results(results, sampled_tiles_df, args.output_dir, slide_name, args)
+        
+        total_tiles_sampled += len(sampled_tiles_df)
+        total_tiles_copied += results['copy_stats']['successful']
     
     total_time = time.time() - start_time
     
     print(f"\n{'='*60}")
-    print(f"Completed in {total_time:.1f} seconds")
-    print(f"Total sampled: {len(sampled_tiles_df):,} tiles")
-    print(f"Total copied: {results['copy_stats']['successful']:,} tiles")
-    print(f"Output: {args.output_dir}/{args.slide_name}/")
+    print(f"ALL SLIDES COMPLETED")
+    print(f"{'='*60}")
+    print(f"Total time: {total_time:.1f} seconds")
+    print(f"Slides processed: {len(slide_names)}")
+    print(f"Total tiles sampled: {total_tiles_sampled:,}")
+    print(f"Total tiles copied: {total_tiles_copied:,}")
+    print(f"Output directory: {args.output_dir}/")
     print(f"{'='*60}")
 
 if __name__ == "__main__":
