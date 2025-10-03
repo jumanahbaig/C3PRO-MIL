@@ -742,25 +742,48 @@ def create_slide_composition_heatmap(df, output_dir, univariate_results=None, to
     slide_cluster_props = slide_cluster_counts.div(slide_cluster_counts.sum(axis=1), axis=0) * 100
     slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
     
-    cancer_slides = slide_diagnostics[slide_diagnostics == 'cancer'].index.tolist()
-    no_cancer_slides = slide_diagnostics[slide_diagnostics == 'no_cancer'].index.tolist()
+    # Remove slides with no data (all zeros)
+    slides_with_data = slide_cluster_props[(slide_cluster_props > 0).any(axis=1)].index.tolist()
+    slide_cluster_props_filtered = slide_cluster_props.loc[slides_with_data]
+    
+    cancer_slides = [s for s in slides_with_data if slide_diagnostics.loc[s] == 'cancer']
+    no_cancer_slides = [s for s in slides_with_data if slide_diagnostics.loc[s] == 'no_cancer']
     sorted_slides = cancer_slides + no_cancer_slides
     
     # Reindex and sort by odds ratio if available
-    slide_cluster_props_sorted = slide_cluster_props.reindex(sorted_slides)
+    slide_cluster_props_sorted = slide_cluster_props_filtered.reindex(sorted_slides)
     if selected_cluster_ids is not None:
         slide_cluster_props_sorted = slide_cluster_props_sorted[selected_cluster_ids]
     
     slide_cluster_props_sorted = slide_cluster_props_sorted.T
     
-    plt.figure(figsize=(max(12, len(sorted_slides) * 0.2), 16))
+    plt.figure(figsize=(max(12, len(sorted_slides) * 0.2), 18))
     im = plt.imshow(slide_cluster_props_sorted.values, aspect='auto', cmap='viridis', interpolation='nearest')
+    
+    # Add diagnostic color indicators below x-axis
+    ax = plt.gca()
+    
+    # Create diagnostic color map
+    colors = ['#e74c3c' if slide_diagnostics.loc[s] == 'cancer' else '#3498db' for s in sorted_slides]
+    
+    # Add colored rectangles below the heatmap
+    for i, (slide, color) in enumerate(zip(sorted_slides, colors)):
+        rect = plt.Rectangle((i-0.4, -1), 0.8, 0.5, facecolor=color, edgecolor='white', linewidth=0.5)
+        ax.add_patch(rect)
     
     plt.xticks(range(len(sorted_slides)), [s[:15] + '...' if len(s) > 15 else s for s in sorted_slides], rotation=90, ha='center', fontsize=8)
     plt.yticks(range(len(slide_cluster_props_sorted.index)), [f"C{int(c)}" for c in slide_cluster_props_sorted.index], fontsize=10)
     
+    # Adjust y-axis limits to accommodate diagnostic indicators
+    plt.ylim(-1.5, len(slide_cluster_props_sorted.index) - 0.5)
+    
     cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
+    
+    # Add legend for diagnostic colors
+    from matplotlib.patches import Patch
+    legend_elements = [Patch(facecolor='#e74c3c', label='Cancer'), Patch(facecolor='#3498db', label='No Cancer')]
+    plt.legend(handles=legend_elements, loc='upper right', bbox_to_anchor=(1.15, 1))
     
     title = f'Slide Composition Heatmap (Top {len(slide_cluster_props_sorted.index)} by Odds Ratio)' if selected_cluster_ids else 'Slide Composition Heatmap'
     plt.title(title, fontsize=14, pad=20)
@@ -913,12 +936,12 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
     MARGIN = 150
     HEADER_HEIGHT = 400
     
-    # Load fonts with larger sizes for better readability
+    # Load fonts with much larger sizes for better readability
     try:
-        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 120)
-        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 65)
-        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 50)
-        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 70)
+        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 180)
+        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 100)
+        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 80)
+        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 110)
     except:
         font_title = font_stats = font_label = font_bold = ImageFont.load_default()
     
@@ -1121,12 +1144,12 @@ def generate_shap_cluster_showcases(df, shap_results, tiles_dir, output_dir, top
     MARGIN = 150
     HEADER_HEIGHT = 400
     
-    # Load fonts with larger sizes for better readability
+    # Load fonts with much larger sizes for better readability
     try:
-        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 120)  # Larger
-        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 65)   # Larger
-        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 50)   # Larger
-        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 70)    # Bold alternative
+        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 180)  # Much larger
+        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 100)   # Much larger
+        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 80)   # Much larger
+        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 110)    # Much larger
     except:
         font_title = font_stats = font_label = font_bold = ImageFont.load_default()
     
