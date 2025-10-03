@@ -233,6 +233,23 @@ def perform_univariate_analysis(df, alpha=0.05, min_cluster_size=100, fisher_thr
                 cluster_cancer_prop = cluster_cancer / cluster_total
                 overall_cancer_prop = (cluster_cancer + other_cancer) / len(df)
                 
+                # Calculate 95% CI for odds ratio using Woolf method
+                # Contingency table: a=cluster_cancer, b=cluster_no_cancer, c=other_cancer, d=other_no_cancer
+                a, b, c, d = cluster_cancer, cluster_no_cancer, other_cancer, other_no_cancer
+                
+                # Handle edge cases (add continuity correction of 0.5 if any cell is 0)
+                if a == 0 or b == 0 or c == 0 or d == 0:
+                    a_adj, b_adj, c_adj, d_adj = a + 0.5, b + 0.5, c + 0.5, d + 0.5
+                    odds_ratio_ci = (a_adj * d_adj) / (b_adj * c_adj)
+                    log_or = np.log(odds_ratio_ci)
+                    se_log_or = np.sqrt(1/a_adj + 1/b_adj + 1/c_adj + 1/d_adj)
+                else:
+                    log_or = np.log(odds_ratio)
+                    se_log_or = np.sqrt(1/a + 1/b + 1/c + 1/d)
+                
+                ci_lower = np.exp(log_or - 1.96 * se_log_or)
+                ci_upper = np.exp(log_or + 1.96 * se_log_or)
+                
                 test_results.append({
                     'global_cluster_id': cluster_id,
                     'cluster_total': cluster_total,
@@ -240,6 +257,8 @@ def perform_univariate_analysis(df, alpha=0.05, min_cluster_size=100, fisher_thr
                     'cluster_no_cancer': cluster_no_cancer,
                     'cluster_cancer_prop': cluster_cancer_prop,
                     'odds_ratio': odds_ratio,
+                    'ci_lower': ci_lower,
+                    'ci_upper': ci_upper,
                     'p_value': p_value,
                     'test_used': test_used,
                     'enriched_in': 'cancer' if cluster_cancer_prop > overall_cancer_prop else 'no_cancer'
@@ -856,7 +875,7 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
             f"Enriched in: {row['enriched_in'].upper()}",
             f"Total tiles: {row['cluster_total']:,}",
             f"Cancer proportion: {row['cluster_cancer_prop']*100:.1f}%",
-            f"Odds ratio: {row['odds_ratio']:.2f}",
+            f"Odds ratio: {row['odds_ratio']:.2f} (95% CI: {row['ci_lower']:.2f}-{row['ci_upper']:.2f})",
             f"FDR p-value: {row['p_fdr']:.2e}"
         ]
         
