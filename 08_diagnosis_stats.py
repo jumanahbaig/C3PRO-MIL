@@ -1026,16 +1026,16 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
         grid_start_x = (A4_WIDTH - grid_width) // 2
         
         # Place tiles in grid with subtle shadows
-        for idx, tile_file in enumerate(tile_files):
+        for tile_idx, tile_file in enumerate(tile_files):
             try:
                 tile_img = Image.open(tile_file)
                 tile_img = tile_img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
                 
-                col = idx % cols
-                row = idx // cols
+                col = tile_idx % cols
+                row_idx = tile_idx // cols
                 
                 x = grid_start_x + col * (tile_size + spacing)
-                y = content_top + row * (tile_size + spacing)
+                y = content_top + row_idx * (tile_size + spacing)
                 
                 # Add subtle shadow effect
                 shadow_offset = 3
@@ -1231,16 +1231,16 @@ def generate_shap_cluster_showcases(df, shap_results, tiles_dir, output_dir, top
         grid_start_x = (A4_WIDTH - grid_width) // 2
         
         # Place tiles in grid with subtle shadows
-        for idx, tile_file in enumerate(tile_files):
+        for tile_idx, tile_file in enumerate(tile_files):
             try:
                 tile_img = Image.open(tile_file)
                 tile_img = tile_img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
                 
-                col = idx % cols
-                row = idx // cols
+                col = tile_idx % cols
+                row_idx = tile_idx // cols
                 
                 x = grid_start_x + col * (tile_size + spacing)
-                y = content_top + row * (tile_size + spacing)
+                y = content_top + row_idx * (tile_size + spacing)
                 
                 # Add subtle shadow effect
                 shadow_offset = 3
