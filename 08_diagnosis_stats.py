@@ -879,12 +879,21 @@ def create_multivariate_visualizations(mv_results, output_dir):
 # CLUSTER SHOWCASE GENERATION
 # ============================================================================
 
-def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, top_n=10):
-    """Generate elegant A4 showcase images for top diagnostically-associated clusters"""
+def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, top_n=10, n_tiles=100):
+    """Generate elegant A4 showcase images for top diagnostically-associated clusters
+    
+    Args:
+        df: DataFrame with clustering results
+        univariate_results: Univariate analysis results
+        tiles_dir: Directory containing tile images
+        output_dir: Output directory
+        top_n: Number of top clusters to showcase (default: 10)
+        n_tiles: Number of tiles per cluster (default: 100)
+    """
     if univariate_results is None or tiles_dir is None:
         return
     
-    print(f"\nGenerating cluster showcases")
+    print(f"\nGenerating cluster showcases (top {top_n} clusters, {n_tiles} tiles each)")
     
     tiles_path = Path(tiles_dir)
     if not tiles_path.exists():
@@ -901,8 +910,17 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
     
     # A4 dimensions at 300 DPI (high quality print)
     A4_WIDTH, A4_HEIGHT = 2480, 3508
-    MARGIN = 120
-    HEADER_HEIGHT = 300
+    MARGIN = 150
+    HEADER_HEIGHT = 400
+    
+    # Load fonts with larger sizes for better readability
+    try:
+        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 120)
+        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 65)
+        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 50)
+        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 70)
+    except:
+        font_title = font_stats = font_label = font_bold = ImageFont.load_default()
     
     for idx, row in top_clusters.iterrows():
         cluster_id = int(row['global_cluster_id'])
@@ -912,61 +930,102 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
             print(f"  Skipping cluster {cluster_id} (directory not found)")
             continue
         
-        # Load tile images
-        tile_files = sorted(cluster_dir.glob('*.jpg'))[:50]  # Max 50 tiles
+        # Load tile images (sample randomly for diversity)
+        all_tile_files = sorted(cluster_dir.glob('*.jpg'))
+        
+        if len(all_tile_files) > n_tiles:
+            import random
+            random.seed(42)
+            tile_files = random.sample(all_tile_files, n_tiles)
+        else:
+            tile_files = all_tile_files
         
         if not tile_files:
             print(f"  Skipping cluster {cluster_id} (no tiles found)")
             continue
         
-        print(f"  Cluster {cluster_id}: {len(tile_files)} tiles")
+        print(f"  Cluster {cluster_id} (OR: {row['odds_ratio']:.2f}): {len(tile_files)} tiles")
         
-        # Create A4 canvas
-        canvas = Image.new('RGB', (A4_WIDTH, A4_HEIGHT), 'white')
+        # Create A4 canvas with subtle background
+        canvas = Image.new('RGB', (A4_WIDTH, A4_HEIGHT), '#f8f9fa')
         draw = ImageDraw.Draw(canvas)
         
-        # Try to load fonts (fallback to default if not available)
-        try:
-            font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 80)
-            font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 50)
-            font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 40)
-        except:
-            font_title = font_stats = font_label = ImageFont.load_default()
+        # Add colored header bar
+        header_color = '#2c3e50'  # Dark blue-gray
+        draw.rectangle([0, 0, A4_WIDTH, HEADER_HEIGHT], fill=header_color)
         
-        # Header section
+        # Title with white text on colored background
         title = f"Cluster {cluster_id}"
-        draw.text((MARGIN, MARGIN), title, fill='black', font=font_title)
+        title_bbox = draw.textbbox((0, 0), title, font=font_title)
+        title_width = title_bbox[2] - title_bbox[0]
+        draw.text(((A4_WIDTH - title_width) // 2, MARGIN//2), 
+                 title, fill='white', font=font_title)
         
-        # Statistics
-        enriched_color = '#c85450' if row['enriched_in'] == 'cancer' else '#5a8fc4'
-        stats_y = MARGIN + 100
+        # Odds ratio badge (gold/orange for high OR, blue for low OR)
+        enriched_in = row['enriched_in']
+        badge_color = '#e74c3c' if enriched_in == 'cancer' else '#3498db'  # Red for cancer, blue for no-cancer
         
+        or_text = f"OR: {row['odds_ratio']:.2f} (95% CI: {row['ci_lower']:.2f}-{row['ci_upper']:.2f})"
+        or_bbox = draw.textbbox((0, 0), or_text, font=font_bold)
+        or_width = or_bbox[2] - or_bbox[0]
+        
+        badge_x = (A4_WIDTH - or_width) // 2 - 40
+        badge_y = MARGIN//2 + 140
+        badge_width = or_width + 80
+        badge_height = 90
+        
+        draw.rounded_rectangle(
+            [badge_x, badge_y, badge_x + badge_width, badge_y + badge_height],
+            radius=20, fill=badge_color, outline='white', width=4
+        )
+        draw.text((badge_x + 40, badge_y + 15), or_text, fill='white', font=font_bold)
+        
+        # Cluster statistics (below header)
+        stats_y = HEADER_HEIGHT + 60
+        cluster_data = df[df['global_cluster_id'] == cluster_id]
+        n_tiles_total = len(cluster_data)
+        n_cancer = (cluster_data['diagnostic_category'] == 'cancer').sum()
+        n_no_cancer = (cluster_data['diagnostic_category'] == 'no_cancer').sum()
+        cancer_prop = n_cancer / n_tiles_total if n_tiles_total > 0 else 0
+        
+        # Color-coded statistics with bullets
         stats_lines = [
-            f"Enriched in: {row['enriched_in'].upper()}",
-            f"Total tiles: {row['cluster_total']:,}",
-            f"Cancer proportion: {row['cluster_cancer_prop']*100:.1f}%",
-            f"Odds ratio: {row['odds_ratio']:.2f} (95% CI: {row['ci_lower']:.2f}-{row['ci_upper']:.2f})",
-            f"FDR p-value: {row['p_fdr']:.2e}"
+            (f"Enriched in: {enriched_in.upper()}", badge_color),
+            (f"Total tiles in cluster: {n_tiles_total:,}", '#34495e'),
+            (f"Cancer tiles: {n_cancer:,} ({cancer_prop*100:.1f}%)", '#e74c3c'),
+            (f"No cancer tiles: {n_no_cancer:,} ({(1-cancer_prop)*100:.1f}%)", '#3498db'),
+            (f"FDR p-value: {row['p_fdr']:.2e}", '#95a5a6'),
+            (f"Showing: {len(tile_files)} representative samples", '#27ae60')
         ]
         
-        for i, line in enumerate(stats_lines):
-            draw.text((MARGIN, stats_y + i * 60), line, fill='black', font=font_stats)
+        for i, (line, color) in enumerate(stats_lines):
+            # Draw colored bullet point
+            bullet_y = stats_y + i * 75 + 25
+            draw.ellipse([MARGIN, bullet_y, MARGIN + 30, bullet_y + 30], fill=color)
+            # Draw text
+            draw.text((MARGIN + 50, stats_y + i * 75), line, fill='#2c3e50', font=font_stats)
         
-        # Grid layout for tiles
-        content_top = MARGIN + HEADER_HEIGHT
-        content_height = A4_HEIGHT - content_top - MARGIN
+        # Grid layout for tiles (10×10 grid for up to 100 tiles)
+        content_top = stats_y + len(stats_lines) * 75 + 60
+        content_height = A4_HEIGHT - content_top - MARGIN - 80
         content_width = A4_WIDTH - 2 * MARGIN
         
-        # Calculate optimal grid
-        n_tiles = len(tile_files)
-        cols = min(5, int(np.sqrt(n_tiles * content_width / content_height)))
-        rows = int(np.ceil(n_tiles / cols))
+        # Calculate grid dimensions (10×10 for 100 tiles)
+        n_tiles_actual = len(tile_files)
+        cols = 10
+        rows = int(np.ceil(n_tiles_actual / cols))
         
-        tile_width = (content_width - (cols - 1) * 20) // cols
-        tile_height = (content_height - (rows - 1) * 20) // rows
+        # Spacing and tile size calculation
+        spacing = 15
+        tile_width = (content_width - (cols - 1) * spacing) // cols
+        tile_height = (content_height - (rows - 1) * spacing) // rows
         tile_size = min(tile_width, tile_height)
         
-        # Place tiles in grid
+        # Center the grid horizontally
+        grid_width = cols * tile_size + (cols - 1) * spacing
+        grid_start_x = (A4_WIDTH - grid_width) // 2
+        
+        # Place tiles in grid with subtle shadows
         for idx, tile_file in enumerate(tile_files):
             try:
                 tile_img = Image.open(tile_file)
@@ -975,27 +1034,38 @@ def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, to
                 col = idx % cols
                 row = idx // cols
                 
-                x = MARGIN + col * (tile_size + 20)
-                y = content_top + row * (tile_size + 20)
+                x = grid_start_x + col * (tile_size + spacing)
+                y = content_top + row * (tile_size + spacing)
                 
+                # Add subtle shadow effect
+                shadow_offset = 3
+                draw.rectangle(
+                    [x + shadow_offset, y + shadow_offset, 
+                     x + tile_size + shadow_offset, y + tile_size + shadow_offset],
+                    fill='#cccccc'
+                )
+                
+                # Paste tile
                 canvas.paste(tile_img, (x, y))
                 
-                # Add subtle border
-                draw.rectangle([x, y, x + tile_size, y + tile_size], outline='#cccccc', width=2)
+                # Add clean border
+                draw.rectangle([x, y, x + tile_size, y + tile_size], 
+                             outline='#34495e', width=3)
                 
             except Exception as e:
                 print(f"    Warning: Failed to load {tile_file.name}: {e}")
                 continue
         
-        # Add sample count label
-        label = f"Showing {len(tile_files)} representative tiles"
-        label_bbox = draw.textbbox((0, 0), label, font=font_label)
-        label_width = label_bbox[2] - label_bbox[0]
-        draw.text((A4_WIDTH - MARGIN - label_width, A4_HEIGHT - MARGIN - 50), 
-                 label, fill='#666666', font=font_label)
+        # Add footer with metadata
+        footer_y = A4_HEIGHT - MARGIN + 10
+        footer_text = f"Generated: {time.strftime('%Y-%m-%d %H:%M')} | Ranked by Odds Ratio | {len(tile_files)}/{n_tiles} tiles shown"
+        footer_bbox = draw.textbbox((0, 0), footer_text, font=font_label)
+        footer_width = footer_bbox[2] - footer_bbox[0]
+        draw.text(((A4_WIDTH - footer_width) // 2, footer_y), 
+                 footer_text, fill='#7f8c8d', font=font_label)
         
         # Save with high quality
-        output_file = output_path / f"cluster_{cluster_id:03d}_showcase.png"
+        output_file = output_path / f"cluster_{cluster_id:03d}_OR_{row['odds_ratio']:.2f}.png"
         canvas.save(output_file, 'PNG', dpi=(300, 300), quality=95)
     
     print(f"Showcases saved to: {output_path}")
@@ -1336,7 +1406,7 @@ def main():
     
     # Generate cluster showcases if tiles directory provided
     if args.tiles_dir and args.univariate and univariate_results is not None:
-        generate_cluster_showcases(df, univariate_results, args.tiles_dir, args.output_dir, args.top_n_showcases)
+        generate_cluster_showcases(df, univariate_results, args.tiles_dir, args.output_dir, args.top_n_showcases, n_tiles=100)
     
     # Generate SHAP cluster showcases for multivariate analysis
     if args.tiles_dir and args.multivariate and shap_results is not None:
