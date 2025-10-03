@@ -665,27 +665,56 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
 # VISUALIZATIONS
 # ============================================================================
 
-def create_proportion_plot(df, output_dir):
-    """Create cluster proportion plot"""
+def create_proportion_plot(df, output_dir, univariate_results=None, top_n=20):
+    """Create cluster proportion plot for top clusters by odds ratio"""
     print("\nGenerating visualizations")
     
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    crosstab = pd.crosstab(df['diagnostic_category'], df['global_cluster_id'], normalize='index')
-    cluster_sizes = df['global_cluster_id'].value_counts().sort_values(ascending=False)
-    crosstab = crosstab.reindex(columns=cluster_sizes.index)
+    # Filter and order clusters by odds ratio if univariate results available
+    if univariate_results is not None:
+        # Get top N cancer-enriched (highest OR)
+        top_cancer = univariate_results[univariate_results['enriched_in'] == 'cancer'].nlargest(top_n//2, 'odds_ratio')
+        # Get top N no-cancer-enriched (lowest OR, or highest for no_cancer)
+        top_no_cancer = univariate_results[univariate_results['enriched_in'] == 'no_cancer'].nsmallest(top_n//2, 'odds_ratio')
+        
+        # Combine and sort by odds ratio (descending)
+        top_clusters = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio', ascending=False)
+        selected_cluster_ids = top_clusters['global_cluster_id'].tolist()
+        
+        # Filter dataframe to only include top clusters
+        df_filtered = df[df['global_cluster_id'].isin(selected_cluster_ids)].copy()
+        
+        print(f"  Showing top {len(selected_cluster_ids)} clusters by odds ratio")
+    else:
+        df_filtered = df
+        selected_cluster_ids = None
+    
+    crosstab = pd.crosstab(df_filtered['diagnostic_category'], df_filtered['global_cluster_id'], normalize='index')
+    cluster_sizes = df_filtered['global_cluster_id'].value_counts()
+    
+    # Order by odds ratio if available, otherwise by size
+    if selected_cluster_ids is not None:
+        cluster_order = selected_cluster_ids
+        crosstab = crosstab.reindex(columns=cluster_order)
+    else:
+        cluster_order = cluster_sizes.sort_values(ascending=False).index.tolist()
+        crosstab = crosstab.reindex(columns=cluster_order)
     
     plt.figure(figsize=(16, 8))
     ax = crosstab.T.plot(kind='bar', stacked=True, figsize=(16, 8), color=['#c85450', '#5a8fc4'], width=0.8)
-    plt.title('Cluster Distribution by Diagnosis', fontsize=14, pad=20)
-    plt.xlabel('Cluster ID', fontsize=12)
+    
+    title = f'Cluster Distribution by Diagnosis (Top {len(cluster_order)} by Odds Ratio)' if selected_cluster_ids else 'Cluster Distribution by Diagnosis'
+    plt.title(title, fontsize=14, pad=20)
+    plt.xlabel('Cluster ID (ordered by Odds Ratio)', fontsize=12)
     plt.ylabel('Proportion', fontsize=12)
     plt.legend(title='Diagnosis', bbox_to_anchor=(1.05, 1), loc='upper left')
     plt.xticks(rotation=45, ha='right')
     
-    for i, cluster_id in enumerate(cluster_sizes.index):
-        plt.text(i, 1.02, f'n={cluster_sizes[cluster_id]}', ha='center', va='bottom', fontsize=8)
+    for i, cluster_id in enumerate(cluster_order):
+        if cluster_id in cluster_sizes.index:
+            plt.text(i, 1.02, f'n={cluster_sizes[cluster_id]}', ha='center', va='bottom', fontsize=8)
     
     plt.tight_layout()
     plt.savefig(output_path / 'cluster_proportions.png', dpi=150, bbox_inches='tight')
@@ -693,10 +722,23 @@ def create_proportion_plot(df, output_dir):
     
     return crosstab, None
 
-def create_slide_composition_heatmap(df, output_dir):
-    """Create slide composition heatmap"""
+def create_slide_composition_heatmap(df, output_dir, univariate_results=None, top_n=20):
+    """Create slide composition heatmap for top clusters by odds ratio"""
     output_path = Path(output_dir)
-    slide_cluster_counts = df.groupby(['slide_name', 'global_cluster_id']).size().unstack(fill_value=0)
+    
+    # Filter clusters if univariate results available
+    if univariate_results is not None:
+        top_cancer = univariate_results[univariate_results['enriched_in'] == 'cancer'].nlargest(top_n//2, 'odds_ratio')
+        top_no_cancer = univariate_results[univariate_results['enriched_in'] == 'no_cancer'].nsmallest(top_n//2, 'odds_ratio')
+        top_clusters = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio', ascending=False)
+        selected_cluster_ids = top_clusters['global_cluster_id'].tolist()
+        df_filtered = df[df['global_cluster_id'].isin(selected_cluster_ids)].copy()
+        print(f"  Slide heatmap: showing top {len(selected_cluster_ids)} clusters by odds ratio")
+    else:
+        df_filtered = df
+        selected_cluster_ids = None
+    
+    slide_cluster_counts = df_filtered.groupby(['slide_name', 'global_cluster_id']).size().unstack(fill_value=0)
     slide_cluster_props = slide_cluster_counts.div(slide_cluster_counts.sum(axis=1), axis=0) * 100
     slide_diagnostics = df.groupby('slide_name')['diagnostic_category'].first()
     
@@ -704,7 +746,12 @@ def create_slide_composition_heatmap(df, output_dir):
     no_cancer_slides = slide_diagnostics[slide_diagnostics == 'no_cancer'].index.tolist()
     sorted_slides = cancer_slides + no_cancer_slides
     
-    slide_cluster_props_sorted = slide_cluster_props.reindex(sorted_slides).T
+    # Reindex and sort by odds ratio if available
+    slide_cluster_props_sorted = slide_cluster_props.reindex(sorted_slides)
+    if selected_cluster_ids is not None:
+        slide_cluster_props_sorted = slide_cluster_props_sorted[selected_cluster_ids]
+    
+    slide_cluster_props_sorted = slide_cluster_props_sorted.T
     
     plt.figure(figsize=(max(12, len(sorted_slides) * 0.2), 16))
     im = plt.imshow(slide_cluster_props_sorted.values, aspect='auto', cmap='viridis', interpolation='nearest')
@@ -715,8 +762,9 @@ def create_slide_composition_heatmap(df, output_dir):
     cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
     
-    plt.title('Slide Composition Heatmap', fontsize=14, pad=20)
-    plt.ylabel('Cluster ID', fontsize=12)
+    title = f'Slide Composition Heatmap (Top {len(slide_cluster_props_sorted.index)} by Odds Ratio)' if selected_cluster_ids else 'Slide Composition Heatmap'
+    plt.title(title, fontsize=14, pad=20)
+    plt.ylabel('Cluster ID (ordered by Odds Ratio)' if selected_cluster_ids else 'Cluster ID', fontsize=12)
     plt.xlabel('Slide Name', fontsize=12)
     
     plt.tight_layout()
@@ -727,10 +775,23 @@ def create_slide_composition_heatmap(df, output_dir):
     
     return slide_cluster_props, slide_diagnostics
 
-def create_diagnostic_composition_heatmap(df, output_dir):
-    """Create diagnostic composition heatmap"""
+def create_diagnostic_composition_heatmap(df, output_dir, univariate_results=None, top_n=20):
+    """Create diagnostic composition heatmap for top clusters by odds ratio"""
     output_path = Path(output_dir)
-    diagnostic_cluster_counts = df.groupby(['diagnostic_category', 'global_cluster_id']).size().unstack(fill_value=0)
+    
+    # Filter clusters if univariate results available
+    if univariate_results is not None:
+        top_cancer = univariate_results[univariate_results['enriched_in'] == 'cancer'].nlargest(top_n//2, 'odds_ratio')
+        top_no_cancer = univariate_results[univariate_results['enriched_in'] == 'no_cancer'].nsmallest(top_n//2, 'odds_ratio')
+        top_clusters = pd.concat([top_cancer, top_no_cancer]).sort_values('odds_ratio', ascending=False)
+        selected_cluster_ids = top_clusters['global_cluster_id'].tolist()
+        df_filtered = df[df['global_cluster_id'].isin(selected_cluster_ids)].copy()
+        print(f"  Diagnostic heatmap: showing top {len(selected_cluster_ids)} clusters by odds ratio")
+    else:
+        df_filtered = df
+        selected_cluster_ids = None
+    
+    diagnostic_cluster_counts = df_filtered.groupby(['diagnostic_category', 'global_cluster_id']).size().unstack(fill_value=0)
     diagnostic_cluster_props = diagnostic_cluster_counts.div(diagnostic_cluster_counts.sum(axis=1), axis=0) * 100
     
     if 'cancer' not in diagnostic_cluster_props.index:
@@ -738,7 +799,14 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     if 'no_cancer' not in diagnostic_cluster_props.index:
         diagnostic_cluster_props.loc['no_cancer'] = 0
     
-    diagnostic_cluster_props = diagnostic_cluster_props.reindex(['cancer', 'no_cancer']).T
+    diagnostic_cluster_props = diagnostic_cluster_props.reindex(['cancer', 'no_cancer'])
+    
+    # Reorder columns by odds ratio if available
+    if selected_cluster_ids is not None:
+        # Keep only selected clusters in the right order
+        diagnostic_cluster_props = diagnostic_cluster_props[[c for c in selected_cluster_ids if c in diagnostic_cluster_props.columns]]
+    
+    diagnostic_cluster_props = diagnostic_cluster_props.T
     
     plt.figure(figsize=(8, 20))
     im = plt.imshow(diagnostic_cluster_props.values, aspect='auto', cmap='viridis', interpolation='nearest')
@@ -749,8 +817,9 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Cluster Abundance (%)', rotation=270, labelpad=20)
     
-    plt.title('Diagnostic Composition Heatmap', fontsize=14, pad=20)
-    plt.ylabel('Cluster ID', fontsize=12)
+    title = f'Diagnostic Composition Heatmap (Top {len(diagnostic_cluster_props.index)} by Odds Ratio)' if selected_cluster_ids else 'Diagnostic Composition Heatmap'
+    plt.title(title, fontsize=14, pad=20)
+    plt.ylabel('Cluster ID (ordered by Odds Ratio)' if selected_cluster_ids else 'Cluster ID', fontsize=12)
     plt.xlabel('Diagnostic Category', fontsize=12)
     
     plt.tight_layout()
@@ -770,8 +839,9 @@ def create_diagnostic_composition_heatmap(df, output_dir):
     cbar = plt.colorbar(im, shrink=0.6)
     cbar.set_label('Abundance Difference (%)', rotation=270, labelpad=20)
     
-    plt.title('Cluster Abundance Difference', fontsize=14, pad=20)
-    plt.ylabel('Cluster ID', fontsize=12)
+    diff_title = f'Cluster Abundance Difference (Top {len(difference.index)} by Odds Ratio)' if selected_cluster_ids else 'Cluster Abundance Difference'
+    plt.title(diff_title, fontsize=14, pad=20)
+    plt.ylabel('Cluster ID (ordered by Odds Ratio)' if selected_cluster_ids else 'Cluster ID', fontsize=12)
     
     plt.tight_layout()
     plt.savefig(output_path / 'diagnostic_difference_heatmap.png', dpi=150, bbox_inches='tight')
@@ -1231,6 +1301,7 @@ def main():
     parser.add_argument('--optuna-trials', type=int, default=50, help='Number of Optuna trials')
     parser.add_argument('--tiles-dir', default=None, help='Directory containing sampled cluster tiles (from script 11)')
     parser.add_argument('--top-n-showcases', type=int, default=10, help='Number of top clusters to showcase (default: 10)')
+    parser.add_argument('--top-n-heatmaps', type=int, default=20, help='Number of top clusters in heatmaps by odds ratio (default: 20)')
     
     args = parser.parse_args()
     
@@ -1249,10 +1320,7 @@ def main():
     multivariate_results = None
     shap_results = None
     
-    crosstab_data = create_proportion_plot(df, args.output_dir)
-    create_slide_composition_heatmap(df, args.output_dir)
-    create_diagnostic_composition_heatmap(df, args.output_dir)
-    
+    # Perform analyses first
     if args.univariate:
         univariate_results = perform_univariate_analysis(df, args.alpha, args.min_cluster_size_univariate, args.fisher_threshold)
     
@@ -1260,6 +1328,11 @@ def main():
         multivariate_results = perform_multivariate_analysis(df, args.min_cluster_size_multivariate, args.alpha)
         create_multivariate_visualizations(multivariate_results, args.output_dir)
         shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials)
+    
+    # Create visualizations with filtered clusters (top by odds ratio)
+    crosstab_data = create_proportion_plot(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
+    create_slide_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
+    create_diagnostic_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
     
     # Generate cluster showcases if tiles directory provided
     if args.tiles_dir and args.univariate and univariate_results is not None:
