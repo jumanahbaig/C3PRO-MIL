@@ -934,6 +934,121 @@ def create_slide_diversity_violin_plot(slide_diversity, output_dir):
     
     return quantile_summary
 
+def create_cluster_size_distribution_histogram(slide_diversity, output_dir):
+    """Create histogram of cluster size distribution with log scale
+    
+    Args:
+        slide_diversity: DataFrame with slide diversity metrics
+        output_dir: Output directory
+    """
+    print("\nGenerating cluster size distribution histogram (log scale)")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Create figure with two subplots
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 12))
+    
+    # Plot 1: Histogram with log-scaled bins
+    cluster_sizes = slide_diversity['n_tiles'].values
+    
+    # Create logarithmic bins
+    min_size = cluster_sizes.min()
+    max_size = cluster_sizes.max()
+    
+    # Generate log-spaced bins
+    log_bins = np.logspace(np.log10(min_size), np.log10(max_size), 50)
+    
+    # Create histogram with log bins and log y-axis
+    counts, bins, patches = ax1.hist(
+        cluster_sizes, 
+        bins=log_bins, 
+        color='#3498db', 
+        alpha=0.7, 
+        edgecolor='black',
+        linewidth=0.5
+    )
+    
+    ax1.set_xscale('log')
+    ax1.set_yscale('log')
+    ax1.set_xlabel('Cluster Size (number of tiles, log scale)', fontsize=12)
+    ax1.set_ylabel('Frequency (number of clusters, log scale)', fontsize=12)
+    ax1.set_title('Distribution of Cluster Sizes (Log-Log Scale)', fontsize=14, pad=20)
+    ax1.grid(True, alpha=0.3, which='both')
+    
+    # Add statistics box
+    stats_text = f"Total clusters: {len(cluster_sizes):,}\n"
+    stats_text += f"Min size: {min_size:,} tiles\n"
+    stats_text += f"Max size: {max_size:,} tiles\n"
+    stats_text += f"Mean: {cluster_sizes.mean():.1f} tiles\n"
+    stats_text += f"Median: {np.median(cluster_sizes):.1f} tiles\n"
+    stats_text += f"Std dev: {cluster_sizes.std():.1f}"
+    
+    ax1.text(0.98, 0.97, stats_text, transform=ax1.transAxes, 
+             verticalalignment='top', horizontalalignment='right',
+             bbox=dict(boxstyle='round', facecolor='white', alpha=0.9, edgecolor='black'),
+             fontsize=10, family='monospace')
+    
+    # Add percentile lines
+    percentiles = [25, 50, 75, 90, 95]
+    colors_percentiles = ['#2ecc71', '#f39c12', '#e74c3c', '#9b59b6', '#34495e']
+    
+    for percentile, color in zip(percentiles, colors_percentiles):
+        value = np.percentile(cluster_sizes, percentile)
+        ax1.axvline(x=value, color=color, linestyle='--', linewidth=2, alpha=0.7, 
+                    label=f'P{percentile}: {value:.0f}')
+    
+    ax1.legend(loc='upper left', fontsize=9, framealpha=0.9)
+    
+    # Plot 2: Cumulative distribution function (CDF) with log x-axis
+    sorted_sizes = np.sort(cluster_sizes)
+    cumulative = np.arange(1, len(sorted_sizes) + 1) / len(sorted_sizes) * 100
+    
+    ax2.plot(sorted_sizes, cumulative, color='#e74c3c', linewidth=2.5, alpha=0.8)
+    ax2.fill_between(sorted_sizes, 0, cumulative, color='#e74c3c', alpha=0.2)
+    
+    ax2.set_xscale('log')
+    ax2.set_xlabel('Cluster Size (number of tiles, log scale)', fontsize=12)
+    ax2.set_ylabel('Cumulative Percentage (%)', fontsize=12)
+    ax2.set_title('Cumulative Distribution of Cluster Sizes', fontsize=14, pad=20)
+    ax2.grid(True, alpha=0.3, which='both')
+    ax2.set_ylim([0, 105])
+    
+    # Add percentile reference lines on CDF
+    for percentile, color in zip([25, 50, 75, 90, 95], colors_percentiles):
+        value = np.percentile(cluster_sizes, percentile)
+        ax2.axvline(x=value, color=color, linestyle='--', linewidth=1.5, alpha=0.5)
+        ax2.axhline(y=percentile, color=color, linestyle='--', linewidth=1.5, alpha=0.5)
+        
+        # Add annotation
+        ax2.scatter([value], [percentile], color=color, s=80, zorder=5, edgecolors='black', linewidths=1.5)
+        ax2.annotate(f'P{percentile}\n{value:.0f}', 
+                    xy=(value, percentile), 
+                    xytext=(10, 10),
+                    textcoords='offset points',
+                    fontsize=8,
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor=color, alpha=0.7, edgecolor='black'),
+                    color='white',
+                    weight='bold')
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'cluster_size_distribution.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Create a detailed statistics table
+    percentile_values = {
+        'percentile': [1, 5, 10, 25, 50, 75, 90, 95, 99],
+        'cluster_size': [np.percentile(cluster_sizes, p) for p in [1, 5, 10, 25, 50, 75, 90, 95, 99]]
+    }
+    percentile_df = pd.DataFrame(percentile_values)
+    percentile_df['cluster_size'] = percentile_df['cluster_size'].round(0).astype(int)
+    percentile_df.to_csv(output_path / 'cluster_size_percentiles.csv', index=False)
+    
+    print(f"Cluster size distribution saved: {output_path / 'cluster_size_distribution.png'}")
+    print(f"Percentiles saved: {output_path / 'cluster_size_percentiles.csv'}")
+    
+    return percentile_df
+
 # ============================================================================
 # VISUALIZATIONS
 # ============================================================================
@@ -1728,6 +1843,7 @@ def main():
     # Create slide diversity visualizations
     create_slide_diversity_histogram(slide_diversity, args.output_dir, univariate_results, top_n=50)
     create_slide_diversity_violin_plot(slide_diversity, args.output_dir)
+    create_cluster_size_distribution_histogram(slide_diversity, args.output_dir)
     
     # Generate cluster showcases if tiles directory provided
     if args.tiles_dir and args.univariate and univariate_results is not None:
