@@ -18,7 +18,7 @@ Features:
     • High-quality A4 cluster showcases for publication
 
 Usage:
-    # Full analysis with cluster showcases
+    # Full analysis with cluster showcases (train new model)
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
@@ -29,6 +29,14 @@ Usage:
         --optuna-trials 150 \
         --tiles-dir cluster_samples \
         --top-n-showcases 10
+    
+    # Use existing model (skip optimization)
+    python 08_diagnosis_stats.py \
+        --clustering-results global_clustering_results/final_clusters.csv \
+        --output-dir diagnosis_stats_results \
+        --univariate --multivariate \
+        --load-model previous_results/slide_level_model.joblib \
+        --tiles-dir cluster_samples
     
     # Univariate analysis only with showcases
     python 08_diagnosis_stats.py \
@@ -666,10 +674,11 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     
-    # Mean absolute SHAP per cluster
+    # Mean absolute SHAP per cluster (with signed values for direction)
     mean_abs_shap = pd.DataFrame({
         'cluster_id': [int(col.split('_')[1]) for col in X_slides.columns],
-        'mean_shap': np.abs(shap_values.values).mean(axis=0)
+        'mean_abs_shap': np.abs(shap_values.values).mean(axis=0),
+        'mean_shap_signed': shap_values.values.mean(axis=0)  # Direction: positive = cancer
     })
     
     # Merge with univariate
@@ -682,10 +691,10 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     
     # Rank correlation
     from scipy.stats import spearmanr
-    corr, p = spearmanr(np.log10(comparison['odds_ratio']), comparison['mean_shap'])
+    corr, p = spearmanr(np.log10(comparison['odds_ratio']), comparison['mean_abs_shap'])
     
     comparison['or_rank'] = comparison['odds_ratio'].rank(ascending=False)
-    comparison['shap_rank'] = comparison['mean_shap'].rank(ascending=False)
+    comparison['shap_rank'] = comparison['mean_abs_shap'].rank(ascending=False)
     comparison['rank_diff'] = np.abs(comparison['or_rank'] - comparison['shap_rank'])
     
     # Sort by rank difference to identify divergent clusters
@@ -693,12 +702,23 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     
     # Top divergences (high OR but low SHAP = redundant or confounded)
     divergent = comparison_sorted.head(10)[[
-        'global_cluster_id', 'odds_ratio', 'mean_shap', 'or_rank', 'shap_rank', 'rank_diff', 'enriched_in'
+        'global_cluster_id', 'odds_ratio', 'mean_abs_shap', 'mean_shap_signed', 'or_rank', 'shap_rank', 'rank_diff', 'enriched_in'
+    ]].copy()
+    
+    # Also get top clusters by OR and by SHAP
+    top_or = comparison_sorted.nlargest(20, 'odds_ratio')[[
+        'global_cluster_id', 'odds_ratio', 'mean_abs_shap', 'mean_shap_signed', 'or_rank', 'shap_rank', 'enriched_in'
+    ]].copy()
+    
+    top_shap = comparison_sorted.nlargest(20, 'mean_abs_shap')[[
+        'global_cluster_id', 'odds_ratio', 'mean_abs_shap', 'mean_shap_signed', 'or_rank', 'shap_rank', 'enriched_in'
     ]].copy()
     
     # Save results
     comparison_sorted.to_csv(output_path / 'univariate_vs_shap_comparison.csv', index=False)
     divergent.to_csv(output_path / 'divergent_clusters.csv', index=False)
+    top_or.to_csv(output_path / 'top20_by_odds_ratio_with_shap.csv', index=False)
+    top_shap.to_csv(output_path / 'top20_by_shap_with_or.csv', index=False)
     
     # Create visualization
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 7))
@@ -706,7 +726,7 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     # Plot 1: Scatter plot OR vs SHAP
     colors = comparison['enriched_in'].map({'cancer': '#e74c3c', 'no_cancer': '#3498db'})
     
-    ax1.scatter(np.log10(comparison['odds_ratio']), comparison['mean_shap'], 
+    ax1.scatter(np.log10(comparison['odds_ratio']), comparison['mean_abs_shap'], 
                c=colors, alpha=0.6, s=50, edgecolors='black', linewidth=0.5)
     
     ax1.set_xlabel('log₁₀(Odds Ratio)', fontsize=12)
@@ -726,7 +746,7 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     # Annotate top divergent clusters
     for _, row in divergent.head(5).iterrows():
         ax1.annotate(f"C{int(row['global_cluster_id'])}", 
-                    xy=(np.log10(row['odds_ratio']), row['mean_shap']),
+                    xy=(np.log10(row['odds_ratio']), row['mean_abs_shap']),
                     xytext=(5, 5), textcoords='offset points', fontsize=8,
                     bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7))
     
@@ -757,6 +777,7 @@ def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, o
     
     print(f"  Spearman correlation: ρ = {corr:.3f}, p = {p:.2e}")
     print(f"  Top 10 divergent clusters (potential redundancy) saved")
+    print(f"  Top 20 by OR and Top 20 by SHAP tables saved")
     
     return comparison_sorted, divergent, (corr, p)
 
@@ -827,8 +848,15 @@ def analyze_cluster_redundancy(X_slides, shap_values, output_dir, threshold=0.7)
     
     return redundant_df
 
-def perform_shap_analysis(df, output_dir, n_trials=50):
-    """Perform SHAP analysis with Optuna-optimized model"""
+def perform_shap_analysis(df, output_dir, n_trials=50, load_model_path=None):
+    """Perform SHAP analysis with Optuna-optimized model or load existing model
+    
+    Args:
+        df: DataFrame with clustering results
+        output_dir: Output directory
+        n_trials: Number of Optuna trials (ignored if load_model_path is provided)
+        load_model_path: Path to existing .joblib model to load (skip optimization)
+    """
     if not SHAP_AVAILABLE:
         return None
     
@@ -852,36 +880,52 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     if cancer_count < 2 or no_cancer_count < 2:
         return None
     
-    # Monte Carlo CV with Optuna
-    monte_carlo_results = monte_carlo_cv_with_optuna(
-        X_slides, y_slides, output_dir,
-        training_ratios=[1.0, 0.75, 0.5],
-        n_iterations=10,
-        n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20
-    )
-    
-    # Train final robust model
-    print("\nTraining final model")
-    
-    stable_run_key = '100% training' if '100% training' in monte_carlo_results['all_results'] else list(monte_carlo_results['all_results'].keys())[0]
-    stable_run_info = monte_carlo_results['all_results'][stable_run_key]
-    stable_params = stable_run_info['best_params_frequency']['most_common_params']
-    stable_auc_score = stable_run_info['mean_auc']
-    
-    stable_params.update({
-        'objective': 'binary:logistic', 'eval_metric': 'logloss', 'random_state': 42,
-        'tree_method': 'hist', 'use_label_encoder': False
-    })
-    
-    gpu_info = check_gpu_availability()
-    stable_params['device'] = 'cuda' if gpu_info['xgboost_gpu_support'] else 'cpu'
-    
     X_slides_pd = X_slides.to_pandas() if hasattr(X_slides, 'to_pandas') else X_slides
     y_slides_pd = y_slides.to_pandas() if hasattr(y_slides, 'to_pandas') else y_slides
     
-    model = xgboost.XGBClassifier(**stable_params)
-    model.fit(X_slides_pd, y_slides_pd)
-    print(f"Model trained (expected AUC: {stable_auc_score:.3f})")
+    # Load existing model or train new one
+    if load_model_path and Path(load_model_path).exists():
+        print(f"\nLoading existing model from: {load_model_path}")
+        model_data = joblib.load(load_model_path)
+        model = model_data['model']
+        stable_auc_score = model_data['training_info'].get('auc_score', 0.0)
+        stable_params = model_data['training_info'].get('optuna_best_params', {})
+        monte_carlo_results = None
+        
+        print(f"Model loaded successfully (AUC: {stable_auc_score:.3f})")
+        print("Skipping optimization (using pre-trained model)")
+        
+    else:
+        if load_model_path:
+            print(f"Warning: Model path {load_model_path} not found. Training new model.")
+        
+        # Monte Carlo CV with Optuna
+        monte_carlo_results = monte_carlo_cv_with_optuna(
+            X_slides, y_slides, output_dir,
+            training_ratios=[1.0, 0.75, 0.5],
+            n_iterations=10,
+            n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20
+        )
+        
+        # Train final robust model
+        print("\nTraining final model")
+        
+        stable_run_key = '100% training' if '100% training' in monte_carlo_results['all_results'] else list(monte_carlo_results['all_results'].keys())[0]
+        stable_run_info = monte_carlo_results['all_results'][stable_run_key]
+        stable_params = stable_run_info['best_params_frequency']['most_common_params']
+        stable_auc_score = stable_run_info['mean_auc']
+        
+        stable_params.update({
+            'objective': 'binary:logistic', 'eval_metric': 'logloss', 'random_state': 42,
+            'tree_method': 'hist', 'use_label_encoder': False
+        })
+        
+        gpu_info = check_gpu_availability()
+        stable_params['device'] = 'cuda' if gpu_info['xgboost_gpu_support'] else 'cpu'
+        
+        model = xgboost.XGBClassifier(**stable_params)
+        model.fit(X_slides_pd, y_slides_pd)
+        print(f"Model trained (expected AUC: {stable_auc_score:.3f})")
     
     # Compute SHAP values
     print("Computing SHAP values")
@@ -894,7 +938,7 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     shap_output_path = output_path / 'shap_plots'
     shap_output_path.mkdir(parents=True, exist_ok=True)
     
-    # Feature importance
+    # Feature importance (bar plot)
     plt.figure(figsize=(10, 8))
     mean_shap_values = np.abs(shap_values.values).mean(axis=0)
     importance_order = np.argsort(mean_shap_values)[::-1][:20]
@@ -902,12 +946,55 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     plt.barh(range(len(importance_order)), mean_shap_values[importance_order], color='steelblue', alpha=0.7)
     plt.yticks(range(len(importance_order)), [X_slides_pd.columns[i] for i in importance_order])
     plt.xlabel('Mean |SHAP Value|')
-    plt.title('Feature Importance')
+    plt.title('Feature Importance (Absolute SHAP)')
     plt.gca().invert_yaxis()
     plt.grid(True, alpha=0.3, axis='x')
     plt.tight_layout()
     plt.savefig(output_path / 'shap_feature_importance.png', dpi=150, bbox_inches='tight')
     plt.close()
+    
+    # SHAP Summary Plot (Beeswarm) - CRITICAL for showing direction
+    print("  Generating SHAP beeswarm plot (shows direction: cancer vs no-cancer)")
+    plt.figure(figsize=(12, 10))
+    shap.summary_plot(shap_values, X_slides_pd, show=False, max_display=20)
+    plt.tight_layout()
+    plt.savefig(output_path / 'shap_summary_beeswarm.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    print("  SHAP beeswarm saved")
+    
+    # SHAP Waterfall Plots for extreme slides
+    print("  Generating SHAP waterfall plots for typical cases")
+    
+    # Get predictions
+    y_pred_proba = model.predict_proba(X_slides_pd)[:, 1]
+    
+    # Identify extreme slides
+    cancer_slides_idx = np.where(y_slides_pd == 1)[0]
+    no_cancer_slides_idx = np.where(y_slides_pd == 0)[0]
+    
+    if len(cancer_slides_idx) > 0:
+        # Most confident cancer prediction (high proba + true positive)
+        cancer_extreme_idx = cancer_slides_idx[np.argmax(y_pred_proba[cancer_slides_idx])]
+        cancer_slide_name = X_slides_pd.index[cancer_extreme_idx]
+        
+        shap.plots.waterfall(shap_values[cancer_extreme_idx], max_display=15, show=False)
+        plt.title(f'SHAP Explanation: {cancer_slide_name}\nCancer, P={y_pred_proba[cancer_extreme_idx]:.3f}', fontsize=12)
+        plt.tight_layout()
+        plt.savefig(output_path / f'shap_waterfall_cancer_{cancer_slide_name.replace("/", "_")}.png', dpi=150, bbox_inches='tight')
+        plt.close()
+        print(f"    Cancer waterfall: {cancer_slide_name} (P={y_pred_proba[cancer_extreme_idx]:.3f})")
+    
+    if len(no_cancer_slides_idx) > 0:
+        # Most confident no-cancer prediction (low proba + true negative)
+        no_cancer_extreme_idx = no_cancer_slides_idx[np.argmin(y_pred_proba[no_cancer_slides_idx])]
+        no_cancer_slide_name = X_slides_pd.index[no_cancer_extreme_idx]
+        
+        shap.plots.waterfall(shap_values[no_cancer_extreme_idx], max_display=15, show=False)
+        plt.title(f'SHAP Explanation: {no_cancer_slide_name}\nNo Cancer, P={y_pred_proba[no_cancer_extreme_idx]:.3f}', fontsize=12)
+        plt.tight_layout()
+        plt.savefig(output_path / f'shap_waterfall_no_cancer_{no_cancer_slide_name.replace("/", "_")}.png', dpi=150, bbox_inches='tight')
+        plt.close()
+        print(f"    No-cancer waterfall: {no_cancer_slide_name} (P={y_pred_proba[no_cancer_extreme_idx]:.3f})")
     
     # Save model
     model_save_path = output_path / 'slide_level_model.joblib'
@@ -2089,6 +2176,7 @@ def main():
     parser.add_argument('--tiles-dir', default=None, help='Directory containing sampled cluster tiles (from script 11)')
     parser.add_argument('--top-n-showcases', type=int, default=10, help='Number of top clusters to showcase (default: 10)')
     parser.add_argument('--top-n-heatmaps', type=int, default=20, help='Number of top clusters in heatmaps by odds ratio (default: 20)')
+    parser.add_argument('--load-model', default=None, help='Path to existing .joblib model to load (skip optimization)')
     
     args = parser.parse_args()
     
@@ -2118,7 +2206,7 @@ def main():
     if args.multivariate:
         # Only use XGBoost with SHAP (skip simple logistic regression)
         print("\nMultivariate analysis: XGBoost with SHAP")
-        shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials)
+        shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials, args.load_model)
         
         # Compare univariate vs SHAP if both analyses were performed
         if args.univariate and univariate_results is not None and shap_results is not None:
