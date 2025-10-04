@@ -794,6 +794,146 @@ def create_slide_diversity_histogram(slide_diversity, output_dir, univariate_res
     
     print(f"Slide diversity histogram saved: {output_path / 'slide_diversity_histogram.png'}")
 
+def create_slide_diversity_violin_plot(slide_diversity, output_dir):
+    """Create violin plot of slide diversity with log scale, colored by cluster size
+    
+    Args:
+        slide_diversity: DataFrame with slide diversity metrics
+        output_dir: Output directory
+    """
+    print("\nGenerating slide diversity violin plot (log scale, colored by cluster size)")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Prepare data for violin plot
+    # Create categorical bins for cluster sizes
+    slide_diversity_copy = slide_diversity.copy()
+    
+    # Define cluster size bins (quantiles for balanced categories)
+    quantiles = [0, 0.25, 0.5, 0.75, 1.0]
+    labels = ['Small', 'Medium', 'Large', 'Very Large']
+    slide_diversity_copy['cluster_size_category'] = pd.qcut(
+        slide_diversity_copy['n_tiles'], 
+        q=quantiles, 
+        labels=labels,
+        duplicates='drop'
+    )
+    
+    # Create figure with two subplots
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(18, 8))
+    
+    # Plot 1: Violin plot by cluster size category (log scale)
+    categories = slide_diversity_copy['cluster_size_category'].cat.categories
+    colors_map = {
+        'Small': '#3498db',
+        'Medium': '#2ecc71', 
+        'Large': '#f39c12',
+        'Very Large': '#e74c3c'
+    }
+    
+    # Prepare data for violin plot
+    violin_data = [
+        slide_diversity_copy[slide_diversity_copy['cluster_size_category'] == cat]['n_slides'].values 
+        for cat in categories
+    ]
+    colors = [colors_map.get(cat, '#95a5a6') for cat in categories]
+    
+    # Create violin plot with log scale
+    parts = ax1.violinplot(
+        violin_data,
+        positions=range(len(categories)),
+        showmeans=True,
+        showmedians=True,
+        widths=0.7
+    )
+    
+    # Color the violin plots
+    for i, pc in enumerate(parts['bodies']):
+        pc.set_facecolor(colors[i])
+        pc.set_alpha(0.7)
+        pc.set_edgecolor('black')
+        pc.set_linewidth(1.5)
+    
+    # Style the violin plot elements
+    for partname in ('cbars', 'cmins', 'cmaxes', 'cmedians', 'cmeans'):
+        if partname in parts:
+            parts[partname].set_edgecolor('black')
+            parts[partname].set_linewidth(2)
+    
+    # Set log scale
+    ax1.set_yscale('log')
+    ax1.set_ylabel('Number of Slides per Cluster (log scale)', fontsize=12)
+    ax1.set_xlabel('Cluster Size Category', fontsize=12)
+    ax1.set_title('Slide Diversity Distribution by Cluster Size (Log Scale)', fontsize=14, pad=20)
+    ax1.set_xticks(range(len(categories)))
+    ax1.set_xticklabels(categories, fontsize=11)
+    ax1.grid(True, alpha=0.3, axis='y', which='both')
+    
+    # Add statistics annotations
+    for i, cat in enumerate(categories):
+        data = slide_diversity_copy[slide_diversity_copy['cluster_size_category'] == cat]['n_slides']
+        n_clusters = len(data)
+        median_val = data.median()
+        
+        # Add text with cluster count
+        ax1.text(i, ax1.get_ylim()[1] * 0.8, f'n={n_clusters}\nmed={median_val:.0f}',
+                ha='center', va='center', fontsize=9,
+                bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
+    
+    # Plot 2: Scatter plot - cluster size vs number of slides (log-log scale)
+    scatter_colors = slide_diversity_copy['cluster_size_category'].map(colors_map)
+    
+    sc = ax2.scatter(
+        slide_diversity_copy['n_tiles'],
+        slide_diversity_copy['n_slides'],
+        c=scatter_colors,
+        s=50,
+        alpha=0.6,
+        edgecolors='black',
+        linewidth=0.5
+    )
+    
+    ax2.set_xscale('log')
+    ax2.set_yscale('log')
+    ax2.set_xlabel('Cluster Size (number of tiles, log scale)', fontsize=12)
+    ax2.set_ylabel('Number of Slides (log scale)', fontsize=12)
+    ax2.set_title('Cluster Size vs Slide Diversity (Log-Log Scale)', fontsize=14, pad=20)
+    ax2.grid(True, alpha=0.3, which='both')
+    
+    # Add correlation coefficient
+    from scipy.stats import spearmanr
+    corr, p_value = spearmanr(slide_diversity_copy['n_tiles'], slide_diversity_copy['n_slides'])
+    ax2.text(0.05, 0.95, f'Spearman ρ = {corr:.3f}\np = {p_value:.2e}',
+            transform=ax2.transAxes, fontsize=10,
+            verticalalignment='top',
+            bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
+    
+    # Create legend for categories
+    from matplotlib.patches import Patch
+    legend_elements = [Patch(facecolor=colors_map[cat], label=cat, alpha=0.7) for cat in categories]
+    ax2.legend(handles=legend_elements, title='Cluster Size', loc='lower right', fontsize=10)
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'slide_diversity_violin_plot.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    # Create summary table of quantile boundaries
+    quantile_summary = slide_diversity_copy.groupby('cluster_size_category').agg({
+        'n_tiles': ['min', 'max', 'mean'],
+        'n_slides': ['min', 'max', 'mean', 'median'],
+        'global_cluster_id': 'count'
+    }).round(1)
+    quantile_summary.columns = ['tiles_min', 'tiles_max', 'tiles_mean', 
+                                 'slides_min', 'slides_max', 'slides_mean', 'slides_median', 
+                                 'n_clusters']
+    quantile_summary.to_csv(output_path / 'slide_diversity_by_cluster_size.csv')
+    
+    print(f"Violin plot saved: {output_path / 'slide_diversity_violin_plot.png'}")
+    print(f"Cluster size summary saved: {output_path / 'slide_diversity_by_cluster_size.csv'}")
+    
+    return quantile_summary
+
 # ============================================================================
 # VISUALIZATIONS
 # ============================================================================
@@ -1579,8 +1719,9 @@ def main():
     create_slide_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
     create_diagnostic_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
     
-    # Create slide diversity histogram
+    # Create slide diversity visualizations
     create_slide_diversity_histogram(slide_diversity, args.output_dir, univariate_results, top_n=50)
+    create_slide_diversity_violin_plot(slide_diversity, args.output_dir)
     
     # Generate cluster showcases if tiles directory provided
     if args.tiles_dir and args.univariate and univariate_results is not None:
