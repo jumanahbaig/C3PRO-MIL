@@ -401,6 +401,9 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
         print(f"  {label}...")
         
         ratio_aucs = []
+        ratio_precisions = []
+        ratio_recalls = []
+        ratio_f1s = []
         ratio_best_params = []
         all_tprs = []
         base_fpr = np.linspace(0, 1, 101)
@@ -444,8 +447,34 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
                 y_pred_proba = final_model.predict_proba(X_test_iter)[:, 1]
                 y_test_numpy = y_test_iter.to_numpy() if hasattr(y_test_iter, 'to_numpy') else (y_test_iter.values if hasattr(y_test_iter, 'values') else y_test_iter)
                 
+                # Calculate AUC
                 iteration_auc = roc_auc_score(y_test_numpy, y_pred_proba)
+                
+                # Calculate additional metrics (sklearn already imported at top)
+                y_pred = (y_pred_proba > 0.5).astype(int)
+                
+                if SKLEARN_AVAILABLE:
+                    from sklearn.metrics import precision_score, recall_score, f1_score, confusion_matrix
+                    iteration_metrics = {
+                        'auc': iteration_auc,
+                        'precision': precision_score(y_test_numpy, y_pred, zero_division=0),
+                        'recall': recall_score(y_test_numpy, y_pred, zero_division=0),
+                        'f1': f1_score(y_test_numpy, y_pred, zero_division=0),
+                        'confusion_matrix': confusion_matrix(y_test_numpy, y_pred).tolist()
+                    }
+                else:
+                    iteration_metrics = {
+                        'auc': iteration_auc,
+                        'precision': 0.0,
+                        'recall': 0.0,
+                        'f1': 0.0,
+                        'confusion_matrix': [[0, 0], [0, 0]]
+                    }
+                
                 ratio_aucs.append(iteration_auc)
+                ratio_precisions.append(iteration_metrics['precision'])
+                ratio_recalls.append(iteration_metrics['recall'])
+                ratio_f1s.append(iteration_metrics['f1'])
                 ratio_best_params.append(study.best_params)
                 
                 # Save best model
@@ -475,6 +504,12 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
         if ratio_aucs:
             mean_auc = np.mean(ratio_aucs)
             std_auc = np.std(ratio_aucs)
+            mean_precision = np.mean(ratio_precisions)
+            std_precision = np.std(ratio_precisions)
+            mean_recall = np.mean(ratio_recalls)
+            std_recall = np.std(ratio_recalls)
+            mean_f1 = np.mean(ratio_f1s)
+            std_f1 = np.std(ratio_f1s)
             
             # Analyze parameter frequency
             param_frequency = analyze_param_frequency(ratio_best_params)
@@ -482,7 +517,16 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
             all_results[label] = {
                 'mean_auc': mean_auc,
                 'std_auc': std_auc,
+                'mean_precision': mean_precision,
+                'std_precision': std_precision,
+                'mean_recall': mean_recall,
+                'std_recall': std_recall,
+                'mean_f1': mean_f1,
+                'std_f1': std_f1,
                 'auc_scores': ratio_aucs,
+                'precision_scores': ratio_precisions,
+                'recall_scores': ratio_recalls,
+                'f1_scores': ratio_f1s,
                 'best_params_frequency': param_frequency
             }
             
@@ -494,6 +538,9 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
             plt.fill_between(base_fpr, np.maximum(mean_tpr - std_tpr, 0), np.minimum(mean_tpr + std_tpr, 1), color=color, alpha=0.2)
             
             print(f"    AUC = {mean_auc:.3f} ± {std_auc:.3f}")
+            print(f"    Precision = {mean_precision:.3f} ± {std_precision:.3f}")
+            print(f"    Recall = {mean_recall:.3f} ± {std_recall:.3f}")
+            print(f"    F1-Score = {mean_f1:.3f} ± {std_f1:.3f}")
     
     # Save ROC plot
     plt.xlim([0.0, 1.0])
@@ -509,6 +556,54 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
     plt.tight_layout()
     plt.savefig(output_path / 'monte_carlo_cv_roc.png', dpi=150, bbox_inches='tight')
     plt.close()
+    
+    # Create performance summary table
+    summary_table_data = []
+    for label, results in all_results.items():
+        summary_table_data.append({
+            'Training Ratio': label,
+            'AUC': f"{results['mean_auc']:.3f} ± {results['std_auc']:.3f}",
+            'Precision': f"{results['mean_precision']:.3f} ± {results['std_precision']:.3f}",
+            'Recall': f"{results['mean_recall']:.3f} ± {results['std_recall']:.3f}",
+            'F1-Score': f"{results['mean_f1']:.3f} ± {results['std_f1']:.3f}"
+        })
+    
+    summary_table_df = pd.DataFrame(summary_table_data)
+    summary_table_df.to_csv(output_path / 'performance_summary_table.csv', index=False)
+    
+    # Create visual performance summary table
+    fig, ax = plt.subplots(figsize=(12, 4))
+    ax.axis('tight')
+    ax.axis('off')
+    
+    table = ax.table(cellText=summary_table_df.values, 
+                    colLabels=summary_table_df.columns,
+                    cellLoc='center', loc='center',
+                    colColours=['#3498db']*len(summary_table_df.columns))
+    
+    table.auto_set_font_size(False)
+    table.set_fontsize(11)
+    table.scale(1, 2.5)
+    
+    # Style header
+    for i in range(len(summary_table_df.columns)):
+        table[(0, i)].set_facecolor('#3498db')
+        table[(0, i)].set_text_props(weight='bold', color='white')
+    
+    # Alternate row colors
+    for i in range(1, len(summary_table_df) + 1):
+        for j in range(len(summary_table_df.columns)):
+            if i % 2 == 0:
+                table[(i, j)].set_facecolor('#ecf0f1')
+            else:
+                table[(i, j)].set_facecolor('white')
+    
+    plt.title('Performance Summary: Monte Carlo Cross-Validation', fontsize=14, pad=20, weight='bold')
+    plt.tight_layout()
+    plt.savefig(output_path / 'performance_summary_table.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"\nPerformance summary table saved")
     
     # Save results
     with open(output_path / 'monte_carlo_cv_results.json', 'w') as f:
@@ -549,6 +644,184 @@ def analyze_param_frequency(best_params_list):
             'total_iterations': len(best_params_list)
         }
     return {}
+
+def create_univariate_vs_shap_table(univariate_results, shap_values, X_slides, output_dir):
+    """Compare univariate OR with multivariate SHAP importance
+    
+    Args:
+        univariate_results: DataFrame with univariate analysis results
+        shap_values: SHAP values object
+        X_slides: Slide-level features DataFrame
+        output_dir: Output directory
+    
+    Returns:
+        Tuple of (comparison_df, divergent_clusters, correlation_stats)
+    """
+    print("\nComparing univariate OR vs SHAP importance")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Mean absolute SHAP per cluster
+    mean_abs_shap = pd.DataFrame({
+        'cluster_id': [int(col.split('_')[1]) for col in X_slides.columns],
+        'mean_shap': np.abs(shap_values.values).mean(axis=0)
+    })
+    
+    # Merge with univariate
+    comparison = univariate_results.merge(
+        mean_abs_shap, 
+        left_on='global_cluster_id', 
+        right_on='cluster_id',
+        how='inner'
+    )
+    
+    # Rank correlation
+    from scipy.stats import spearmanr
+    corr, p = spearmanr(np.log10(comparison['odds_ratio']), comparison['mean_shap'])
+    
+    comparison['or_rank'] = comparison['odds_ratio'].rank(ascending=False)
+    comparison['shap_rank'] = comparison['mean_shap'].rank(ascending=False)
+    comparison['rank_diff'] = np.abs(comparison['or_rank'] - comparison['shap_rank'])
+    
+    # Sort by rank difference to identify divergent clusters
+    comparison_sorted = comparison.sort_values('rank_diff', ascending=False)
+    
+    # Top divergences (high OR but low SHAP = redundant or confounded)
+    divergent = comparison_sorted.head(10)[[
+        'global_cluster_id', 'odds_ratio', 'mean_shap', 'or_rank', 'shap_rank', 'rank_diff', 'enriched_in'
+    ]].copy()
+    
+    # Save results
+    comparison_sorted.to_csv(output_path / 'univariate_vs_shap_comparison.csv', index=False)
+    divergent.to_csv(output_path / 'divergent_clusters.csv', index=False)
+    
+    # Create visualization
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16, 7))
+    
+    # Plot 1: Scatter plot OR vs SHAP
+    colors = comparison['enriched_in'].map({'cancer': '#e74c3c', 'no_cancer': '#3498db'})
+    
+    ax1.scatter(np.log10(comparison['odds_ratio']), comparison['mean_shap'], 
+               c=colors, alpha=0.6, s=50, edgecolors='black', linewidth=0.5)
+    
+    ax1.set_xlabel('log₁₀(Odds Ratio)', fontsize=12)
+    ax1.set_ylabel('Mean |SHAP Value|', fontsize=12)
+    ax1.set_title(f'Univariate OR vs Multivariate SHAP\nSpearman ρ = {corr:.3f}, p = {p:.2e}', 
+                 fontsize=14, pad=20)
+    ax1.grid(True, alpha=0.3)
+    
+    # Add legend
+    from matplotlib.patches import Patch
+    legend_elements = [
+        Patch(facecolor='#e74c3c', label='Cancer-enriched'),
+        Patch(facecolor='#3498db', label='No-cancer-enriched')
+    ]
+    ax1.legend(handles=legend_elements, loc='best')
+    
+    # Annotate top divergent clusters
+    for _, row in divergent.head(5).iterrows():
+        ax1.annotate(f"C{int(row['global_cluster_id'])}", 
+                    xy=(np.log10(row['odds_ratio']), row['mean_shap']),
+                    xytext=(5, 5), textcoords='offset points', fontsize=8,
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7))
+    
+    # Plot 2: Rank comparison
+    ax2.scatter(comparison['or_rank'], comparison['shap_rank'], 
+               c=colors, alpha=0.6, s=50, edgecolors='black', linewidth=0.5)
+    
+    # Add diagonal line (perfect agreement)
+    max_rank = max(comparison['or_rank'].max(), comparison['shap_rank'].max())
+    ax2.plot([0, max_rank], [0, max_rank], 'k--', alpha=0.5, linewidth=2, label='Perfect agreement')
+    
+    ax2.set_xlabel('Odds Ratio Rank', fontsize=12)
+    ax2.set_ylabel('SHAP Importance Rank', fontsize=12)
+    ax2.set_title('Rank Comparison: Univariate vs Multivariate', fontsize=14, pad=20)
+    ax2.grid(True, alpha=0.3)
+    ax2.legend(loc='best')
+    
+    # Annotate top divergent clusters
+    for _, row in divergent.head(5).iterrows():
+        ax2.annotate(f"C{int(row['global_cluster_id'])}", 
+                    xy=(row['or_rank'], row['shap_rank']),
+                    xytext=(5, 5), textcoords='offset points', fontsize=8,
+                    bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7))
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'univariate_vs_shap_comparison.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"  Spearman correlation: ρ = {corr:.3f}, p = {p:.2e}")
+    print(f"  Top 10 divergent clusters (potential redundancy) saved")
+    
+    return comparison_sorted, divergent, (corr, p)
+
+def analyze_cluster_redundancy(X_slides, shap_values, output_dir, threshold=0.7):
+    """Identify redundant clusters via correlation matrix
+    
+    Args:
+        X_slides: Slide-level features DataFrame
+        shap_values: SHAP values object
+        output_dir: Output directory
+        threshold: Correlation threshold for redundancy (default: 0.7)
+    
+    Returns:
+        DataFrame with redundant cluster pairs
+    """
+    print(f"\nAnalyzing cluster redundancy (correlation threshold: {threshold})")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Correlation between cluster proportions
+    cluster_corr = X_slides.corr()
+    
+    # Find highly correlated pairs
+    redundant_pairs = []
+    for i in range(len(cluster_corr.columns)):
+        for j in range(i+1, len(cluster_corr.columns)):
+            if abs(cluster_corr.iloc[i, j]) > threshold:
+                cluster_i = int(cluster_corr.columns[i].split('_')[1])
+                cluster_j = int(cluster_corr.columns[j].split('_')[1])
+                redundant_pairs.append({
+                    'cluster_1': cluster_i,
+                    'cluster_2': cluster_j,
+                    'correlation': cluster_corr.iloc[i, j],
+                    'shap_1': np.abs(shap_values.values[:, i]).mean(),
+                    'shap_2': np.abs(shap_values.values[:, j]).mean(),
+                    'shap_max': max(np.abs(shap_values.values[:, i]).mean(), 
+                                   np.abs(shap_values.values[:, j]).mean())
+                })
+    
+    redundant_df = pd.DataFrame(redundant_pairs).sort_values('shap_max', ascending=False)
+    redundant_df.to_csv(output_path / 'redundant_cluster_pairs.csv', index=False)
+    
+    print(f"  Found {len(redundant_df)} redundant cluster pairs (|r| > {threshold})")
+    
+    # Heatmap of top clusters by SHAP importance
+    top_n = min(30, len(X_slides.columns))
+    top_clusters_idx = np.argsort(np.abs(shap_values.values).mean(axis=0))[-top_n:]
+    corr_subset = cluster_corr.iloc[top_clusters_idx, top_clusters_idx]
+    
+    # Extract cluster IDs for labels
+    cluster_labels = [f"C{int(X_slides.columns[i].split('_')[1])}" for i in top_clusters_idx]
+    
+    plt.figure(figsize=(14, 12))
+    sns.heatmap(corr_subset, cmap='RdBu_r', center=0, vmin=-1, vmax=1, 
+                square=True, linewidths=0.5, cbar_kws={'label': 'Correlation'},
+                xticklabels=cluster_labels, yticklabels=cluster_labels)
+    plt.title(f'Cluster Correlation Matrix (Top {top_n} by SHAP Importance)', fontsize=14, pad=20)
+    plt.xlabel('Cluster ID', fontsize=12)
+    plt.ylabel('Cluster ID', fontsize=12)
+    plt.xticks(rotation=45, ha='right')
+    plt.yticks(rotation=0)
+    plt.tight_layout()
+    plt.savefig(output_path / 'cluster_correlation_matrix.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"  Correlation matrix saved")
+    
+    return redundant_df
 
 def perform_shap_analysis(df, output_dir, n_trials=50):
     """Perform SHAP analysis with Optuna-optimized model"""
@@ -649,6 +922,9 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     joblib.dump(model_data, model_save_path)
     print(f"Model saved: {model_save_path}")
     
+    # Analyze cluster redundancy
+    redundant_clusters = analyze_cluster_redundancy(X_slides_pd, shap_values, output_dir, threshold=0.7)
+    
     return {
         'model': model,
         'explainer': explainer,
@@ -659,7 +935,8 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
         'monte_carlo_results': monte_carlo_results,
         'optimized_params': stable_params,
         'model_saved': model_save_path.exists(),
-        'model_save_path': str(model_save_path)
+        'model_save_path': str(model_save_path),
+        'redundant_clusters': redundant_clusters
     }
 
 # ============================================================================
@@ -1835,6 +2112,15 @@ def main():
         multivariate_results = perform_multivariate_analysis(df, args.min_cluster_size_multivariate, args.alpha)
         create_multivariate_visualizations(multivariate_results, args.output_dir)
         shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials)
+        
+        # Compare univariate vs SHAP if both analyses were performed
+        if args.univariate and univariate_results is not None and shap_results is not None:
+            comparison, divergent, corr_stats = create_univariate_vs_shap_table(
+                univariate_results, 
+                shap_results['shap_values'], 
+                shap_results['X_slides'],
+                args.output_dir
+            )
     
     # Create visualizations with filtered clusters (top by odds ratio)
     crosstab_data = create_proportion_plot(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
