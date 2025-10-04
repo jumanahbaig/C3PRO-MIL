@@ -1606,7 +1606,13 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sh
             'std_slides_per_cluster': float(slide_diversity['n_slides'].std()),
             'min_slides': int(slide_diversity['n_slides'].min()),
             'max_slides': int(slide_diversity['n_slides'].max()),
-            'mean_tiles_per_slide': float(slide_diversity['tiles_per_slide'].mean())
+            'mean_tiles_per_slide': float(slide_diversity['tiles_per_slide'].mean()),
+            'cluster_size_range': {
+                'min_cluster_size': int(slide_diversity['n_tiles'].min()),
+                'max_cluster_size': int(slide_diversity['n_tiles'].max()),
+                'mean_cluster_size': float(slide_diversity['n_tiles'].mean()),
+                'median_cluster_size': float(slide_diversity['n_tiles'].median())
+            }
         }
     
     # Multivariate
