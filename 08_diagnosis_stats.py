@@ -976,19 +976,6 @@ def create_cluster_size_distribution_histogram(slide_diversity, output_dir):
     ax1.set_title('Distribution of Cluster Sizes (Log-Log Scale)', fontsize=14, pad=20)
     ax1.grid(True, alpha=0.3, which='both')
     
-    # Add statistics box
-    stats_text = f"Total clusters: {len(cluster_sizes):,}\n"
-    stats_text += f"Min size: {min_size:,} tiles\n"
-    stats_text += f"Max size: {max_size:,} tiles\n"
-    stats_text += f"Mean: {cluster_sizes.mean():.1f} tiles\n"
-    stats_text += f"Median: {np.median(cluster_sizes):.1f} tiles\n"
-    stats_text += f"Std dev: {cluster_sizes.std():.1f}"
-    
-    ax1.text(0.98, 0.97, stats_text, transform=ax1.transAxes, 
-             verticalalignment='top', horizontalalignment='right',
-             bbox=dict(boxstyle='round', facecolor='white', alpha=0.9, edgecolor='black'),
-             fontsize=10, family='monospace')
-    
     # Add percentile lines
     percentiles = [25, 50, 75, 90, 95]
     colors_percentiles = ['#2ecc71', '#f39c12', '#e74c3c', '#9b59b6', '#34495e']
@@ -998,7 +985,21 @@ def create_cluster_size_distribution_histogram(slide_diversity, output_dir):
         ax1.axvline(x=value, color=color, linestyle='--', linewidth=2, alpha=0.7, 
                     label=f'P{percentile}: {value:.0f}')
     
+    # Add legend with percentiles at top left
     ax1.legend(loc='upper left', fontsize=9, framealpha=0.9)
+    
+    # Add statistics box below the legend on the left side
+    stats_text = f"Total clusters: {len(cluster_sizes):,}\n"
+    stats_text += f"Min size: {min_size:,} tiles\n"
+    stats_text += f"Max size: {max_size:,} tiles\n"
+    stats_text += f"Mean: {cluster_sizes.mean():.1f} tiles\n"
+    stats_text += f"Median: {np.median(cluster_sizes):.1f} tiles\n"
+    stats_text += f"Std dev: {cluster_sizes.std():.1f}"
+    
+    ax1.text(0.02, 0.45, stats_text, transform=ax1.transAxes, 
+             verticalalignment='top', horizontalalignment='left',
+             bbox=dict(boxstyle='round', facecolor='white', alpha=0.9, edgecolor='black'),
+             fontsize=10, family='monospace')
     
     # Plot 2: Cumulative distribution function (CDF) with log x-axis
     sorted_sizes = np.sort(cluster_sizes)
