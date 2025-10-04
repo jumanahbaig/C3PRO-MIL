@@ -9,6 +9,7 @@ Generates elegant A4-format showcase images for top diagnostically-associated cl
 Features:
     • Adaptive statistical testing: Fisher's exact test for small clusters, Chi² test for large clusters
     • Multiple testing correction: Bonferroni and FDR (Benjamini-Hochberg)
+    • Slide diversity metrics: Number of unique slides per cluster with histogram visualization
     • Multivariate analysis: Logistic regression with XGBoost
     • SHAP interpretability: Feature importance and model explanations
     • Optuna hyperparameter optimization with Monte Carlo cross-validation
@@ -662,6 +663,138 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     }
 
 # ============================================================================
+# SLIDE DIVERSITY ANALYSIS
+# ============================================================================
+
+def calculate_slide_diversity(df):
+    """Calculate slide diversity for each cluster
+    
+    Args:
+        df: DataFrame with clustering results
+        
+    Returns:
+        DataFrame with cluster_id, n_slides, and n_tiles
+    """
+    print("\nCalculating slide diversity per cluster")
+    
+    diversity_data = []
+    
+    for cluster_id in sorted(df['global_cluster_id'].unique()):
+        cluster_data = df[df['global_cluster_id'] == cluster_id]
+        n_slides = cluster_data['slide_name'].nunique()
+        n_tiles = len(cluster_data)
+        
+        diversity_data.append({
+            'global_cluster_id': cluster_id,
+            'n_slides': n_slides,
+            'n_tiles': n_tiles,
+            'tiles_per_slide': n_tiles / n_slides if n_slides > 0 else 0
+        })
+    
+    diversity_df = pd.DataFrame(diversity_data).sort_values('global_cluster_id')
+    
+    print(f"Slide diversity calculated for {len(diversity_df)} clusters")
+    print(f"  Mean slides per cluster: {diversity_df['n_slides'].mean():.1f}")
+    print(f"  Median slides per cluster: {diversity_df['n_slides'].median():.1f}")
+    print(f"  Range: {diversity_df['n_slides'].min()}-{diversity_df['n_slides'].max()} slides")
+    
+    return diversity_df
+
+def create_slide_diversity_histogram(slide_diversity, output_dir, univariate_results=None, top_n=50):
+    """Create histogram of slide diversity per cluster
+    
+    Args:
+        slide_diversity: DataFrame with slide diversity metrics
+        output_dir: Output directory
+        univariate_results: Optional univariate results for coloring by significance
+        top_n: Number of top clusters to show (by tile count)
+    """
+    print(f"\nGenerating slide diversity histogram (top {top_n} clusters by tile count)")
+    
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Select top N clusters by tile count for better visualization
+    top_clusters = slide_diversity.nlargest(top_n, 'n_tiles')
+    
+    # Create figure
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(16, 12))
+    
+    # Prepare colors based on statistical significance if available
+    if univariate_results is not None:
+        # Merge with univariate results
+        plot_data = top_clusters.merge(
+            univariate_results[['global_cluster_id', 'p_fdr', 'enriched_in']], 
+            on='global_cluster_id', 
+            how='left'
+        )
+        
+        # Color by enrichment and significance
+        colors = []
+        for _, row in plot_data.iterrows():
+            if pd.notna(row['p_fdr']) and row['p_fdr'] < 0.05:
+                if row['enriched_in'] == 'cancer':
+                    colors.append('#e74c3c')  # Red for cancer-enriched
+                else:
+                    colors.append('#3498db')  # Blue for no-cancer-enriched
+            else:
+                colors.append('#95a5a6')  # Gray for not significant
+    else:
+        plot_data = top_clusters
+        colors = ['#34495e'] * len(plot_data)
+    
+    # Plot 1: Number of slides per cluster
+    x_positions = range(len(plot_data))
+    bars1 = ax1.bar(x_positions, plot_data['n_slides'], color=colors, alpha=0.7, edgecolor='black', linewidth=0.5)
+    
+    ax1.set_xlabel('Cluster ID', fontsize=12)
+    ax1.set_ylabel('Number of Slides', fontsize=12)
+    ax1.set_title(f'Slide Diversity per Cluster (Top {len(plot_data)} by Tile Count)', fontsize=14, pad=20)
+    ax1.set_xticks(x_positions[::max(1, len(plot_data)//20)])  # Show every Nth label to avoid crowding
+    ax1.set_xticklabels([f"C{int(cid)}" for cid in plot_data['global_cluster_id'].iloc[::max(1, len(plot_data)//20)]], rotation=45, ha='right')
+    ax1.grid(True, alpha=0.3, axis='y')
+    
+    # Add mean line
+    mean_slides = plot_data['n_slides'].mean()
+    ax1.axhline(y=mean_slides, color='red', linestyle='--', linewidth=2, label=f'Mean: {mean_slides:.1f}')
+    ax1.legend(loc='upper right')
+    
+    # Plot 2: Distribution histogram
+    ax2.hist(slide_diversity['n_slides'], bins=50, color='#3498db', alpha=0.7, edgecolor='black')
+    ax2.set_xlabel('Number of Slides per Cluster', fontsize=12)
+    ax2.set_ylabel('Frequency (Number of Clusters)', fontsize=12)
+    ax2.set_title('Distribution of Slide Diversity Across All Clusters', fontsize=14, pad=20)
+    ax2.grid(True, alpha=0.3, axis='y')
+    
+    # Add statistics
+    stats_text = f"Total clusters: {len(slide_diversity)}\n"
+    stats_text += f"Mean: {slide_diversity['n_slides'].mean():.1f} slides\n"
+    stats_text += f"Median: {slide_diversity['n_slides'].median():.1f} slides\n"
+    stats_text += f"Std: {slide_diversity['n_slides'].std():.1f}\n"
+    stats_text += f"Range: {slide_diversity['n_slides'].min()}-{slide_diversity['n_slides'].max()}"
+    
+    ax2.text(0.98, 0.97, stats_text, transform=ax2.transAxes, 
+             verticalalignment='top', horizontalalignment='right',
+             bbox=dict(boxstyle='round', facecolor='white', alpha=0.8),
+             fontsize=10, family='monospace')
+    
+    # Add legend for colors if using univariate results
+    if univariate_results is not None:
+        from matplotlib.patches import Patch
+        legend_elements = [
+            Patch(facecolor='#e74c3c', label='Cancer-enriched (FDR < 0.05)'),
+            Patch(facecolor='#3498db', label='No-cancer-enriched (FDR < 0.05)'),
+            Patch(facecolor='#95a5a6', label='Not significant')
+        ]
+        ax1.legend(handles=legend_elements, loc='upper right', fontsize=10)
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'slide_diversity_histogram.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    
+    print(f"Slide diversity histogram saved: {output_path / 'slide_diversity_histogram.png'}")
+
+# ============================================================================
 # VISUALIZATIONS
 # ============================================================================
 
@@ -1302,7 +1435,7 @@ def generate_shap_cluster_showcases(df, shap_results, tiles_dir, output_dir, top
 # RESULTS SAVING
 # ============================================================================
 
-def save_results(df, univariate_results, multivariate_results, crosstab_data, shap_results, output_dir, args):
+def save_results(df, univariate_results, multivariate_results, crosstab_data, shap_results, slide_diversity, output_dir, args):
     """Save all results"""
     print("\nSaving results")
     
@@ -1320,6 +1453,20 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sh
             'no_cancer_enriched': int((univariate_results['enriched_in'] == 'no_cancer').sum()),
             'n_fisher_tests': int((univariate_results['test_used'] == 'fisher').sum()),
             'n_chi2_tests': int((univariate_results['test_used'] == 'chi2').sum())
+        }
+    
+    # Slide diversity
+    slide_diversity_summary = {}
+    if slide_diversity is not None:
+        slide_diversity.to_csv(output_path / 'slide_diversity.csv', index=False)
+        slide_diversity_summary = {
+            'total_clusters': len(slide_diversity),
+            'mean_slides_per_cluster': float(slide_diversity['n_slides'].mean()),
+            'median_slides_per_cluster': float(slide_diversity['n_slides'].median()),
+            'std_slides_per_cluster': float(slide_diversity['n_slides'].std()),
+            'min_slides': int(slide_diversity['n_slides'].min()),
+            'max_slides': int(slide_diversity['n_slides'].max()),
+            'mean_tiles_per_slide': float(slide_diversity['tiles_per_slide'].mean())
         }
     
     # Multivariate
@@ -1354,7 +1501,8 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sh
             'no_cancer_tiles': int((df['diagnostic_category'] == 'no_cancer').sum())
         },
         'univariate_summary': univariate_summary,
-        'multivariate_summary': multivariate_summary
+        'multivariate_summary': multivariate_summary,
+        'slide_diversity_summary': slide_diversity_summary
     }
     
     with open(output_path / 'analysis_metadata.json', 'w') as f:
@@ -1412,6 +1560,10 @@ def main():
     univariate_results = None
     multivariate_results = None
     shap_results = None
+    slide_diversity = None
+    
+    # Calculate slide diversity metrics
+    slide_diversity = calculate_slide_diversity(df)
     
     # Perform analyses first
     if args.univariate:
@@ -1427,6 +1579,9 @@ def main():
     create_slide_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
     create_diagnostic_composition_heatmap(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
     
+    # Create slide diversity histogram
+    create_slide_diversity_histogram(slide_diversity, args.output_dir, univariate_results, top_n=50)
+    
     # Generate cluster showcases if tiles directory provided
     if args.tiles_dir and args.univariate and univariate_results is not None:
         generate_cluster_showcases(df, univariate_results, args.tiles_dir, args.output_dir, args.top_n_showcases, n_tiles=100)
@@ -1435,7 +1590,7 @@ def main():
     if args.tiles_dir and args.multivariate and shap_results is not None:
         generate_shap_cluster_showcases(df, shap_results, args.tiles_dir, args.output_dir, top_n=15, n_tiles=100)
     
-    save_results(df, univariate_results, multivariate_results, crosstab_data, shap_results, args.output_dir, args)
+    save_results(df, univariate_results, multivariate_results, crosstab_data, shap_results, slide_diversity, args.output_dir, args)
 
 if __name__ == "__main__":
     main()
