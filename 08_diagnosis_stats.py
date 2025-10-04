@@ -10,9 +10,11 @@ Features:
     • Adaptive statistical testing: Fisher's exact test for small clusters, Chi² test for large clusters
     • Multiple testing correction: Bonferroni and FDR (Benjamini-Hochberg)
     • Slide diversity metrics: Number of unique slides per cluster with histogram visualization
-    • Multivariate analysis: Logistic regression with XGBoost
+    • Multivariate analysis: XGBoost with Optuna hyperparameter optimization
     • SHAP interpretability: Feature importance and model explanations
-    • Optuna hyperparameter optimization with Monte Carlo cross-validation
+    • Monte Carlo cross-validation with detailed performance metrics (AUC, Precision, Recall, F1)
+    • Univariate vs SHAP comparison: Identify redundant clusters
+    • Cluster correlation matrix: Detect morphological redundancy
     • High-quality A4 cluster showcases for publication
 
 Usage:
@@ -290,57 +292,59 @@ def perform_univariate_analysis(df, alpha=0.05, min_cluster_size=100, fisher_thr
 # ============================================================================
 # MULTIVARIATE ANALYSIS
 # ============================================================================
+# NOTE: Simple logistic regression has been replaced by XGBoost with SHAP analysis
+# The function below is kept for reference but is no longer used in the pipeline
 
-def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
-    """Perform multivariate logistic regression"""
-    if not SKLEARN_AVAILABLE:
-        return None
-    
-    print(f"\nMultivariate analysis (min cluster size: {min_cluster_size})")
-    
-    cluster_sizes = df['global_cluster_id'].value_counts()
-    large_clusters = cluster_sizes[cluster_sizes > min_cluster_size].index.tolist()
-    
-    if len(large_clusters) < 2:
-        print("Not enough large clusters")
-        return None
-    
-    print(f"Using {len(large_clusters)} clusters")
-    
-    # Create binary features
-    df_mv = df.copy()
-    for cluster_id in large_clusters:
-        df_mv[f'cluster_{cluster_id}'] = (df_mv['global_cluster_id'] == cluster_id).astype(int)
-    
-    y = (df_mv['diagnostic_category'] == 'cancer').astype(int)
-    feature_cols = [f'cluster_{cid}' for cid in large_clusters]
-    X = df_mv[feature_cols].values
-    
-    # Fit logistic regression
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    lr = LogisticRegression(random_state=42, max_iter=1000)
-    lr.fit(X_scaled, y)
-    
-    auc_score = roc_auc_score(y, lr.predict_proba(X_scaled)[:, 1])
-    
-    coefficients = pd.DataFrame({
-        'cluster_id': large_clusters,
-        'coefficient': lr.coef_[0],
-        'abs_coefficient': np.abs(lr.coef_[0])
-    }).sort_values('abs_coefficient', ascending=False)
-    
-    print(f"AUC: {auc_score:.3f}")
-    
-    return {
-        'logistic_regression': {
-            'coefficients': coefficients,
-            'auc_score': auc_score,
-            'model': lr,
-            'scaler': scaler
-        },
-        'large_clusters': large_clusters
-    }
+# def perform_multivariate_analysis(df, min_cluster_size=1000, alpha=0.05):
+#     """Perform multivariate logistic regression (DEPRECATED - use XGBoost instead)"""
+#     if not SKLEARN_AVAILABLE:
+#         return None
+#     
+#     print(f"\nMultivariate analysis (min cluster size: {min_cluster_size})")
+#     
+#     cluster_sizes = df['global_cluster_id'].value_counts()
+#     large_clusters = cluster_sizes[cluster_sizes > min_cluster_size].index.tolist()
+#     
+#     if len(large_clusters) < 2:
+#         print("Not enough large clusters")
+#         return None
+#     
+#     print(f"Using {len(large_clusters)} clusters")
+#     
+#     # Create binary features
+#     df_mv = df.copy()
+#     for cluster_id in large_clusters:
+#         df_mv[f'cluster_{cluster_id}'] = (df_mv['global_cluster_id'] == cluster_id).astype(int)
+#     
+#     y = (df_mv['diagnostic_category'] == 'cancer').astype(int)
+#     feature_cols = [f'cluster_{cid}' for cid in large_clusters]
+#     X = df_mv[feature_cols].values
+#     
+#     # Fit logistic regression
+#     scaler = StandardScaler()
+#     X_scaled = scaler.fit_transform(X)
+#     lr = LogisticRegression(random_state=42, max_iter=1000)
+#     lr.fit(X_scaled, y)
+#     
+#     auc_score = roc_auc_score(y, lr.predict_proba(X_scaled)[:, 1])
+#     
+#     coefficients = pd.DataFrame({
+#         'cluster_id': large_clusters,
+#         'coefficient': lr.coef_[0],
+#         'abs_coefficient': np.abs(lr.coef_[0])
+#     }).sort_values('abs_coefficient', ascending=False)
+#     
+#     print(f"AUC: {auc_score:.3f}")
+#     
+#     return {
+#         'logistic_regression': {
+#             'coefficients': coefficients,
+#             'auc_score': auc_score,
+#             'model': lr,
+#             'scaler': scaler
+#         },
+#         'large_clusters': large_clusters
+#     }
 
 # ============================================================================
 # SHAP ANALYSIS WITH OPTUNA OPTIMIZATION
@@ -886,6 +890,7 @@ def perform_shap_analysis(df, output_dir, n_trials=50):
     
     # Generate visualizations
     output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)  # Ensure main output dir exists
     shap_output_path = output_path / 'shap_plots'
     shap_output_path.mkdir(parents=True, exist_ok=True)
     
@@ -1336,7 +1341,7 @@ def create_proportion_plot(df, output_dir, univariate_results=None, top_n=20):
     print("\nGenerating visualizations")
     
     output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
+    output_path.mkdir(parents=True, exist_ok=True)  # Ensure directory exists
     
     # Filter and order clusters by odds ratio if univariate results available
     if univariate_results is not None:
@@ -1541,28 +1546,30 @@ def create_diagnostic_composition_heatmap(df, output_dir, univariate_results=Non
     
     return diagnostic_cluster_props.T, difference
 
-def create_multivariate_visualizations(mv_results, output_dir):
-    """Create multivariate coefficient plot"""
-    if mv_results is None:
-        return
-    
-    output_path = Path(output_dir)
-    coefficients = mv_results['logistic_regression']['coefficients']
-    
-    plt.figure(figsize=(10, max(6, len(coefficients) * 0.4)))
-    colors = ['#c85450' if coef > 0 else '#5a8fc4' for coef in coefficients['coefficient']]
-    
-    plt.barh(range(len(coefficients)), coefficients['coefficient'], color=colors, alpha=0.7, edgecolor='black')
-    plt.axvline(x=0, color='black', linestyle='--', alpha=0.7)
-    
-    plt.yticks(range(len(coefficients)), [f"Cluster {int(cid)}" for cid in coefficients['cluster_id']])
-    plt.xlabel('Coefficient')
-    plt.title(f'Multivariate Analysis (AUC: {mv_results["logistic_regression"]["auc_score"]:.3f})')
-    plt.grid(True, alpha=0.3, axis='x')
-    
-    plt.tight_layout()
-    plt.savefig(output_path / 'multivariate_coefficients.png', dpi=150, bbox_inches='tight')
-    plt.close()
+# DEPRECATED: Logistic regression visualization no longer used
+# def create_multivariate_visualizations(mv_results, output_dir):
+#     """Create multivariate coefficient plot (DEPRECATED)"""
+#     if mv_results is None:
+#         return
+#     
+#     output_path = Path(output_dir)
+#     output_path.mkdir(parents=True, exist_ok=True)  # Ensure directory exists
+#     coefficients = mv_results['logistic_regression']['coefficients']
+#     
+#     plt.figure(figsize=(10, max(6, len(coefficients) * 0.4)))
+#     colors = ['#c85450' if coef > 0 else '#5a8fc4' for coef in coefficients['coefficient']]
+#     
+#     plt.barh(range(len(coefficients)), coefficients['coefficient'], color=colors, alpha=0.7, edgecolor='black')
+#     plt.axvline(x=0, color='black', linestyle='--', alpha=0.7)
+#     
+#     plt.yticks(range(len(coefficients)), [f"Cluster {int(cid)}" for cid in coefficients['cluster_id']])
+#     plt.xlabel('Coefficient')
+#     plt.title(f'Multivariate Analysis (AUC: {mv_results["logistic_regression"]["auc_score"]:.3f})')
+#     plt.grid(True, alpha=0.3, axis='x')
+#     
+#     plt.tight_layout()
+#     plt.savefig(output_path / 'multivariate_coefficients.png', dpi=150, bbox_inches='tight')
+#     plt.close()
 
 # ============================================================================
 # CLUSTER SHOWCASE GENERATION
@@ -2008,13 +2015,13 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sh
             }
         }
     
-    # Multivariate
+    # Multivariate (now using XGBoost/SHAP only, no more simple logistic regression)
     multivariate_summary = {}
-    if multivariate_results is not None:
-        multivariate_results['logistic_regression']['coefficients'].to_csv(output_path / 'multivariate_coefficients.csv', index=False)
+    if shap_results is not None:
         multivariate_summary = {
-            'auc': float(multivariate_results['logistic_regression']['auc_score']),
-            'n_clusters': len(multivariate_results['large_clusters'])
+            'xgboost_auc': float(shap_results.get('auc_score', 0.0)),
+            'model_saved': shap_results.get('model_saved', False),
+            'model_path': shap_results.get('model_save_path', 'N/A')
         }
     
     # Crosstab
@@ -2109,8 +2116,8 @@ def main():
         univariate_results = perform_univariate_analysis(df, args.alpha, args.min_cluster_size_univariate, args.fisher_threshold)
     
     if args.multivariate:
-        multivariate_results = perform_multivariate_analysis(df, args.min_cluster_size_multivariate, args.alpha)
-        create_multivariate_visualizations(multivariate_results, args.output_dir)
+        # Only use XGBoost with SHAP (skip simple logistic regression)
+        print("\nMultivariate analysis: XGBoost with SHAP")
         shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials)
         
         # Compare univariate vs SHAP if both analyses were performed
@@ -2121,6 +2128,9 @@ def main():
                 shap_results['X_slides'],
                 args.output_dir
             )
+        
+        # Set multivariate_results to None since we're not using logistic regression anymore
+        multivariate_results = None
     
     # Create visualizations with filtered clusters (top by odds ratio)
     crosstab_data = create_proportion_plot(df, args.output_dir, univariate_results, top_n=args.top_n_heatmaps)
