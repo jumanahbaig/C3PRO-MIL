@@ -4,7 +4,6 @@ Diagnosis Statistics Analysis
 
 Performs comprehensive statistical analysis of cluster-diagnosis associations using global clustering results.
 Includes univariate and multivariate analysis with SHAP interpretability and Optuna optimization.
-Generates elegant A4-format showcase images for top diagnostically-associated clusters.
 
 Features:
     • Adaptive statistical testing: Fisher's exact test for small clusters, Chi² test for large clusters
@@ -15,10 +14,9 @@ Features:
     • Monte Carlo cross-validation with detailed performance metrics (AUC, Precision, Recall, F1)
     • Univariate vs SHAP comparison: Identify redundant clusters
     • Cluster correlation matrix: Detect morphological redundancy
-    • High-quality A4 cluster showcases for publication
 
 Usage:
-    # Full analysis with cluster showcases (train new model)
+    # Full analysis (train new model with 100 Monte Carlo iterations)
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
@@ -27,24 +25,21 @@ Usage:
         --min-cluster-size-multivariate 1000 \
         --fisher-threshold 500 \
         --optuna-trials 150 \
-        --tiles-dir cluster_samples \
-        --top-n-showcases 10
+        --monte-carlo-iterations 100
     
     # Use existing model (skip optimization)
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
         --univariate --multivariate \
-        --load-model previous_results/slide_level_model.joblib \
-        --tiles-dir cluster_samples
+        --load-model previous_results/slide_level_model.joblib
     
-    # Univariate analysis only with showcases
+    # Univariate analysis only
     python 08_diagnosis_stats.py \
         --clustering-results global_clustering_results/final_clusters.csv \
         --output-dir diagnosis_stats_results \
         --univariate \
-        --fisher-threshold 500 \
-        --tiles-dir cluster_samples
+        --fisher-threshold 500
 """
 
 import numpy as np
@@ -58,7 +53,6 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import warnings
 from collections import defaultdict
-from PIL import Image, ImageDraw, ImageFont
 
 warnings.filterwarnings("ignore")
 
@@ -388,12 +382,16 @@ def optuna_objective_for_split(trial, X_train, y_train, X_test, y_test, use_gpu=
 
 def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[1.0, 0.75, 0.5], 
                                n_iterations=10, n_trials_per_ratio=20):
-    """Monte Carlo Cross-Validation with Optuna optimization"""
+    """Monte Carlo Cross-Validation with Optuna optimization
+    
+    Standard practice from literature: 100 iterations for robust validation
+    """
     if not OPTUNA_AVAILABLE:
         return None
     
     print(f"\nMonte Carlo CV with Optuna")
     print(f"Ratios: {[f'{r*100:.0f}%' for r in training_ratios]}, Iterations: {n_iterations}, Trials: {n_trials_per_ratio}")
+    print(f"Total iterations: {len(training_ratios) * n_iterations}, Total models: {len(training_ratios) * n_iterations * n_trials_per_ratio}")
     
     gpu_info = check_gpu_availability()
     use_gpu = gpu_info['xgboost_gpu_support']
@@ -848,13 +846,14 @@ def analyze_cluster_redundancy(X_slides, shap_values, output_dir, threshold=0.7)
     
     return redundant_df
 
-def perform_shap_analysis(df, output_dir, n_trials=50, load_model_path=None):
+def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10, load_model_path=None):
     """Perform SHAP analysis with Optuna-optimized model or load existing model
     
     Args:
         df: DataFrame with clustering results
         output_dir: Output directory
         n_trials: Number of Optuna trials (ignored if load_model_path is provided)
+        monte_carlo_iterations: Number of Monte Carlo iterations (default: 10, literature: 100)
         load_model_path: Path to existing .joblib model to load (skip optimization)
     """
     if not SHAP_AVAILABLE:
@@ -903,7 +902,7 @@ def perform_shap_analysis(df, output_dir, n_trials=50, load_model_path=None):
         monte_carlo_results = monte_carlo_cv_with_optuna(
             X_slides, y_slides, output_dir,
             training_ratios=[1.0, 0.75, 0.5],
-            n_iterations=10,
+            n_iterations=monte_carlo_iterations,
             n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20
         )
         
@@ -1658,405 +1657,6 @@ def create_diagnostic_composition_heatmap(df, output_dir, univariate_results=Non
 #     plt.savefig(output_path / 'multivariate_coefficients.png', dpi=150, bbox_inches='tight')
 #     plt.close()
 
-# ============================================================================
-# CLUSTER SHOWCASE GENERATION
-# ============================================================================
-
-def generate_cluster_showcases(df, univariate_results, tiles_dir, output_dir, top_n=10, n_tiles=100):
-    """Generate elegant A4 showcase images for top diagnostically-associated clusters
-    
-    Args:
-        df: DataFrame with clustering results
-        univariate_results: Univariate analysis results
-        tiles_dir: Directory containing tile images
-        output_dir: Output directory
-        top_n: Number of top clusters to showcase (default: 10)
-        n_tiles: Number of tiles per cluster (default: 100)
-    """
-    if univariate_results is None or tiles_dir is None:
-        return
-    
-    print(f"\nGenerating cluster showcases (top {top_n} clusters, {n_tiles} tiles each)")
-    
-    tiles_path = Path(tiles_dir)
-    if not tiles_path.exists():
-        print(f"Warning: Tiles directory not found: {tiles_dir}")
-        return
-    
-    output_path = Path(output_dir) / 'cluster_showcases'
-    output_path.mkdir(parents=True, exist_ok=True)
-    
-    # Get top N clusters by odds ratio (strongest effect size)
-    top_clusters = univariate_results.nlargest(top_n, 'odds_ratio')
-    
-    print(f"Generating showcases for top {len(top_clusters)} clusters (by odds ratio)")
-    
-    # A4 dimensions at 300 DPI (high quality print)
-    A4_WIDTH, A4_HEIGHT = 2480, 3508
-    MARGIN = 150
-    HEADER_HEIGHT = 400
-    
-    # Load fonts with much larger sizes for better readability
-    try:
-        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 180)
-        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 100)
-        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 80)
-        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 110)
-    except:
-        font_title = font_stats = font_label = font_bold = ImageFont.load_default()
-    
-    for idx, row in top_clusters.iterrows():
-        cluster_id = int(row['global_cluster_id'])
-        cluster_dir = tiles_path / f"cluster_{cluster_id:03d}"
-        
-        if not cluster_dir.exists():
-            print(f"  Skipping cluster {cluster_id} (directory not found)")
-            continue
-        
-        # Load tile images (sample randomly for diversity)
-        all_tile_files = sorted(cluster_dir.glob('*.jpg'))
-        
-        if len(all_tile_files) > n_tiles:
-            import random
-            random.seed(42)
-            tile_files = random.sample(all_tile_files, n_tiles)
-        else:
-            tile_files = all_tile_files
-        
-        if not tile_files:
-            print(f"  Skipping cluster {cluster_id} (no tiles found)")
-            continue
-        
-        print(f"  Cluster {cluster_id} (OR: {row['odds_ratio']:.2f}): {len(tile_files)} tiles")
-        
-        # Create A4 canvas with subtle background
-        canvas = Image.new('RGB', (A4_WIDTH, A4_HEIGHT), '#f8f9fa')
-        draw = ImageDraw.Draw(canvas)
-        
-        # Add colored header bar
-        header_color = '#2c3e50'  # Dark blue-gray
-        draw.rectangle([0, 0, A4_WIDTH, HEADER_HEIGHT], fill=header_color)
-        
-        # Title with white text on colored background
-        title = f"Cluster {cluster_id}"
-        title_bbox = draw.textbbox((0, 0), title, font=font_title)
-        title_width = title_bbox[2] - title_bbox[0]
-        draw.text(((A4_WIDTH - title_width) // 2, MARGIN//2), 
-                 title, fill='white', font=font_title)
-        
-        # Odds ratio badge (gold/orange for high OR, blue for low OR)
-        enriched_in = row['enriched_in']
-        badge_color = '#e74c3c' if enriched_in == 'cancer' else '#3498db'  # Red for cancer, blue for no-cancer
-        
-        or_text = f"OR: {row['odds_ratio']:.2f} (95% CI: {row['ci_lower']:.2f}-{row['ci_upper']:.2f})"
-        or_bbox = draw.textbbox((0, 0), or_text, font=font_bold)
-        or_width = or_bbox[2] - or_bbox[0]
-        
-        badge_x = (A4_WIDTH - or_width) // 2 - 40
-        badge_y = MARGIN//2 + 140
-        badge_width = or_width + 80
-        badge_height = 90
-        
-        draw.rounded_rectangle(
-            [badge_x, badge_y, badge_x + badge_width, badge_y + badge_height],
-            radius=20, fill=badge_color, outline='white', width=4
-        )
-        draw.text((badge_x + 40, badge_y + 15), or_text, fill='white', font=font_bold)
-        
-        # Cluster statistics (below header)
-        stats_y = HEADER_HEIGHT + 60
-        cluster_data = df[df['global_cluster_id'] == cluster_id]
-        n_tiles_total = len(cluster_data)
-        n_cancer = (cluster_data['diagnostic_category'] == 'cancer').sum()
-        n_no_cancer = (cluster_data['diagnostic_category'] == 'no_cancer').sum()
-        cancer_prop = n_cancer / n_tiles_total if n_tiles_total > 0 else 0
-        
-        # Color-coded statistics with bullets
-        stats_lines = [
-            (f"Enriched in: {enriched_in.upper()}", badge_color),
-            (f"Total tiles in cluster: {n_tiles_total:,}", '#34495e'),
-            (f"Cancer tiles: {n_cancer:,} ({cancer_prop*100:.1f}%)", '#e74c3c'),
-            (f"No cancer tiles: {n_no_cancer:,} ({(1-cancer_prop)*100:.1f}%)", '#3498db'),
-            (f"FDR p-value: {row['p_fdr']:.2e}", '#95a5a6'),
-            (f"Showing: {len(tile_files)} representative samples", '#27ae60')
-        ]
-        
-        for i, (line, color) in enumerate(stats_lines):
-            # Draw colored bullet point
-            bullet_y = stats_y + i * 75 + 25
-            draw.ellipse([MARGIN, bullet_y, MARGIN + 30, bullet_y + 30], fill=color)
-            # Draw text
-            draw.text((MARGIN + 50, stats_y + i * 75), line, fill='#2c3e50', font=font_stats)
-        
-        # Grid layout for tiles (10×10 grid for up to 100 tiles)
-        content_top = stats_y + len(stats_lines) * 75 + 60
-        content_height = A4_HEIGHT - content_top - MARGIN - 80
-        content_width = A4_WIDTH - 2 * MARGIN
-        
-        # Calculate grid dimensions (10×10 for 100 tiles)
-        n_tiles_actual = len(tile_files)
-        cols = 10
-        rows = int(np.ceil(n_tiles_actual / cols))
-        
-        # Spacing and tile size calculation
-        spacing = 15
-        tile_width = (content_width - (cols - 1) * spacing) // cols
-        tile_height = (content_height - (rows - 1) * spacing) // rows
-        tile_size = min(tile_width, tile_height)
-        
-        # Center the grid horizontally
-        grid_width = cols * tile_size + (cols - 1) * spacing
-        grid_start_x = (A4_WIDTH - grid_width) // 2
-        
-        # Place tiles in grid with subtle shadows
-        for tile_idx, tile_file in enumerate(tile_files):
-            try:
-                tile_img = Image.open(tile_file)
-                tile_img = tile_img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
-                
-                col = tile_idx % cols
-                row_idx = tile_idx // cols
-                
-                x = grid_start_x + col * (tile_size + spacing)
-                y = content_top + row_idx * (tile_size + spacing)
-                
-                # Add subtle shadow effect
-                shadow_offset = 3
-                draw.rectangle(
-                    [x + shadow_offset, y + shadow_offset, 
-                     x + tile_size + shadow_offset, y + tile_size + shadow_offset],
-                    fill='#cccccc'
-                )
-                
-                # Paste tile
-                canvas.paste(tile_img, (x, y))
-                
-                # Add clean border
-                draw.rectangle([x, y, x + tile_size, y + tile_size], 
-                             outline='#34495e', width=3)
-                
-            except Exception as e:
-                print(f"    Warning: Failed to load {tile_file.name}: {e}")
-                continue
-        
-        # Add footer with metadata
-        footer_y = A4_HEIGHT - MARGIN + 10
-        footer_text = f"Generated: {time.strftime('%Y-%m-%d %H:%M')} | Ranked by Odds Ratio | {len(tile_files)}/{n_tiles} tiles shown"
-        footer_bbox = draw.textbbox((0, 0), footer_text, font=font_label)
-        footer_width = footer_bbox[2] - footer_bbox[0]
-        draw.text(((A4_WIDTH - footer_width) // 2, footer_y), 
-                 footer_text, fill='#7f8c8d', font=font_label)
-        
-        # Save with high quality
-        output_file = output_path / f"cluster_{cluster_id:03d}_OR_{row['odds_ratio']:.2f}.png"
-        canvas.save(output_file, 'PNG', dpi=(300, 300), quality=95)
-    
-    print(f"Showcases saved to: {output_path}")
-
-def generate_shap_cluster_showcases(df, shap_results, tiles_dir, output_dir, top_n=15, n_tiles=100):
-    """Generate elegant A4 showcase images for top SHAP-important clusters
-    
-    Args:
-        df: DataFrame with clustering results
-        shap_results: SHAP analysis results dict
-        tiles_dir: Directory containing tile images
-        output_dir: Output directory for showcases
-        top_n: Number of top clusters to visualize (default: 15)
-        n_tiles: Number of tiles per cluster (default: 100)
-    """
-    if shap_results is None or tiles_dir is None:
-        return
-    
-    if 'shap_values' not in shap_results or 'X_slides' not in shap_results:
-        print("Warning: SHAP values not available for showcase generation")
-        return
-    
-    print(f"\nGenerating SHAP cluster showcases (top {top_n} clusters, {n_tiles} tiles each)")
-    
-    tiles_path = Path(tiles_dir)
-    if not tiles_path.exists():
-        print(f"Warning: Tiles directory not found: {tiles_dir}")
-        return
-    
-    output_path = Path(output_dir) / 'shap_cluster_showcases'
-    output_path.mkdir(parents=True, exist_ok=True)
-    
-    # Calculate mean absolute SHAP values for each cluster
-    shap_values = shap_results['shap_values']
-    feature_names = shap_results['X_slides'].columns
-    mean_abs_shap = np.abs(shap_values.values).mean(axis=0)
-    
-    # Get top N clusters by SHAP importance
-    top_cluster_indices = np.argsort(mean_abs_shap)[::-1][:top_n]
-    top_clusters = []
-    
-    for idx in top_cluster_indices:
-        cluster_name = feature_names[idx]
-        # Extract cluster ID from "Cluster_X" format
-        cluster_id = int(cluster_name.split('_')[1])
-        shap_importance = mean_abs_shap[idx]
-        top_clusters.append((cluster_id, shap_importance))
-    
-    print(f"Top {len(top_clusters)} SHAP-important clusters identified")
-    
-    # A4 dimensions at 300 DPI (high quality print)
-    A4_WIDTH, A4_HEIGHT = 2480, 3508
-    MARGIN = 150
-    HEADER_HEIGHT = 400
-    
-    # Load fonts with much larger sizes for better readability
-    try:
-        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 180)  # Much larger
-        font_stats = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 100)   # Much larger
-        font_label = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 80)   # Much larger
-        font_bold = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 110)    # Much larger
-    except:
-        font_title = font_stats = font_label = font_bold = ImageFont.load_default()
-    
-    for cluster_id, shap_importance in top_clusters:
-        cluster_dir = tiles_path / f"cluster_{cluster_id:03d}"
-        
-        if not cluster_dir.exists():
-            print(f"  Skipping cluster {cluster_id} (directory not found)")
-            continue
-        
-        # Load tile images (sample randomly to get diverse representation)
-        all_tile_files = sorted(cluster_dir.glob('*.jpg'))
-        
-        # Random sampling for diversity
-        if len(all_tile_files) > n_tiles:
-            import random
-            random.seed(42)
-            tile_files = random.sample(all_tile_files, n_tiles)
-        else:
-            tile_files = all_tile_files
-        
-        if not tile_files:
-            print(f"  Skipping cluster {cluster_id} (no tiles found)")
-            continue
-        
-        print(f"  Cluster {cluster_id} (SHAP: {shap_importance:.4f}): {len(tile_files)} tiles")
-        
-        # Create A4 canvas with subtle gradient background
-        canvas = Image.new('RGB', (A4_WIDTH, A4_HEIGHT), '#f8f9fa')
-        draw = ImageDraw.Draw(canvas)
-        
-        # Add colored header bar for visual appeal
-        header_color = '#2c3e50'  # Dark blue-gray
-        draw.rectangle([0, 0, A4_WIDTH, HEADER_HEIGHT], fill=header_color)
-        
-        # Title with white text on colored background
-        title = f"Cluster {cluster_id}"
-        # Center the title
-        title_bbox = draw.textbbox((0, 0), title, font=font_title)
-        title_width = title_bbox[2] - title_bbox[0]
-        draw.text(((A4_WIDTH - title_width) // 2, MARGIN//2), 
-                 title, fill='white', font=font_title)
-        
-        # SHAP importance badge (prominent display)
-        shap_text = f"SHAP Importance: {shap_importance:.4f}"
-        shap_bbox = draw.textbbox((0, 0), shap_text, font=font_bold)
-        shap_width = shap_bbox[2] - shap_bbox[0]
-        
-        # Yellow/gold badge for SHAP score
-        badge_x = (A4_WIDTH - shap_width) // 2 - 40
-        badge_y = MARGIN//2 + 140
-        badge_width = shap_width + 80
-        badge_height = 90
-        
-        draw.rounded_rectangle(
-            [badge_x, badge_y, badge_x + badge_width, badge_y + badge_height],
-            radius=20, fill='#f39c12', outline='#e67e22', width=4
-        )
-        draw.text((badge_x + 40, badge_y + 15), shap_text, fill='white', font=font_bold)
-        
-        # Cluster statistics (below header, on white background)
-        stats_y = HEADER_HEIGHT + 60
-        cluster_data = df[df['global_cluster_id'] == cluster_id]
-        n_tiles_total = len(cluster_data)
-        n_cancer = (cluster_data['diagnostic_category'] == 'cancer').sum()
-        n_no_cancer = (cluster_data['diagnostic_category'] == 'no_cancer').sum()
-        cancer_prop = n_cancer / n_tiles_total if n_tiles_total > 0 else 0
-        
-        # Color-coded statistics with icons
-        stats_lines = [
-            (f"Total tiles in cluster: {n_tiles_total:,}", '#34495e'),
-            (f"Cancer tiles: {n_cancer:,} ({cancer_prop*100:.1f}%)", '#e74c3c'),
-            (f"No cancer tiles: {n_no_cancer:,} ({(1-cancer_prop)*100:.1f}%)", '#3498db'),
-            (f"Showing: {len(tile_files)} representative samples", '#27ae60')
-        ]
-        
-        for i, (line, color) in enumerate(stats_lines):
-            # Draw colored bullet point
-            bullet_y = stats_y + i * 75 + 25
-            draw.ellipse([MARGIN, bullet_y, MARGIN + 30, bullet_y + 30], fill=color)
-            # Draw text
-            draw.text((MARGIN + 50, stats_y + i * 75), line, fill='#2c3e50', font=font_stats)
-        
-        # Grid layout for tiles (10x10 grid for 100 tiles)
-        content_top = stats_y + len(stats_lines) * 75 + 60
-        content_height = A4_HEIGHT - content_top - MARGIN - 80
-        content_width = A4_WIDTH - 2 * MARGIN
-        
-        # Calculate grid dimensions (10x10 for 100 tiles)
-        n_tiles_actual = len(tile_files)
-        cols = 10
-        rows = int(np.ceil(n_tiles_actual / cols))
-        
-        # Spacing and tile size calculation
-        spacing = 15
-        tile_width = (content_width - (cols - 1) * spacing) // cols
-        tile_height = (content_height - (rows - 1) * spacing) // rows
-        tile_size = min(tile_width, tile_height)
-        
-        # Center the grid horizontally
-        grid_width = cols * tile_size + (cols - 1) * spacing
-        grid_start_x = (A4_WIDTH - grid_width) // 2
-        
-        # Place tiles in grid with subtle shadows
-        for tile_idx, tile_file in enumerate(tile_files):
-            try:
-                tile_img = Image.open(tile_file)
-                tile_img = tile_img.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
-                
-                col = tile_idx % cols
-                row_idx = tile_idx // cols
-                
-                x = grid_start_x + col * (tile_size + spacing)
-                y = content_top + row_idx * (tile_size + spacing)
-                
-                # Add subtle shadow effect
-                shadow_offset = 3
-                draw.rectangle(
-                    [x + shadow_offset, y + shadow_offset, 
-                     x + tile_size + shadow_offset, y + tile_size + shadow_offset],
-                    fill='#cccccc'
-                )
-                
-                # Paste tile
-                canvas.paste(tile_img, (x, y))
-                
-                # Add clean border
-                draw.rectangle([x, y, x + tile_size, y + tile_size], 
-                             outline='#34495e', width=3)
-                
-            except Exception as e:
-                print(f"    Warning: Failed to load {tile_file.name}: {e}")
-                continue
-        
-        # Add footer with sample info
-        footer_y = A4_HEIGHT - MARGIN + 10
-        footer_text = f"Generated: {time.strftime('%Y-%m-%d %H:%M')} | Ranked by SHAP absolute importance | {len(tile_files)}/{n_tiles} tiles shown"
-        footer_bbox = draw.textbbox((0, 0), footer_text, font=font_label)
-        footer_width = footer_bbox[2] - footer_bbox[0]
-        draw.text(((A4_WIDTH - footer_width) // 2, footer_y), 
-                 footer_text, fill='#7f8c8d', font=font_label)
-        
-        # Save with high quality
-        output_file = output_path / f"cluster_{cluster_id:03d}_shap_{shap_importance:.4f}.png"
-        canvas.save(output_file, 'PNG', dpi=(300, 300), quality=95)
-    
-    print(f"SHAP showcases saved to: {output_path}")
 
 # ============================================================================
 # RESULTS SAVING
@@ -2141,21 +1741,6 @@ def save_results(df, univariate_results, multivariate_results, crosstab_data, sh
     with open(output_path / 'analysis_metadata.json', 'w') as f:
         json.dump(metadata, f, indent=2)
     
-    # Check for cluster showcases
-    showcase_dir = output_path / 'cluster_showcases'
-    if showcase_dir.exists():
-        n_showcases = len(list(showcase_dir.glob('*.png')))
-        if n_showcases > 0:
-            print(f"\nCluster showcases (univariate): {n_showcases} A4 images in cluster_showcases/")
-    
-    # Check for SHAP cluster showcases
-    shap_showcase_dir = output_path / 'shap_cluster_showcases'
-    if shap_showcase_dir.exists():
-        n_shap_showcases = len(list(shap_showcase_dir.glob('*.png')))
-        if n_shap_showcases > 0:
-            print(f"SHAP cluster showcases (multivariate): {n_shap_showcases} A4 images in shap_cluster_showcases/")
-            print(f"  ↳ Top 15 clusters by SHAP importance, 100 tiles each, 10×10 grid")
-    
     print(f"\nCompleted: {output_dir}")
 
 # ============================================================================
@@ -2172,9 +1757,8 @@ def main():
     parser.add_argument('--min-cluster-size-univariate', type=int, default=100, help='Min cluster size for univariate')
     parser.add_argument('--min-cluster-size-multivariate', type=int, default=1000, help='Min cluster size for multivariate')
     parser.add_argument('--fisher-threshold', type=int, default=500, help='Switch to Chi² test above this cluster size (default: 500)')
-    parser.add_argument('--optuna-trials', type=int, default=50, help='Number of Optuna trials')
-    parser.add_argument('--tiles-dir', default=None, help='Directory containing sampled cluster tiles (from script 11)')
-    parser.add_argument('--top-n-showcases', type=int, default=10, help='Number of top clusters to showcase (default: 10)')
+    parser.add_argument('--optuna-trials', type=int, default=50, help='Number of Optuna trials per training ratio')
+    parser.add_argument('--monte-carlo-iterations', type=int, default=10, help='Number of Monte Carlo iterations (literature standard: 100)')
     parser.add_argument('--top-n-heatmaps', type=int, default=20, help='Number of top clusters in heatmaps by odds ratio (default: 20)')
     parser.add_argument('--load-model', default=None, help='Path to existing .joblib model to load (skip optimization)')
     
@@ -2206,7 +1790,7 @@ def main():
     if args.multivariate:
         # Only use XGBoost with SHAP (skip simple logistic regression)
         print("\nMultivariate analysis: XGBoost with SHAP")
-        shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials, args.load_model)
+        shap_results = perform_shap_analysis(df, args.output_dir, args.optuna_trials, args.monte_carlo_iterations, args.load_model)
         
         # Compare univariate vs SHAP if both analyses were performed
         if args.univariate and univariate_results is not None and shap_results is not None:
@@ -2229,14 +1813,6 @@ def main():
     create_slide_diversity_histogram(slide_diversity, args.output_dir, univariate_results, top_n=50)
     create_slide_diversity_violin_plot(slide_diversity, args.output_dir)
     create_cluster_size_distribution_histogram(slide_diversity, args.output_dir)
-    
-    # Generate cluster showcases if tiles directory provided
-    if args.tiles_dir and args.univariate and univariate_results is not None:
-        generate_cluster_showcases(df, univariate_results, args.tiles_dir, args.output_dir, args.top_n_showcases, n_tiles=100)
-    
-    # Generate SHAP cluster showcases for multivariate analysis
-    if args.tiles_dir and args.multivariate and shap_results is not None:
-        generate_shap_cluster_showcases(df, shap_results, args.tiles_dir, args.output_dir, top_n=15, n_tiles=100)
     
     save_results(df, univariate_results, multivariate_results, crosstab_data, shap_results, slide_diversity, args.output_dir, args)
 
