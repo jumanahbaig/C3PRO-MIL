@@ -702,14 +702,25 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
     # ========================================================================
     
     print(f"\nApplying Occam's Razor...")
-    print(f"Strategy: Among elite trials (top {100-top_percentile}%), find the simplest model")
-    print(f"         Sort by: 1) max_depth (ascending), 2) n_estimators (ascending)")
+    print(f"Strategy: Find simplest model that achieves 'good enough' performance")
+    print(f"         'Good enough' = median AUC of elite trials (avoids overfitting)")
     
-    # Sort elite trials by complexity (simplest first)
-    simplest_elite = elite_trials.sort_values(
-        by=['max_depth', 'n_estimators', 'auc'],
-        ascending=[True, True, False]  # Simplest first, then highest AUC as tiebreaker
+    # Define "good enough" as median of elite trials (robust target)
+    good_enough_auc = elite_trials['auc'].median()
+    print(f"         Target AUC (median of elite): {good_enough_auc:.5f}")
+    
+    # Filter to models that meet the "good enough" threshold
+    good_enough_trials = elite_trials[elite_trials['auc'] >= good_enough_auc].copy()
+    print(f"         {len(good_enough_trials)} trials meet this threshold")
+    
+    # Among "good enough" models, find the SIMPLEST
+    # Sort ONLY by complexity (ignore AUC - we already filtered for performance)
+    simplest_elite = good_enough_trials.sort_values(
+        by=['max_depth', 'n_estimators'],
+        ascending=[True, True]  # Simplest first, no AUC tiebreaker
     ).iloc[0]
+    
+    print(f"         Selected model AUC: {simplest_elite['auc']:.5f} (not necessarily maximum)")
     
     # Extract recommended parameters from the simplest elite model
     param_names = ['n_estimators', 'learning_rate', 'max_depth', 'subsample', 
@@ -722,9 +733,11 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
         recommended_params[param] = int(recommended_params[param])
     
     print(f"\n{'='*80}")
-    print(f"SELECTED MODEL: Simplest among elite (AUC >= {auc_threshold:.4f})")
+    print(f"SELECTED MODEL: Simplest among 'good enough' performers")
     print(f"{'='*80}")
-    print(f"  AUC: {simplest_elite['auc']:.5f}")
+    print(f"  Elite threshold: AUC >= {auc_threshold:.4f}")
+    print(f"  'Good enough' target: AUC >= {good_enough_auc:.5f} (median of elite)")
+    print(f"  Selected model AUC: {simplest_elite['auc']:.5f}")
     print(f"  Training ratio: {simplest_elite['training_ratio']}")
     print(f"  Iteration: {simplest_elite['iteration']}")
     print(f"\n  Hyperparameters:")
@@ -839,15 +852,19 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
     print(f"{'='*80}")
     print(f"When {len(elite_trials)} models ({len(elite_trials)/len(successful_trials)*100:.1f}%) achieve AUC >= {auc_threshold:.3f},")
     print(f"the problem is 'saturated' - most hyperparameters work well.")
-    print(f"\nIn this case, we choose the SIMPLEST model that is 'good enough':")
+    print(f"\nStep 1: Define 'good enough' performance")
+    print(f"  • Target: Median AUC of elite = {good_enough_auc:.5f}")
+    print(f"  • Rationale: Avoids chasing perfect scores (likely overfit)")
+    print(f"\nStep 2: Find SIMPLEST model that meets target")
     print(f"  • Lowest max_depth = {recommended_params['max_depth']} (simplest trees)")
     print(f"  • Lowest n_estimators = {recommended_params['n_estimators']} (fewest trees)")
-    print(f"  • This model still achieves AUC = {simplest_elite['auc']:.5f}")
+    print(f"  • Achieved AUC = {simplest_elite['auc']:.5f}")
     print(f"\nThis approach:")
-    print(f"  ✓ Avoids overfitting (simpler models generalize better)")
+    print(f"  ✓ Avoids overfitting (targets median, not maximum)")
+    print(f"  ✓ Prioritizes simplicity over marginal gains")
     print(f"  ✓ Faster training and inference")
     print(f"  ✓ More interpretable (fewer, shallower trees)")
-    print(f"  ✓ Captures the pathognomonic features without noise")
+    print(f"  ✓ Better generalization to new data")
     print(f"{'='*80}\n")
     
     # Save recommendations
@@ -874,11 +891,14 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
             'iteration': int(simplest_elite['iteration']),
             'trial_number': int(simplest_elite['trial_number'])
         },
-        'selection_method': 'occams_razor',
-        'rationale': 'Simplest model among elite performers (top 10% by AUC)',
+        'selection_method': 'occams_razor_median_target',
+        'rationale': 'Simplest model that achieves median AUC of elite performers',
         'elite_threshold': float(auc_threshold),
+        'good_enough_threshold': float(good_enough_auc),
         'n_elite_trials': int(len(elite_trials)),
-        'n_total_trials': int(len(successful_trials))
+        'n_good_enough_trials': int(len(good_enough_trials)),
+        'n_total_trials': int(len(successful_trials)),
+        'note': 'Targets median AUC (not maximum) to avoid overfitting'
     }
     
     with open(output_path / 'recommended_params.json', 'w') as f:
@@ -892,7 +912,8 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
         'selected_model': simplest_elite,
         'elite_trials': elite_trials,
         'auc_threshold': auc_threshold,
-        'selection_method': 'occams_razor'
+        'good_enough_threshold': good_enough_auc,
+        'selection_method': 'occams_razor_median_target'
     }
 
 def analyze_param_frequency(best_params_list):
@@ -1274,9 +1295,9 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
             'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
             'optimized_with_optuna': True,
             'occams_razor_params': stable_params,
-            'selection_method': 'occams_razor',
-            'rationale': 'Simplest model (lowest max_depth, fewest n_estimators) among elite performers (top 10% by AUC)',
-            'note': 'When problem is "saturated" (many models achieve high AUC), choose simplest to avoid overfitting'
+            'selection_method': 'occams_razor_median_target',
+            'rationale': 'Simplest model that achieves median AUC of elite performers (not maximum)',
+            'note': 'Targets median performance to avoid overfitting, then selects simplest model meeting target'
         }
     }
     joblib.dump(model_data, model_save_path)
