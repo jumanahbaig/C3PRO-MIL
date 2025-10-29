@@ -385,6 +385,7 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
     """Monte Carlo Cross-Validation with Optuna optimization
     
     Standard practice from literature: 100 iterations for robust validation
+    Saves all trials for robust plateau analysis
     """
     if not OPTUNA_AVAILABLE:
         return None
@@ -402,6 +403,9 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
     best_model_global = None
     best_auc_global = 0.0
     colors = ['#DC143C', '#4169E1', '#2E8B57']
+    
+    # Store ALL trials for plateau analysis
+    all_trials_data = []
     
     plt.figure(figsize=(12, 10))
     plt.plot([0, 1], [0, 1], color='gray', linestyle='--', alpha=0.7, label='Random (AUC = 0.500)')
@@ -445,6 +449,18 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
                 study = optuna.create_study(direction='maximize', sampler=optuna.samplers.TPESampler(seed=42 + iteration))
                 study.optimize(lambda trial: optuna_objective_for_split(trial, X_train_iter, y_train_iter, X_test_iter, y_test_iter, use_gpu), 
                              n_trials=n_trials_per_ratio, show_progress_bar=False)
+                
+                # Save all trials for plateau analysis
+                for trial in study.trials:
+                    trial_data = {
+                        'training_ratio': ratio,
+                        'iteration': iteration,
+                        'trial_number': trial.number,
+                        'auc': trial.value if trial.value is not None else 0.0,
+                        'state': trial.state.name,
+                        **trial.params
+                    }
+                    all_trials_data.append(trial_data)
                 
                 # Train best model
                 best_params = study.best_params
@@ -634,10 +650,212 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
         }
         json.dump(json_results, f, indent=2)
     
-    return {'all_results': all_results, 'best_model': best_model_global, 'parameters': json_results['parameters']}
+    # Save all trials for plateau analysis
+    trials_df = pd.DataFrame(all_trials_data)
+    trials_df.to_csv(output_path / 'all_optuna_trials.csv', index=False)
+    print(f"\nSaved {len(trials_df)} trials to all_optuna_trials.csv for plateau analysis")
+    
+    return {
+        'all_results': all_results, 
+        'best_model': best_model_global, 
+        'parameters': json_results['parameters'],
+        'all_trials': trials_df
+    }
+
+def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile=90):
+    """Create visualizations to identify stable parameter plateaus
+    
+    This implements the "stable plateau" approach for robust hyperparameter selection.
+    Instead of picking the best model (likely overfit), we identify regions of the
+    hyperparameter space that consistently produce high performance.
+    
+    Args:
+        trials_df: DataFrame with all Optuna trials
+        output_dir: Output directory for plots
+        top_percentile: Only consider trials in this percentile (default: 90th = top 10%)
+    
+    Returns:
+        Dict with plateau analysis results and recommendations
+    """
+    print(f"\n{'='*80}")
+    print("PLATEAU ANALYSIS: Identifying Stable Hyperparameter Regions")
+    print(f"{'='*80}")
+    print(f"Total trials: {len(trials_df)}")
+    
+    output_path = Path(output_dir) / 'plateau_analysis'
+    output_path.mkdir(parents=True, exist_ok=True)
+    
+    # Filter to successful trials only
+    successful_trials = trials_df[trials_df['state'] == 'COMPLETE'].copy()
+    print(f"Successful trials: {len(successful_trials)}")
+    
+    # Define AUC threshold (top 10% by default)
+    auc_threshold = np.percentile(successful_trials['auc'], top_percentile)
+    top_trials = successful_trials[successful_trials['auc'] >= auc_threshold].copy()
+    print(f"\nTop {100-top_percentile}% threshold: AUC >= {auc_threshold:.4f}")
+    print(f"Trials in top region: {len(top_trials)} ({len(top_trials)/len(successful_trials)*100:.1f}%)")
+    print(f"AUC range in top region: [{top_trials['auc'].min():.4f}, {top_trials['auc'].max():.4f}]")
+    
+    # Hyperparameters to analyze
+    param_names = ['n_estimators', 'learning_rate', 'max_depth', 'subsample', 
+                   'colsample_bytree', 'reg_alpha', 'reg_lambda', 'gamma']
+    
+    plateau_recommendations = {}
+    
+    # 1. Slice plots for each parameter
+    print(f"\nGenerating slice plots to identify plateaus...")
+    
+    fig, axes = plt.subplots(4, 2, figsize=(16, 20))
+    axes = axes.flatten()
+    
+    for idx, param in enumerate(param_names):
+        ax = axes[idx]
+        
+        # Plot all trials (gray)
+        ax.scatter(successful_trials[param], successful_trials['auc'], 
+                  alpha=0.3, s=20, c='lightgray', label='All trials')
+        
+        # Plot top trials (colored by AUC)
+        scatter = ax.scatter(top_trials[param], top_trials['auc'],
+                           c=top_trials['auc'], cmap='viridis', 
+                           s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
+        
+        # Add colorbar
+        cbar = plt.colorbar(scatter, ax=ax)
+        cbar.set_label('AUC', rotation=270, labelpad=15)
+        
+        # Analyze plateau
+        param_values = top_trials[param].values
+        param_min, param_max = param_values.min(), param_values.max()
+        param_median = np.median(param_values)
+        param_q25, param_q75 = np.percentile(param_values, [25, 75])
+        
+        # Identify if parameter is integer or float
+        is_int = param in ['n_estimators', 'max_depth']
+        
+        # Recommendation: choose simpler/more regularized value
+        if param in ['n_estimators', 'max_depth']:
+            # For capacity params, choose lower end of plateau (more regularized)
+            recommended = int(param_q25) if is_int else param_q25
+        elif param in ['learning_rate']:
+            # For learning rate, choose middle of plateau
+            recommended = param_median
+        else:
+            # For other params, choose more regularized (lower for reg, higher for subsample/colsample)
+            if param in ['reg_alpha', 'reg_lambda', 'gamma']:
+                recommended = param_q25  # Lower regularization values (but still in plateau)
+            else:
+                recommended = param_q75  # Higher sampling values
+        
+        plateau_recommendations[param] = {
+            'recommended': recommended,
+            'plateau_range': (param_min, param_max),
+            'q25': param_q25,
+            'median': param_median,
+            'q75': param_q75
+        }
+        
+        # Add vertical lines for quartiles
+        ax.axvline(param_q25, color='orange', linestyle='--', alpha=0.7, linewidth=2, label=f'Q25: {param_q25:.4g}')
+        ax.axvline(param_median, color='red', linestyle='--', alpha=0.7, linewidth=2, label=f'Median: {param_median:.4g}')
+        ax.axvline(param_q75, color='green', linestyle='--', alpha=0.7, linewidth=2, label=f'Q75: {param_q75:.4g}')
+        ax.axvline(recommended, color='blue', linestyle='-', alpha=0.9, linewidth=3, label=f'★ Recommended: {recommended:.4g}')
+        
+        # Formatting
+        ax.set_xlabel(param, fontsize=12, fontweight='bold')
+        ax.set_ylabel('AUC', fontsize=12)
+        ax.set_title(f'{param} Plateau Analysis', fontsize=13, fontweight='bold')
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8, loc='best')
+        
+        # Log scale for learning_rate, reg_alpha, reg_lambda, gamma
+        if param in ['learning_rate', 'reg_alpha', 'reg_lambda', 'gamma']:
+            ax.set_xscale('log')
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'plateau_slice_plots.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"  ✓ Slice plots saved")
+    
+    # 2. Parameter importance (variance-based)
+    print(f"\nAnalyzing parameter importance...")
+    
+    param_importance = {}
+    for param in param_names:
+        # Correlation between parameter value and AUC in top trials
+        corr = np.abs(np.corrcoef(top_trials[param], top_trials['auc'])[0, 1])
+        param_importance[param] = corr
+    
+    # Sort by importance
+    sorted_params = sorted(param_importance.items(), key=lambda x: x[1], reverse=True)
+    
+    fig, ax = plt.subplots(figsize=(10, 6))
+    params_sorted = [p[0] for p in sorted_params]
+    importance_sorted = [p[1] for p in sorted_params]
+    
+    bars = ax.barh(params_sorted, importance_sorted, color='steelblue', alpha=0.7, edgecolor='black')
+    ax.set_xlabel('Absolute Correlation with AUC (in top trials)', fontsize=12)
+    ax.set_title('Hyperparameter Importance Analysis', fontsize=14, fontweight='bold')
+    ax.grid(True, alpha=0.3, axis='x')
+    
+    plt.tight_layout()
+    plt.savefig(output_path / 'parameter_importance.png', dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"  ✓ Importance plot saved")
+    
+    # 3. Print recommendations
+    print(f"\n{'='*80}")
+    print("RECOMMENDED HYPERPARAMETERS (from stable plateau)")
+    print(f"{'='*80}")
+    
+    recommended_params = {}
+    for param, info in plateau_recommendations.items():
+        rec_val = info['recommended']
+        if param in ['n_estimators', 'max_depth']:
+            rec_val = int(rec_val)
+        recommended_params[param] = rec_val
+        
+        print(f"{param:20s} = {rec_val:12.6g}  (plateau: [{info['plateau_range'][0]:.4g}, {info['plateau_range'][1]:.4g}])")
+    
+    print(f"\n{'='*80}")
+    print("RATIONALE: These values are chosen from the STABLE PLATEAU region,")
+    print("not the single best trial (which would be overfit).")
+    print(f"{'='*80}\n")
+    
+    # Save recommendations
+    recommendations_df = pd.DataFrame([
+        {
+            'parameter': param,
+            'recommended_value': recommended_params[param],
+            'plateau_min': info['plateau_range'][0],
+            'plateau_max': info['plateau_range'][1],
+            'q25': info['q25'],
+            'median': info['median'],
+            'q75': info['q75'],
+            'importance': param_importance[param]
+        }
+        for param, info in plateau_recommendations.items()
+    ])
+    recommendations_df = recommendations_df.sort_values('importance', ascending=False)
+    recommendations_df.to_csv(output_path / 'plateau_recommendations.csv', index=False)
+    
+    # Also save as JSON for easy loading
+    with open(output_path / 'recommended_params.json', 'w') as f:
+        json.dump(recommended_params, f, indent=2)
+    
+    print(f"Recommendations saved to: {output_path / 'plateau_recommendations.csv'}")
+    print(f"Parameters JSON saved to: {output_path / 'recommended_params.json'}")
+    
+    return {
+        'recommended_params': recommended_params,
+        'plateau_info': plateau_recommendations,
+        'param_importance': param_importance,
+        'top_trials': top_trials,
+        'auc_threshold': auc_threshold
+    }
 
 def analyze_param_frequency(best_params_list):
-    """Analyze parameter frequency"""
+    """Analyze parameter frequency (DEPRECATED - use plateau analysis instead)"""
     if not best_params_list:
         return {}
     
@@ -906,13 +1124,19 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
             n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20
         )
         
-        # Train final robust model
-        print("\nTraining final model")
+        # Perform plateau analysis to identify stable hyperparameters
+        print("\nPerforming plateau analysis...")
+        plateau_results = create_plateau_analysis_visualizations(
+            monte_carlo_results['all_trials'], 
+            output_dir,
+            top_percentile=90  # Top 10% of trials
+        )
         
-        stable_run_key = '100% training' if '100% training' in monte_carlo_results['all_results'] else list(monte_carlo_results['all_results'].keys())[0]
-        stable_run_info = monte_carlo_results['all_results'][stable_run_key]
-        stable_params = stable_run_info['best_params_frequency']['most_common_params']
-        stable_auc_score = stable_run_info['mean_auc']
+        # Train final robust model with plateau-based parameters
+        print("\nTraining final model with plateau-based hyperparameters")
+        
+        stable_params = plateau_results['recommended_params'].copy()
+        stable_auc_score = plateau_results['top_trials']['auc'].mean()
         
         stable_params.update({
             'objective': 'binary:logistic', 'eval_metric': 'logloss', 'random_state': 42,
@@ -924,7 +1148,7 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
         
         model = xgboost.XGBClassifier(**stable_params)
         model.fit(X_slides_pd, y_slides_pd)
-        print(f"Model trained (expected AUC: {stable_auc_score:.3f})")
+        print(f"Model trained with plateau params (expected AUC from plateau: {stable_auc_score:.3f})")
     
     # Compute SHAP values
     print("Computing SHAP values")
@@ -1007,11 +1231,14 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
             'model_params': model.get_params(),
             'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
             'optimized_with_optuna': True,
-            'optuna_best_params': stable_params
+            'plateau_based_params': stable_params,
+            'plateau_selection_method': 'stable_plateau_q25_regularization',
+            'note': 'Parameters chosen from stable plateau region (top 10% trials), not single best model to avoid overfitting'
         }
     }
     joblib.dump(model_data, model_save_path)
     print(f"Model saved: {model_save_path}")
+    print(f"  Method: Plateau-based hyperparameters (robust, anti-overfitting)")
     
     # Analyze cluster redundancy
     redundant_clusters = analyze_cluster_redundancy(X_slides_pd, shap_values, output_dir, threshold=0.7)
