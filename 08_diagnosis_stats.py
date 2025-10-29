@@ -663,11 +663,12 @@ def monte_carlo_cv_with_optuna(X_slides, y_slides, output_dir, training_ratios=[
     }
 
 def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile=90):
-    """Create visualizations to identify stable parameter plateaus
+    """Occam's Razor approach for robust hyperparameter selection
     
-    This implements the "stable plateau" approach for robust hyperparameter selection.
-    Instead of picking the best model (likely overfit), we identify regions of the
-    hyperparameter space that consistently produce high performance.
+    When the classification problem is "saturated" (many hyperparameters achieve 
+    excellent performance), we select the SIMPLEST model among the elite performers.
+    This follows Occam's Razor: the simplest model that is "good enough" will 
+    generalize best.
     
     Args:
         trials_df: DataFrame with all Optuna trials
@@ -678,7 +679,7 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
         Dict with plateau analysis results and recommendations
     """
     print(f"\n{'='*80}")
-    print("PLATEAU ANALYSIS: Identifying Stable Hyperparameter Regions")
+    print("OCCAM'S RAZOR: Selecting the Simplest High-Performing Model")
     print(f"{'='*80}")
     print(f"Total trials: {len(trials_df)}")
     
@@ -691,19 +692,51 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
     
     # Define AUC threshold (top 10% by default)
     auc_threshold = np.percentile(successful_trials['auc'], top_percentile)
-    top_trials = successful_trials[successful_trials['auc'] >= auc_threshold].copy()
+    elite_trials = successful_trials[successful_trials['auc'] >= auc_threshold].copy()
     print(f"\nTop {100-top_percentile}% threshold: AUC >= {auc_threshold:.4f}")
-    print(f"Trials in top region: {len(top_trials)} ({len(top_trials)/len(successful_trials)*100:.1f}%)")
-    print(f"AUC range in top region: [{top_trials['auc'].min():.4f}, {top_trials['auc'].max():.4f}]")
+    print(f"Elite trials: {len(elite_trials)} ({len(elite_trials)/len(successful_trials)*100:.1f}%)")
+    print(f"AUC range in elite: [{elite_trials['auc'].min():.4f}, {elite_trials['auc'].max():.4f}]")
     
-    # Hyperparameters to analyze
+    # ========================================================================
+    # OCCAM'S RAZOR SELECTION: Find the SIMPLEST model among elite performers
+    # ========================================================================
+    
+    print(f"\nApplying Occam's Razor...")
+    print(f"Strategy: Among elite trials (top {100-top_percentile}%), find the simplest model")
+    print(f"         Sort by: 1) max_depth (ascending), 2) n_estimators (ascending)")
+    
+    # Sort elite trials by complexity (simplest first)
+    simplest_elite = elite_trials.sort_values(
+        by=['max_depth', 'n_estimators', 'auc'],
+        ascending=[True, True, False]  # Simplest first, then highest AUC as tiebreaker
+    ).iloc[0]
+    
+    # Extract recommended parameters from the simplest elite model
     param_names = ['n_estimators', 'learning_rate', 'max_depth', 'subsample', 
                    'colsample_bytree', 'reg_alpha', 'reg_lambda', 'gamma']
     
-    plateau_recommendations = {}
+    recommended_params = {param: simplest_elite[param] for param in param_names}
     
-    # 1. Slice plots for each parameter
-    print(f"\nGenerating slice plots to identify plateaus...")
+    # Round integers
+    for param in ['n_estimators', 'max_depth']:
+        recommended_params[param] = int(recommended_params[param])
+    
+    print(f"\n{'='*80}")
+    print(f"SELECTED MODEL: Simplest among elite (AUC >= {auc_threshold:.4f})")
+    print(f"{'='*80}")
+    print(f"  AUC: {simplest_elite['auc']:.5f}")
+    print(f"  Training ratio: {simplest_elite['training_ratio']}")
+    print(f"  Iteration: {simplest_elite['iteration']}")
+    print(f"\n  Hyperparameters:")
+    for param in param_names:
+        val = recommended_params[param]
+        if param in ['n_estimators', 'max_depth']:
+            print(f"    {param:20s} = {val}")
+        else:
+            print(f"    {param:20s} = {val:.6g}")
+    
+    # 1. Visualization: Show distribution of elite models and the selected one
+    print(f"\nGenerating visualizations...")
     
     fig, axes = plt.subplots(4, 2, figsize=(16, 20))
     axes = axes.flatten()
@@ -713,145 +746,153 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
         
         # Plot all trials (gray)
         ax.scatter(successful_trials[param], successful_trials['auc'], 
-                  alpha=0.3, s=20, c='lightgray', label='All trials')
+                  alpha=0.2, s=15, c='lightgray', label='All trials', zorder=1)
         
-        # Plot top trials (colored by AUC)
-        scatter = ax.scatter(top_trials[param], top_trials['auc'],
-                           c=top_trials['auc'], cmap='viridis', 
-                           s=50, alpha=0.7, edgecolors='black', linewidth=0.5)
+        # Plot elite trials (blue)
+        ax.scatter(elite_trials[param], elite_trials['auc'],
+                  c='steelblue', s=40, alpha=0.6, edgecolors='white', 
+                  linewidth=0.5, label=f'Elite (top {100-top_percentile}%)', zorder=2)
         
-        # Add colorbar
-        cbar = plt.colorbar(scatter, ax=ax)
-        cbar.set_label('AUC', rotation=270, labelpad=15)
+        # Highlight the SELECTED model (red star)
+        ax.scatter(simplest_elite[param], simplest_elite['auc'],
+                  c='red', s=400, marker='★', edgecolors='black',
+                  linewidth=2, label=f'★ Selected (AUC={simplest_elite["auc"]:.3f})', zorder=3)
         
-        # Analyze plateau
-        param_values = top_trials[param].values
-        param_min, param_max = param_values.min(), param_values.max()
-        param_median = np.median(param_values)
-        param_q25, param_q75 = np.percentile(param_values, [25, 75])
+        # Add vertical line at selected value
+        ax.axvline(simplest_elite[param], color='red', linestyle='--', 
+                  alpha=0.7, linewidth=2)
         
-        # Identify if parameter is integer or float
-        is_int = param in ['n_estimators', 'max_depth']
+        # Statistics
+        elite_min = elite_trials[param].min()
+        elite_max = elite_trials[param].max()
+        elite_median = elite_trials[param].median()
         
-        # Recommendation: choose simpler/more regularized value
-        if param in ['n_estimators', 'max_depth']:
-            # For capacity params, choose lower end of plateau (more regularized)
-            recommended = int(param_q25) if is_int else param_q25
-        elif param in ['learning_rate']:
-            # For learning rate, choose middle of plateau
-            recommended = param_median
-        else:
-            # For other params, choose more regularized (lower for reg, higher for subsample/colsample)
-            if param in ['reg_alpha', 'reg_lambda', 'gamma']:
-                recommended = param_q25  # Lower regularization values (but still in plateau)
-            else:
-                recommended = param_q75  # Higher sampling values
+        # Add statistics text
+        stats_text = f"Elite range: [{elite_min:.4g}, {elite_max:.4g}]\n"
+        stats_text += f"Elite median: {elite_median:.4g}\n"
+        stats_text += f"Selected: {simplest_elite[param]:.4g}"
         
-        plateau_recommendations[param] = {
-            'recommended': recommended,
-            'plateau_range': (param_min, param_max),
-            'q25': param_q25,
-            'median': param_median,
-            'q75': param_q75
-        }
-        
-        # Add vertical lines for quartiles
-        ax.axvline(param_q25, color='orange', linestyle='--', alpha=0.7, linewidth=2, label=f'Q25: {param_q25:.4g}')
-        ax.axvline(param_median, color='red', linestyle='--', alpha=0.7, linewidth=2, label=f'Median: {param_median:.4g}')
-        ax.axvline(param_q75, color='green', linestyle='--', alpha=0.7, linewidth=2, label=f'Q75: {param_q75:.4g}')
-        ax.axvline(recommended, color='blue', linestyle='-', alpha=0.9, linewidth=3, label=f'★ Recommended: {recommended:.4g}')
+        ax.text(0.02, 0.98, stats_text, transform=ax.transAxes,
+               verticalalignment='top', fontsize=8,
+               bbox=dict(boxstyle='round', facecolor='white', alpha=0.8))
         
         # Formatting
         ax.set_xlabel(param, fontsize=12, fontweight='bold')
         ax.set_ylabel('AUC', fontsize=12)
-        ax.set_title(f'{param} Plateau Analysis', fontsize=13, fontweight='bold')
+        ax.set_title(f"Occam's Razor: {param}", fontsize=13, fontweight='bold')
         ax.grid(True, alpha=0.3)
-        ax.legend(fontsize=8, loc='best')
+        ax.legend(fontsize=9, loc='lower right')
         
-        # Log scale for learning_rate, reg_alpha, reg_lambda, gamma
+        # Log scale for specific parameters
         if param in ['learning_rate', 'reg_alpha', 'reg_lambda', 'gamma']:
             ax.set_xscale('log')
     
     plt.tight_layout()
-    plt.savefig(output_path / 'plateau_slice_plots.png', dpi=150, bbox_inches='tight')
+    plt.savefig(output_path / 'occams_razor_selection.png', dpi=150, bbox_inches='tight')
     plt.close()
-    print(f"  ✓ Slice plots saved")
+    print(f"  ✓ Visualization saved")
     
-    # 2. Parameter importance (variance-based)
-    print(f"\nAnalyzing parameter importance...")
+    # 2. Model complexity analysis
+    print(f"\nAnalyzing model complexity distribution...")
     
-    param_importance = {}
-    for param in param_names:
-        # Correlation between parameter value and AUC in top trials
-        corr = np.abs(np.corrcoef(top_trials[param], top_trials['auc'])[0, 1])
-        param_importance[param] = corr
+    # Create complexity vs AUC scatter
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
     
-    # Sort by importance
-    sorted_params = sorted(param_importance.items(), key=lambda x: x[1], reverse=True)
+    # max_depth vs AUC
+    ax1.scatter(successful_trials['max_depth'], successful_trials['auc'], 
+               alpha=0.2, s=15, c='lightgray', label='All trials')
+    ax1.scatter(elite_trials['max_depth'], elite_trials['auc'],
+               c='steelblue', s=40, alpha=0.6, edgecolors='white', linewidth=0.5,
+               label=f'Elite (top {100-top_percentile}%)')
+    ax1.scatter(simplest_elite['max_depth'], simplest_elite['auc'],
+               c='red', s=400, marker='★', edgecolors='black', linewidth=2,
+               label='★ Selected (simplest)')
+    ax1.set_xlabel('max_depth (Model Complexity)', fontsize=12, fontweight='bold')
+    ax1.set_ylabel('AUC', fontsize=12)
+    ax1.set_title('Complexity vs Performance', fontsize=13, fontweight='bold')
+    ax1.grid(True, alpha=0.3)
+    ax1.legend(fontsize=9)
     
-    fig, ax = plt.subplots(figsize=(10, 6))
-    params_sorted = [p[0] for p in sorted_params]
-    importance_sorted = [p[1] for p in sorted_params]
-    
-    bars = ax.barh(params_sorted, importance_sorted, color='steelblue', alpha=0.7, edgecolor='black')
-    ax.set_xlabel('Absolute Correlation with AUC (in top trials)', fontsize=12)
-    ax.set_title('Hyperparameter Importance Analysis', fontsize=14, fontweight='bold')
-    ax.grid(True, alpha=0.3, axis='x')
+    # n_estimators vs AUC
+    ax2.scatter(successful_trials['n_estimators'], successful_trials['auc'], 
+               alpha=0.2, s=15, c='lightgray', label='All trials')
+    ax2.scatter(elite_trials['n_estimators'], elite_trials['auc'],
+               c='steelblue', s=40, alpha=0.6, edgecolors='white', linewidth=0.5,
+               label=f'Elite (top {100-top_percentile}%)')
+    ax2.scatter(simplest_elite['n_estimators'], simplest_elite['auc'],
+               c='red', s=400, marker='★', edgecolors='black', linewidth=2,
+               label='★ Selected (simplest)')
+    ax2.set_xlabel('n_estimators (Number of Trees)', fontsize=12, fontweight='bold')
+    ax2.set_ylabel('AUC', fontsize=12)
+    ax2.set_title('Number of Trees vs Performance', fontsize=13, fontweight='bold')
+    ax2.grid(True, alpha=0.3)
+    ax2.legend(fontsize=9)
     
     plt.tight_layout()
-    plt.savefig(output_path / 'parameter_importance.png', dpi=150, bbox_inches='tight')
+    plt.savefig(output_path / 'complexity_analysis.png', dpi=150, bbox_inches='tight')
     plt.close()
-    print(f"  ✓ Importance plot saved")
+    print(f"  ✓ Complexity analysis saved")
     
-    # 3. Print recommendations
+    # 3. Final summary
     print(f"\n{'='*80}")
-    print("RECOMMENDED HYPERPARAMETERS (from stable plateau)")
+    print("RATIONALE: Occam's Razor Selection")
     print(f"{'='*80}")
-    
-    recommended_params = {}
-    for param, info in plateau_recommendations.items():
-        rec_val = info['recommended']
-        if param in ['n_estimators', 'max_depth']:
-            rec_val = int(rec_val)
-        recommended_params[param] = rec_val
-        
-        print(f"{param:20s} = {rec_val:12.6g}  (plateau: [{info['plateau_range'][0]:.4g}, {info['plateau_range'][1]:.4g}])")
-    
-    print(f"\n{'='*80}")
-    print("RATIONALE: These values are chosen from the STABLE PLATEAU region,")
-    print("not the single best trial (which would be overfit).")
+    print(f"When {len(elite_trials)} models ({len(elite_trials)/len(successful_trials)*100:.1f}%) achieve AUC >= {auc_threshold:.3f},")
+    print(f"the problem is 'saturated' - most hyperparameters work well.")
+    print(f"\nIn this case, we choose the SIMPLEST model that is 'good enough':")
+    print(f"  • Lowest max_depth = {recommended_params['max_depth']} (simplest trees)")
+    print(f"  • Lowest n_estimators = {recommended_params['n_estimators']} (fewest trees)")
+    print(f"  • This model still achieves AUC = {simplest_elite['auc']:.5f}")
+    print(f"\nThis approach:")
+    print(f"  ✓ Avoids overfitting (simpler models generalize better)")
+    print(f"  ✓ Faster training and inference")
+    print(f"  ✓ More interpretable (fewer, shallower trees)")
+    print(f"  ✓ Captures the pathognomonic features without noise")
     print(f"{'='*80}\n")
     
     # Save recommendations
     recommendations_df = pd.DataFrame([
         {
             'parameter': param,
-            'recommended_value': recommended_params[param],
-            'plateau_min': info['plateau_range'][0],
-            'plateau_max': info['plateau_range'][1],
-            'q25': info['q25'],
-            'median': info['median'],
-            'q75': info['q75'],
-            'importance': param_importance[param]
+            'selected_value': recommended_params[param],
+            'elite_min': elite_trials[param].min(),
+            'elite_max': elite_trials[param].max(),
+            'elite_median': elite_trials[param].median(),
+            'elite_q25': elite_trials[param].quantile(0.25),
+            'elite_q75': elite_trials[param].quantile(0.75)
         }
-        for param, info in plateau_recommendations.items()
+        for param in param_names
     ])
-    recommendations_df = recommendations_df.sort_values('importance', ascending=False)
-    recommendations_df.to_csv(output_path / 'plateau_recommendations.csv', index=False)
+    recommendations_df.to_csv(output_path / 'occams_razor_selection.csv', index=False)
     
-    # Also save as JSON for easy loading
+    # Save as JSON for easy loading
+    selection_info = {
+        'recommended_params': recommended_params,
+        'selected_model': {
+            'auc': float(simplest_elite['auc']),
+            'training_ratio': float(simplest_elite['training_ratio']),
+            'iteration': int(simplest_elite['iteration']),
+            'trial_number': int(simplest_elite['trial_number'])
+        },
+        'selection_method': 'occams_razor',
+        'rationale': 'Simplest model among elite performers (top 10% by AUC)',
+        'elite_threshold': float(auc_threshold),
+        'n_elite_trials': int(len(elite_trials)),
+        'n_total_trials': int(len(successful_trials))
+    }
+    
     with open(output_path / 'recommended_params.json', 'w') as f:
-        json.dump(recommended_params, f, indent=2)
+        json.dump(selection_info, f, indent=2)
     
-    print(f"Recommendations saved to: {output_path / 'plateau_recommendations.csv'}")
+    print(f"Selection details saved to: {output_path / 'occams_razor_selection.csv'}")
     print(f"Parameters JSON saved to: {output_path / 'recommended_params.json'}")
     
     return {
         'recommended_params': recommended_params,
-        'plateau_info': plateau_recommendations,
-        'param_importance': param_importance,
-        'top_trials': top_trials,
-        'auc_threshold': auc_threshold
+        'selected_model': simplest_elite,
+        'elite_trials': elite_trials,
+        'auc_threshold': auc_threshold,
+        'selection_method': 'occams_razor'
     }
 
 def analyze_param_frequency(best_params_list):
@@ -1124,19 +1165,19 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
             n_trials_per_ratio=n_trials // 3 if n_trials > 0 else 20
         )
         
-        # Perform plateau analysis to identify stable hyperparameters
-        print("\nPerforming plateau analysis...")
-        plateau_results = create_plateau_analysis_visualizations(
+        # Perform Occam's Razor selection: simplest among elite models
+        print("\nPerforming Occam's Razor selection...")
+        occam_results = create_plateau_analysis_visualizations(
             monte_carlo_results['all_trials'], 
             output_dir,
             top_percentile=90  # Top 10% of trials
         )
         
-        # Train final robust model with plateau-based parameters
-        print("\nTraining final model with plateau-based hyperparameters")
+        # Train final robust model with Occam's Razor parameters
+        print("\nTraining final model with Occam's Razor hyperparameters")
         
-        stable_params = plateau_results['recommended_params'].copy()
-        stable_auc_score = plateau_results['top_trials']['auc'].mean()
+        stable_params = occam_results['recommended_params'].copy()
+        stable_auc_score = occam_results['selected_model']['auc']
         
         stable_params.update({
             'objective': 'binary:logistic', 'eval_metric': 'logloss', 'random_state': 42,
@@ -1148,7 +1189,8 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
         
         model = xgboost.XGBClassifier(**stable_params)
         model.fit(X_slides_pd, y_slides_pd)
-        print(f"Model trained with plateau params (expected AUC from plateau: {stable_auc_score:.3f})")
+        print(f"Model trained with Occam's Razor params (AUC from selected trial: {stable_auc_score:.5f})")
+        print(f"  max_depth={stable_params['max_depth']}, n_estimators={stable_params['n_estimators']}")
     
     # Compute SHAP values
     print("Computing SHAP values")
@@ -1231,14 +1273,15 @@ def perform_shap_analysis(df, output_dir, n_trials=50, monte_carlo_iterations=10
             'model_params': model.get_params(),
             'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
             'optimized_with_optuna': True,
-            'plateau_based_params': stable_params,
-            'plateau_selection_method': 'stable_plateau_q25_regularization',
-            'note': 'Parameters chosen from stable plateau region (top 10% trials), not single best model to avoid overfitting'
+            'occams_razor_params': stable_params,
+            'selection_method': 'occams_razor',
+            'rationale': 'Simplest model (lowest max_depth, fewest n_estimators) among elite performers (top 10% by AUC)',
+            'note': 'When problem is "saturated" (many models achieve high AUC), choose simplest to avoid overfitting'
         }
     }
     joblib.dump(model_data, model_save_path)
     print(f"Model saved: {model_save_path}")
-    print(f"  Method: Plateau-based hyperparameters (robust, anti-overfitting)")
+    print(f"  Method: Occam's Razor (simplest among elite performers)")
     
     # Analyze cluster redundancy
     redundant_clusters = analyze_cluster_redundancy(X_slides_pd, shap_values, output_dir, threshold=0.7)
