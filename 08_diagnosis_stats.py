@@ -755,8 +755,8 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
         
         # Highlight the SELECTED model (red star)
         ax.scatter(simplest_elite[param], simplest_elite['auc'],
-                  c='red', s=400, marker='★', edgecolors='black',
-                  linewidth=2, label=f'★ Selected (AUC={simplest_elite["auc"]:.3f})', zorder=3)
+                  c='red', s=400, marker='*', edgecolors='black',
+                  linewidth=2, label=f'Selected (AUC={simplest_elite["auc"]:.3f})', zorder=3)
         
         # Add vertical line at selected value
         ax.axvline(simplest_elite[param], color='red', linestyle='--', 
@@ -805,8 +805,8 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
                c='steelblue', s=40, alpha=0.6, edgecolors='white', linewidth=0.5,
                label=f'Elite (top {100-top_percentile}%)')
     ax1.scatter(simplest_elite['max_depth'], simplest_elite['auc'],
-               c='red', s=400, marker='★', edgecolors='black', linewidth=2,
-               label='★ Selected (simplest)')
+               c='red', s=400, marker='*', edgecolors='black', linewidth=2,
+               label='Selected (simplest)')
     ax1.set_xlabel('max_depth (Model Complexity)', fontsize=12, fontweight='bold')
     ax1.set_ylabel('AUC', fontsize=12)
     ax1.set_title('Complexity vs Performance', fontsize=13, fontweight='bold')
@@ -820,8 +820,8 @@ def create_plateau_analysis_visualizations(trials_df, output_dir, top_percentile
                c='steelblue', s=40, alpha=0.6, edgecolors='white', linewidth=0.5,
                label=f'Elite (top {100-top_percentile}%)')
     ax2.scatter(simplest_elite['n_estimators'], simplest_elite['auc'],
-               c='red', s=400, marker='★', edgecolors='black', linewidth=2,
-               label='★ Selected (simplest)')
+               c='red', s=400, marker='*', edgecolors='black', linewidth=2,
+               label='Selected (simplest)')
     ax2.set_xlabel('n_estimators (Number of Trees)', fontsize=12, fontweight='bold')
     ax2.set_ylabel('AUC', fontsize=12)
     ax2.set_title('Number of Trees vs Performance', fontsize=13, fontweight='bold')
