@@ -1,12 +1,23 @@
 """
-Utility modules
+Utility modules for C3PRO-MIL pipeline
 
-Shared utilities:
-- config_loader: YAML configuration management
-- gpu_manager: GPU detection and memory management
-- file_operations: Common file handling utilities
-- logger: Centralized logging
-- progress: Progress tracking and reporting
+Available utilities:
+- config_loader: Configuration management (Config class)
+- gpu_manager: GPU detection and cleanup (GPUManager class)
+- logger: Centralized logging (setup_logger, get_logger)
+- progress: Progress tracking (TODO)
 """
 
-__all__ = ['config_loader', 'gpu_manager', 'file_operations', 'logger', 'progress']
+from .config_loader import Config
+from .gpu_manager import GPUManager, detect_gpu, cleanup_gpu
+from .logger import setup_logger, get_logger, LoggerContext
+
+__all__ = [
+    'Config',
+    'GPUManager', 
+    'detect_gpu', 
+    'cleanup_gpu',
+    'setup_logger',
+    'get_logger',
+    'LoggerContext'
+]
