@@ -8,4 +8,21 @@ Multiple clustering algorithms:
 - cherry_picked: Analysis on curated slide subset
 """
 
-__all__ = ['knn_leiden', 'kmeans_umap', 'hdbscan_cluster', 'cherry_picked']
+try:
+    from .knn_leiden import KNNLeidenClustering
+    from .leiden_utils import (
+        load_features_hierarchical,
+        load_npz_features,
+        save_clustering_results,
+        compute_cluster_statistics
+    )
+    __all__ = [
+        'KNNLeidenClustering',
+        'load_features_hierarchical',
+        'load_npz_features',
+        'save_clustering_results',
+        'compute_cluster_statistics'
+    ]
+except ImportError:
+    # Dependencies not available (scanpy, igraph, leidenalg)
+    __all__ = []
