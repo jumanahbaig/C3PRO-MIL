@@ -82,3 +82,17 @@ features.csv
 umap_results.csv *.env*
 models/
 *.pb
+
+# Test data (exclude large files)
+test_data/slides/*.svs
+test_data/slides/*.ndpi
+test_data/slides/*.tif
+test_data/slides/*.tiff
+test_data/tiles/
+test_data/features/*.npz
+test_outputs/
+
+# Backup files
+*.tar.gz
+*.zip
+backup/
