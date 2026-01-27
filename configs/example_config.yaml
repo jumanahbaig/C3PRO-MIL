@@ -1,0 +1,206 @@
+# C3PRO-MIL Example Configuration
+# 
+# This file demonstrates all available configuration options for the C3PRO-MIL pipeline.
+# Copy this file and modify parameters as needed for your analysis.
+
+# Base Configuration
+base:
+  # Base directory for all pipeline outputs
+  base_dir: "/path/to/project"
+  
+  # Enable verbose logging
+  verbose: true
+
+# Preprocessing Stage (QuPath Cell Detection)
+preprocessing:
+  # QuPath project file (.qpproj)
+  project_path: "/path/to/slides.qpproj"
+  
+  # Directory containing WSI slides (alternative to project_path)
+  slides_dir: null
+  
+  # Cell detection method
+  method: "stardist"  # Currently only stardist is supported
+  
+  # Use GPU acceleration for cell detection
+  gpu: true
+  
+  # QuPath version
+  qupath_version: "0.5.1"  # or "0.6.0"
+  
+  # Tile extraction parameters
+  tiling:
+    tile_size: 224  # pixels
+    tile_overlap: 0  # pixels
+    format: "jpg"   # jpg or png
+    quality: 90     # JPEG quality (1-100)
+
+# Feature Extraction Stage (UNI2)
+feature_extraction:
+  # Directory containing extracted tiles
+  tiles_dir: "output"
+  
+  # Output directory for features
+  output_dir: "features"
+  
+  # Model configuration
+  model: "uni2"  # UNI2 Vision Transformer
+  
+  # Batch size for feature extraction
+  batch_size: 32
+  
+  # Number of workers for data loading
+  num_workers: 4
+  
+  # Device selection
+  device: "auto"  # "auto", "cuda", "mps", or "cpu"
+
+# Clustering Stage (KNN-Leiden)
+clustering:
+  # Directory containing extracted features
+  features_dir: "features"
+  
+  # Clustering mode
+  mode: "per-slide"  # "per-slide" or "global"
+  
+  # KNN parameters
+  k_neighbors: 30
+  
+  # Leiden algorithm parameters
+  resolution: 0.6
+  n_iterations: -1  # -1 for auto
+  
+  # Use GPU acceleration (requires cuML)
+  gpu: false
+  
+  # UMAP parameters (for visualization)
+  umap:
+    n_neighbors: 30
+    min_dist: 0.0
+    n_components: 3
+    metric: "cosine"
+
+# Analysis Stage
+analysis:
+  # Diagnostic Statistics
+  diagnostic:
+    # Clustering results file
+    clustering_file: "phase1_results/combined_clustering_results.csv"
+    
+    # Output directory
+    output_dir: "diagnosis_stats_results"
+    
+    # Analysis methods
+    methods:
+      - "univariate"    # Fisher's exact / Chi-squared tests
+      - "multivariate"  # XGBoost + SHAP
+      - "diversity"     # Slide-level diversity metrics
+    
+    # Multivariate analysis options
+    multivariate:
+      use_gpu: false
+      optimize_hyperparameters: true
+      n_trials: 50  # Optuna optimization trials
+  
+  # Spatial Scoring
+  spatial:
+    # Model file for scoring
+    model_file: "diagnosis_stats_results/xgb_model.pkl"
+    
+    # Clustering results
+    clustering_file: "phase1_results/combined_clustering_results.csv"
+    
+    # Output directory
+    output_dir: "spatial_analysis"
+  
+  # Survival Analysis
+  survival:
+    # Clustering results
+    clustering_file: "global_clustering_results/projected_tiles_to_global_clusters.csv"
+    
+    # Survival data file
+    survival_file: "survival_data.csv"
+    
+    # Output directory
+    output_dir: "survival_analysis_results"
+    
+    # Filter options
+    filter_cancer_only: true
+
+# Visualization Stage
+visualization:
+  # Heatmap Generation
+  heatmap:
+    # Tile scores CSV
+    scores_csv: "spatial_analysis/tile_level_shap_scores.csv"
+    
+    # Slide name
+    slide_name: "slide_001"
+    
+    # WSI file path
+    wsi_path: "/path/to/slides/slide_001.svs"
+    
+    # Output file
+    output_file: "heatmaps/slide_001_heatmap.png"
+    
+    # Heatmap options
+    method: "avg"  # "avg", "legacy", or "raw-img"
+    sigma: 25.0    # Gaussian smoothing sigma
+    percentile_clip: [1, 99]  # Clip extremes
+  
+  # Cluster Sampling
+  sampling:
+    # Projected tiles CSV
+    projected_tiles: "global_clustering_results/projected_tiles_to_global_clusters.csv"
+    
+    # Tiles directory
+    tiles_dir: "output"
+    
+    # Output directory
+    output_dir: "cluster_samples"
+    
+    # Sampling parameters
+    n_samples_per_cluster: 500
+    spatial_distance_threshold: 10000  # pixels
+    random_seed: 42
+  
+  # SHAP Cluster Extraction
+  shap:
+    # Spatial scores CSV
+    spatial_scores: "spatial_analysis/tile_level_shap_scores.csv"
+    
+    # Tiles directory
+    tiles_dir: "output"
+    
+    # Output directory
+    output_dir: "shap_clusters"
+    
+    # Extraction parameters
+    n_top_clusters: 5
+    n_largest_clusters: 3
+    tiles_per_cluster: 100
+    spatial_distance_threshold: 10000  # pixels
+    specific_slide: null  # or slide name to filter
+
+# Logging Configuration
+logging:
+  # Log file path
+  log_file: "pipeline.log"
+  
+  # Log level
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  
+  # Console output
+  console: true
+
+# GPU Configuration
+gpu:
+  # Enable GPU acceleration globally
+  enabled: true
+  
+  # Device selection priority
+  device_priority: ["cuda", "mps", "cpu"]
+  
+  # Memory management
+  memory_fraction: 0.8  # Fraction of GPU memory to use
+  allow_growth: true
