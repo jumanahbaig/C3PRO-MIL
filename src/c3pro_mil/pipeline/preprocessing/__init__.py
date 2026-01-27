@@ -8,4 +8,6 @@ QuPath integration for:
 - Cell tile extraction
 """
 
-__all__ = ['qupath_wrapper', 'trident_import', 'cell_segmentation', 'tile_extraction']
+from .qupath_runner import QuPathRunner, run_qupath_script
+
+__all__ = ['QuPathRunner', 'run_qupath_script']
