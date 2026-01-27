@@ -8,4 +8,25 @@ Statistical analysis and diagnostic prediction:
 - cluster_diagnostics: Cluster-diagnosis enrichment analysis
 """
 
-__all__ = ['diagnostic_stats', 'spatial_scoring', 'survival_analysis', 'cluster_diagnostics']
+# Try to import analysis modules with graceful fallback
+try:
+    from .diagnostic_stats import DiagnosticStats, analyze_diagnosis
+    __all__ = ['DiagnosticStats', 'analyze_diagnosis']
+except ImportError as e:
+    import warnings
+    warnings.warn(f"Could not import diagnostic_stats: {e}")
+    __all__ = []
+
+try:
+    from .spatial_scoring import SpatialScoring, generate_spatial_scores
+    __all__ += ['SpatialScoring', 'generate_spatial_scores']
+except ImportError as e:
+    import warnings
+    warnings.warn(f"Could not import spatial_scoring: {e}")
+
+try:
+    from .survival import SurvivalAnalysis, analyze_survival
+    __all__ += ['SurvivalAnalysis', 'analyze_survival']
+except ImportError as e:
+    import warnings
+    warnings.warn(f"Could not import survival: {e}")
