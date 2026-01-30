@@ -1,0 +1,24 @@
+# C3PRO-MIL GPU Acceleration Requirements
+# Install with: pip install -r requirements_gpu.txt
+# Requires CUDA-enabled GPU and compatible CUDA toolkit
+
+# Note: These are optional GPU acceleration packages
+# The pipeline will work without them (using CPU fallback)
+
+# RAPIDS cuML for GPU-accelerated machine learning
+# Install via conda recommended:
+# conda install -c rapidsai -c conda-forge cuml cudf cupy
+
+# PyTorch with CUDA (adjust CUDA version as needed)
+# torch>=2.0.0+cu118
+# torchvision>=0.15.0+cu118
+
+# CuPy for GPU array operations
+cupy-cuda11x>=10.0.0  # For CUDA 11.x
+# cupy-cuda12x>=12.0.0  # For CUDA 12.x
+
+# Instructions:
+# 1. Install CUDA Toolkit: https://developer.nvidia.com/cuda-downloads
+# 2. Install cuML via conda (recommended):
+#    conda install -c rapidsai -c conda-forge cuml=23.12 python=3.10 cudatoolkit=11.8
+# 3. Or install individual packages with pip (may require compilation)

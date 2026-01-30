@@ -1,0 +1,38 @@
+# MANIFEST.in
+# Include additional files in source distribution
+
+# Documentation
+include README.md
+include LICENSE
+include REFACTORING_PLAN.md
+
+# Configuration examples
+recursive-include configs *.yaml *.yml
+
+# QuPath Groovy scripts
+recursive-include src/c3pro_mil/pipeline/preprocessing/groovy *.groovy
+
+# Include all Groovy scripts in root (for backward compatibility)
+include *.groovy
+
+# Shell scripts
+include *.sh
+
+# Tests
+recursive-include tests *.py
+include tests/TESTING.md
+
+# Exclude compiled files
+global-exclude __pycache__
+global-exclude *.py[co]
+global-exclude .DS_Store
+global-exclude *.so
+global-exclude *.egg-info
+
+# Exclude build artifacts
+prune build
+prune dist
+prune .git
+prune .tox
+prune .pytest_cache
+prune .mypy_cache

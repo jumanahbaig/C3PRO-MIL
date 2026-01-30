@@ -16,10 +16,26 @@ Author: Refactored for modularity while preserving original logic
 Date: 2026-01-27
 """
 
-__version__ = "1.0.0"
-__author__ = "C3PRO-MIL Team"
+# Import version information
+from .__version__ import (
+    __version__,
+    __author__,
+    __email__,
+    __license__,
+    get_version,
+    get_full_version
+)
 
 # Package-level imports for convenience
 from c3pro_mil import pipeline, utils
 
-__all__ = ['pipeline', 'utils', '__version__']
+__all__ = [
+    'pipeline',
+    'utils',
+    '__version__',
+    '__author__',
+    '__email__',
+    '__license__',
+    'get_version',
+    'get_full_version'
+]
