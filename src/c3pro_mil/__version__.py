@@ -15,9 +15,9 @@ VERSION_PATCH = 0
 VERSION_INFO = (VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH)
 
 # Build metadata (can be updated by CI/CD)
-__build__ = 'dev'
+__build__ = 'release'
 __git_hash__ = 'unknown'
-__build_date__ = 'unknown'
+__build_date__ = '2026-01-30'
 
 def get_version():
     """Return the version string"""
