@@ -71,7 +71,7 @@ class Config:
         
         # Feature extraction parameters
         self.BATCH_SIZE = 32
-        self.FEATURE_DIM = 1536
+        self.FEATURE_DIM = 1024
         
         # UMAP parameters
         self.N_NEIGHBORS = 15

@@ -1,7 +1,7 @@
 """
 Feature extraction modules
 
-UNI2 Vision Transformer (1536-dimensional embeddings) for cell tiles
+UNI Vision Transformer (1024-dimensional embeddings) for cell tiles
 """
 
 try:

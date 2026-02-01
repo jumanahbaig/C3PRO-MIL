@@ -1,8 +1,8 @@
 """
-UNI2 Feature Extraction Module
+UNI Feature Extraction Module
 
-Extracts 1536-dimensional features from H&E histopathology tiles
-using the UNI2-h Vision Transformer model.
+Extracts 1024-dimensional features from H&E histopathology tiles
+using the UNI Vision Transformer model (ViT-Large).
 """
 
 import os
@@ -92,12 +92,12 @@ class PatchDataset(Dataset):
 
 class UNI2Extractor:
     """
-    UNI2-h feature extraction wrapper
+    UNI feature extraction wrapper
     
-    Extracts 1536-dimensional features using Vision Transformer (ViT-B/16).
+    Extracts 1024-dimensional features using Vision Transformer (ViT-L/16).
     
     Example:
-        extractor = UNI2Extractor(model_path='models/uni2_h.pth')
+        extractor = UNI2Extractor(model_path='models/uni.pth')
         features, paths = extractor.extract_from_directory('/data/tiles')
         extractor.save_features(features, paths, 'features.npz')
     """
@@ -112,10 +112,10 @@ class UNI2Extractor:
         verbose: bool = True
     ):
         """
-        Initialize UNI2 feature extractor
+        Initialize UNI feature extractor
         
         Args:
-            model_path: Path to uni2_h.pth weights
+            model_path: Path to uni.pth weights
             device: 'cuda' or 'cpu' (auto-detect if None)
             batch_size: Batch size for processing
             num_workers: DataLoader workers
@@ -164,24 +164,24 @@ class UNI2Extractor:
     
     def _load_model(self, model_path: Optional[Path] = None) -> torch.nn.Module:
         """
-        Load UNI2-h model
+        Load UNI model
         
         Args:
-            model_path: Path to uni2_h.pth (auto-detect if None)
+            model_path: Path to uni.pth (auto-detect if None)
         
         Returns:
             Loaded model in eval mode
         """
-        # Model configuration from UNI2-h paper
+        # Model configuration for UNI (ViT-Large)
         timm_kwargs = {
-            "model_name": "vit_base_patch16_224",
+            "model_name": "vit_large_patch16_224",
             "pretrained": False,
             "num_classes": 0,  # No classification head
             "global_pool": "",  # Use CLS token
         }
         
         if self.verbose:
-            self.logger.info("Creating ViT-B/16 architecture...")
+            self.logger.info("Creating ViT-L/16 architecture...")
         
         model = timm.create_model(**timm_kwargs)
         
@@ -189,9 +189,9 @@ class UNI2Extractor:
         if model_path is None:
             # Try common locations
             possible_paths = [
-                Path('models/uni2_h.pth'),
-                Path('uni2_h.pth'),
-                Path.home() / '.cache/huggingface/hub/uni2_h.pth'
+                Path('models/uni.pth'),
+                Path('uni.pth'),
+                Path.home() / '.cache/huggingface/hub/uni.pth'
             ]
             for path in possible_paths:
                 if path.exists():
@@ -200,8 +200,8 @@ class UNI2Extractor:
         
         if model_path is None or not Path(model_path).exists():
             raise FileNotFoundError(
-                f"UNI2-h weights not found. "
-                f"Download from HuggingFace: mahmoodlab/uni2-h"
+                f"UNI weights not found. "
+                f"Download from HuggingFace: mahmoodlab/uni"
             )
         
         if self.verbose:

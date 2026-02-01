@@ -7,7 +7,7 @@ statistical analysis, and spatial heatmap visualization.
 
 Main Components:
 - preprocessing: QuPath integration for tissue segmentation and cell detection
-- features: UNI2 Vision Transformer feature extraction
+- features: UNI Vision Transformer feature extraction
 - clustering: KNN-Leiden, K-means+UMAP, HDBSCAN clustering
 - analysis: Statistical analysis and diagnostic prediction
 - visualization: Heatmap generation and representative sampling

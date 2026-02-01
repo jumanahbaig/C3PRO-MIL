@@ -32,7 +32,7 @@ class PipelineOrchestrator:
     
     Coordinates execution of all pipeline stages:
     1. Preprocessing: QuPath cell detection and tile extraction
-    2. Feature Extraction: UNI2 feature extraction from tiles
+    2. Feature Extraction: UNI feature extraction from tiles
     3. Clustering: KNN-Leiden clustering (per-slide and global)
     4. Analysis: Diagnostic stats, spatial scoring, survival analysis
     5. Visualization: Heatmaps, sampling, SHAP cluster extraction
@@ -148,7 +148,7 @@ class PipelineOrchestrator:
         **kwargs
     ) -> Dict[str, Any]:
         """
-        Run feature extraction stage: UNI2 feature extraction from tiles.
+        Run feature extraction stage: UNI feature extraction from tiles.
         
         Args:
             tiles_dir: Directory containing tile images
