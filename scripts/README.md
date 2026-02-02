@@ -116,7 +116,7 @@ Quick start script for running example pipeline.
 
 **What it does:**
 1. Creates `example_project/` with proper structure
-2. Generates synthetic UNI2-like features
+2. Generates synthetic UNI-like features
 3. Runs clustering pipeline
 4. Creates visualizations
 5. Displays results

@@ -90,14 +90,14 @@ class PatchDataset(Dataset):
             return None, str(img_path)
 
 
-class UNI2Extractor:
+class UNIExtractor:
     """
     UNI feature extraction wrapper
     
     Extracts 1024-dimensional features using Vision Transformer (ViT-L/16).
     
     Example:
-        extractor = UNI2Extractor(model_path='models/uni.pth')
+        extractor = UNIExtractor(model_path='models/uni.pth')
         features, paths = extractor.extract_from_directory('/data/tiles')
         extractor.save_features(features, paths, 'features.npz')
     """
@@ -375,7 +375,7 @@ def extract_features_simple(
     Args:
         image_dir: Directory with images
         output_path: Where to save features
-        model_path: Path to uni2_h.pth
+        model_path: Path to uni.pth
         batch_size: Processing batch size
     
     Returns:
@@ -385,10 +385,10 @@ def extract_features_simple(
         features, paths = extract_features_simple(
             '/data/tiles',
             'features.npz',
-            model_path='models/uni2_h.pth'
+            model_path='models/uni.pth'
         )
     """
-    extractor = UNI2Extractor(
+    extractor = UNIExtractor(
         model_path=model_path,
         batch_size=batch_size
     )

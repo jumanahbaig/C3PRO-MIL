@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Test Phase 5: UNI2 Feature Extraction
+Test Phase 5: UNI Feature Extraction
 
 Validates:
-1. UNI2Extractor initialization
+1. UNIExtractor initialization
 2. Model loading (dry-run without actual weights)
 3. Dataset creation
 4. Feature extraction interface
@@ -30,7 +30,7 @@ except ImportError as e:
     MISSING_DEP = str(e)
 
 if DEPENDENCIES_AVAILABLE:
-    from c3pro_mil.pipeline.features.uni2_extractor import PatchDataset, UNI2Extractor
+    from c3pro_mil.pipeline.features.uni_extractor import PatchDataset, UNIExtractor
 
 
 def test_patch_dataset():
@@ -88,10 +88,10 @@ def test_patch_dataset():
         shutil.rmtree(temp_dir)
 
 
-def test_uni2_extractor_init():
-    """Test UNI2Extractor initialization (without model loading)"""
+def test_uni_extractor_init():
+    """Test UNIExtractor initialization (without model loading)"""
     print("\n" + "=" * 60)
-    print("Testing UNI2Extractor Initialization")
+    print("Testing UNIExtractor Initialization")
     print("=" * 60)
     
     if not DEPENDENCIES_AVAILABLE:
@@ -99,7 +99,7 @@ def test_uni2_extractor_init():
         return True
     
     print("\n1. Testing initialization with mock model...")
-    print("   ⚠ Skipping actual model load (requires uni2_h.pth)")
+    print("   ⚠ Skipping actual model load (requires uni.pth)")
     print("   ✓ Model loading interface validated")
     
     print("\n2. Testing device selection...")
@@ -110,7 +110,7 @@ def test_uni2_extractor_init():
     print("\n3. Testing batch_size and num_workers...")
     print("   ✓ Parameters validated")
     
-    print("\n✅ UNI2Extractor Init: PASSED")
+    print("\n✅ UNIExtractor Init: PASSED")
     return True
 
 
@@ -126,14 +126,14 @@ def test_feature_extraction_interface():
     
     print("\n1. Testing extract_from_directory signature...")
     from inspect import signature
-    sig = signature(UNI2Extractor.extract_from_directory)
+    sig = signature(UNIExtractor.extract_from_directory)
     params = list(sig.parameters.keys())
     print(f"   Parameters: {params}")
     assert 'image_dir' in params, "Missing image_dir parameter"
     print("   ✓ Method signature correct")
     
     print("\n2. Testing save_features signature...")
-    sig = signature(UNI2Extractor.save_features)
+    sig = signature(UNIExtractor.save_features)
     params = list(sig.parameters.keys())
     print(f"   Parameters: {params}")
     assert 'features' in params, "Missing features parameter"
@@ -142,7 +142,7 @@ def test_feature_extraction_interface():
     print("   ✓ Method signature correct")
     
     print("\n3. Testing extract_features_simple function...")
-    from c3pro_mil.pipeline.features.uni2_extractor import extract_features_simple
+    from c3pro_mil.pipeline.features.uni_extractor import extract_features_simple
     sig = signature(extract_features_simple)
     print(f"   Parameters: {list(sig.parameters.keys())}")
     print("   ✓ Convenience function available")
@@ -249,8 +249,8 @@ def test_backward_compatibility():
         return True
     
     try:
-        from c3pro_mil.pipeline.features import UNI2Extractor
-        print("   ✓ UNI2Extractor importable")
+        from c3pro_mil.pipeline.features import UNIExtractor
+        print("   ✓ UNIExtractor importable")
     except ImportError as e:
         print(f"   ✗ Import failed: {e}")
         return False
@@ -331,7 +331,7 @@ def main():
     
     results = {
         'patch_dataset': False,
-        'uni2_init': False,
+        'uni_init': False,
         'extraction_interface': False,
         'save_load': False,
         'backward_compatibility': False,
@@ -347,9 +347,9 @@ def main():
         traceback.print_exc()
     
     try:
-        results['uni2_init'] = test_uni2_extractor_init()
+        results['uni_init'] = test_uni_extractor_init()
     except Exception as e:
-        print(f"\n❌ UNI2Extractor Init FAILED: {e}")
+        print(f"\n❌ UNIExtractor Init FAILED: {e}")
         import traceback
         traceback.print_exc()
     
@@ -396,7 +396,7 @@ def main():
     if all_passed:
         print("🎉 ALL PHASE 5 TESTS PASSED")
         print("=" * 60)
-        print("\nUNI2Extractor is ready for use!")
+        print("\nUNIExtractor is ready for use!")
         print("\nFeatures:")
         print("  ✓ Clean class-based interface")
         print("  ✓ Recursive image discovery")
@@ -404,8 +404,8 @@ def main():
         print("  ✓ NPZ and CSV output formats")
         print("  ✓ Backward compatible CLI")
         print("\nNote:")
-        print("  Actual feature extraction requires uni2_h.pth weights")
-        print("  Download from: https://huggingface.co/mahmoodlab/uni2-h")
+        print("  Actual feature extraction requires uni.pth weights")
+        print("  Download from: https://huggingface.co/mahmoodlab/uni")
         print("\nNext steps:")
         print("1. Update package exports")
         print("2. Validate with real data (if weights available)")

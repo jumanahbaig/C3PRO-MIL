@@ -82,7 +82,7 @@ preprocessing:
 
 features:
   enabled: false  # Requires tile images
-  model: "uni2"
+  model: "uni"
   batch_size: 64
   device: "cpu"  # Use CPU for quick start
 
@@ -130,7 +130,7 @@ output_dir = Path("example_project/output")
 features_dir = output_dir / "features"
 features_dir.mkdir(parents=True, exist_ok=True)
 
-# Generate synthetic features (1000 cells, 1536 dimensions like UNI2)
+# Generate synthetic features (1000 cells, 1024 dimensions like UNI)
 print("Generating synthetic features (1000 cells x 1536 dims)...")
 n_cells = 1000
 n_features = 1536

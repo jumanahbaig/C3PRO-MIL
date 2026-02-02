@@ -362,10 +362,10 @@ def extract_features(
     batch_size: int = 32,
     device: str = "cuda"
 ) -> np.ndarray:
-    """Extract features from images using UNI2 model.
+    """Extract features from images using UNI model.
     
     Loads images from directory, preprocesses them, and extracts
-    1536-dimensional feature embeddings using the UNI2 vision
+    1024-dimensional feature embeddings using the UNI vision
     transformer model.
     
     Args:
@@ -381,7 +381,7 @@ def extract_features(
         ValueError: If batch_size < 1
         
     Example:
-        >>> extractor = UNI2Extractor()
+        >>> extractor = UNIExtractor()
         >>> features = extractor.extract_features("/path/to/images")
         >>> print(features.shape)
         (1000, 1536)
@@ -405,7 +405,7 @@ import torch
 
 # Local
 from c3pro_mil.utils import Config
-from c3pro_mil.pipeline.features import UNI2Extractor
+from c3pro_mil.pipeline.features import UNIExtractor
 ```
 
 **Class Structure**:
@@ -513,7 +513,7 @@ class TestPipelineOrchestrator:
         pipeline = PipelineOrchestrator(sample_config)
         
         # Mock expensive operations
-        with patch('c3pro_mil.pipeline.features.UNI2Extractor'):
+        with patch('c3pro_mil.pipeline.features.UNIExtractor'):
             result = pipeline.run_full_pipeline()
         
         assert result['status'] == 'success'
@@ -581,7 +581,7 @@ This module provides classes and functions for extracting deep learning
 features from histopathology images using pre-trained models.
 
 Classes:
-    UNI2Extractor: Extract features using UNI2 model
+    UNIExtractor: Extract features using UNI model
     PatchDataset: Dataset for loading image patches
 
 Functions:

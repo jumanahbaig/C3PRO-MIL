@@ -11,7 +11,7 @@ A comprehensive, modular computational pipeline for analyzing pancreatic cancer 
 C3PRO-MIL transforms whole slide histopathology images into actionable biological insights through:
 
 1. **Preprocessing**: Tissue segmentation (TRIDENT) and cell detection (StarDist via QuPath)
-2. **Feature Extraction**: UNI2 Vision Transformer (1536-dim embeddings)
+2. **Feature Extraction**: UNI Vision Transformer (1024-dim embeddings)
 3. **Clustering**: Multiple algorithms (KNN-Leiden, K-means+UMAP, HDBSCAN, Cherry-picked analysis)
 4. **Analysis**: Diagnostic statistics, survival analysis, spatial scoring
 5. **Visualization**: Spatial heatmaps, cluster sampling, SHAP analysis
@@ -113,7 +113,7 @@ c3pro-mil --version
 ```bash
 # Original scripts still work
 python 01_he_stardist_cell_segmentation.groovy
-python 03_uni2_feature_extraction.py
+python 03_uni_feature_extraction.py
 python 06_KNNLeiden_clustering_global.py
 ```
 
@@ -141,7 +141,7 @@ C3PRO-MIL/
 │   │   │   └── groovy/         # Groovy scripts (11 scripts)
 │   │   │
 │   │   ├── features/           # Feature extraction
-│   │   │   └── uni2_extractor.py   # UNI2 ViT embeddings
+│   │   │   └── uni_extractor.py   # UNI ViT embeddings
 │   │   │
 │   │   ├── clustering/         # Clustering algorithms
 │   │   │   ├── knn_leiden.py       # KNN-Leiden (per-slide + global)
@@ -198,7 +198,7 @@ preprocessing:
 
 features:
   enabled: true
-  model: "uni2"
+  model: "uni"
   batch_size: 128
   device: "cuda"
 
@@ -244,13 +244,13 @@ runner.run_script("export_cell_tiles.groovy")
 - Cell detection annotations (GeoJSON)
 - 224x224 cell tiles (JPG)
 
-### 2. Feature Extraction (UNI2)
+### 2. Feature Extraction (UNI)
 
 ```python
-from c3pro_mil.pipeline.features import UNI2Extractor
+from c3pro_mil.pipeline.features import UNIExtractor
 
-extractor = UNI2Extractor(
-    model_name="uni2",
+extractor = UNIExtractor(
+    model_name="uni",
     device="cuda",
     batch_size=128
 )
@@ -419,7 +419,7 @@ This project is licensed under the MIT License - see [LICENSE](LICENSE) file for
 
 - **QuPath**: For whole slide image analysis framework
 - **StarDist**: For cell detection models
-- **UNI2**: For pre-trained vision transformer models
+- **UNI**: For pre-trained vision transformer models
 - **Leiden**: For graph-based clustering algorithm
 - **RAPIDS cuML**: For GPU-accelerated machine learning
 

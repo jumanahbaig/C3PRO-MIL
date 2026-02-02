@@ -127,7 +127,7 @@ class TestModuleIntegration(unittest.TestCase):
     def test_features_module_available(self):
         """Test features module can be imported"""
         try:
-            from c3pro_mil.pipeline.features.uni2_extractor import UNI2Extractor
+            from c3pro_mil.pipeline.features.uni_extractor import UNIExtractor
             self.assertTrue(True)
         except ImportError as e:
             self.fail(f"Features module import failed: {e}")

@@ -71,11 +71,11 @@ For more information, see: https://github.com/your-repo/C3PRO-MIL
     preprocess.add_argument('--verbose', '-v', action='store_true', help='Verbose output')
     
     # Extract features command
-    extract = subparsers.add_parser('extract-features', help='Run feature extraction (UNI2)')
+    extract = subparsers.add_parser('extract-features', help='Run feature extraction (UNI)')
     extract.add_argument('--base-dir', required=True, help='Base directory')
     extract.add_argument('--tiles-dir', required=True, help='Directory containing tiles')
     extract.add_argument('--output-dir', help='Output directory for features')
-    extract.add_argument('--model', default='uni2', help='Model to use')
+    extract.add_argument('--model', default='uni', help='Model to use')
     extract.add_argument('--batch-size', type=int, default=32, help='Batch size')
     extract.add_argument('--verbose', '-v', action='store_true', help='Verbose output')
     

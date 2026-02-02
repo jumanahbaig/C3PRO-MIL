@@ -52,9 +52,9 @@ After creating test data, run validation:
 
 ```bash
 # Test feature extraction
-python 03_uni2_feature_extraction.py --tile-dir test_data/tiles/ --output-dir test_outputs/features_original/
+python 03_uni_feature_extraction.py --tile-dir test_data/tiles/ --output-dir test_outputs/features_original/
 
-python -m c3pro_mil.pipeline.features.uni2_extractor --tile-dir test_data/tiles/ --output-dir test_outputs/features_refactored/
+python -m c3pro_mil.pipeline.features.uni_extractor --tile-dir test_data/tiles/ --output-dir test_outputs/features_refactored/
 
 python tests/validate_outputs.py --npz test_outputs/features_original/features.npz test_outputs/features_refactored/features.npz
 ```

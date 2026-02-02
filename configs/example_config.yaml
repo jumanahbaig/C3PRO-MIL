@@ -35,7 +35,7 @@ preprocessing:
     format: "jpg"   # jpg or png
     quality: 90     # JPEG quality (1-100)
 
-# Feature Extraction Stage (UNI2)
+# Feature Extraction Stage (UNI)
 feature_extraction:
   # Directory containing extracted tiles
   tiles_dir: "output"
@@ -44,7 +44,7 @@ feature_extraction:
   output_dir: "features"
   
   # Model configuration
-  model: "uni2"  # UNI2 Vision Transformer
+  model: "uni"  # UNI Vision Transformer
   
   # Batch size for feature extraction
   batch_size: 32

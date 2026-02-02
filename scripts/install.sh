@@ -164,7 +164,7 @@ install_c3pro() {
             ;;
         4)
             echo "Available features:"
-            echo "  - features (UNI2 feature extraction)"
+            echo "  - features (UNI feature extraction)"
             echo "  - clustering (KNN-Leiden, UMAP, HDBSCAN)"
             echo "  - analysis (statistical analysis, survival)"
             echo "  - visualization (heatmaps, plotting)"
@@ -316,7 +316,7 @@ preprocessing:
 
 features:
   enabled: true
-  model: "uni2"
+  model: "uni"
   batch_size: 128
   device: "cuda"  # or "cpu"
   num_workers: 4

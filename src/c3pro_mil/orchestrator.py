@@ -143,7 +143,7 @@ class PipelineOrchestrator:
         self,
         tiles_dir: str,
         output_dir: Optional[str] = None,
-        model: str = 'uni2',
+        model: str = 'uni',
         batch_size: int = 32,
         **kwargs
     ) -> Dict[str, Any]:
@@ -153,9 +153,9 @@ class PipelineOrchestrator:
         Args:
             tiles_dir: Directory containing tile images
             output_dir: Output directory for features (default: base_dir/features)
-            model: Model to use ('uni2' or other)
+            model: Model to use ('uni' or other)
             batch_size: Batch size for feature extraction
-            **kwargs: Additional arguments passed to UNI2Extractor
+            **kwargs: Additional arguments passed to UNIExtractor
         
         Returns:
             Dictionary with feature extraction results
@@ -168,9 +168,9 @@ class PipelineOrchestrator:
         output_dir = output_dir or str(self.base_dir / 'features')
         
         try:
-            from c3pro_mil.pipeline.features import UNI2Extractor
+            from c3pro_mil.pipeline.features import UNIExtractor
             
-            extractor = UNI2Extractor(batch_size=batch_size, verbose=self.verbose)
+            extractor = UNIExtractor(batch_size=batch_size, verbose=self.verbose)
             
             results = extractor.extract_from_directory(
                 input_dir=tiles_dir,

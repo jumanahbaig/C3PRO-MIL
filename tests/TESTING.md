@@ -69,7 +69,7 @@ Test individual modules in isolation.
 - Error handling
 
 **test_phase5_features.py** - Feature extraction
-- UNI2 model loading
+- UNI model loading
 - Batch processing
 - Output format validation
 
@@ -151,7 +151,7 @@ Tests module communication:
 
 1. **test_core_utilities_available** - Core utilities import
 2. **test_preprocessing_module_available** - QuPath wrapper import
-3. **test_features_module_available** - UNI2 extractor import
+3. **test_features_module_available** - UNI extractor import
 4. **test_clustering_module_available** - Clustering modules import
 5. **test_analysis_module_available** - Analysis modules import
 6. **test_visualization_module_available** - Visualization modules import

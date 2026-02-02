@@ -2,7 +2,7 @@
 """
 Feature extraction CLI wrapper (backward compatible)
 
-Maintains the original command-line interface while using the new UNI2Extractor class.
+Maintains the original command-line interface while using the new UNIExtractor class.
 This ensures existing scripts and workflows continue to work without modification.
 """
 
@@ -12,7 +12,7 @@ from pathlib import Path
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
 
-from c3pro_mil.pipeline.features import UNI2Extractor
+from c3pro_mil.pipeline.features import UNIExtractor
 from c3pro_mil.utils import Config, setup_logger
 
 import argparse
@@ -22,7 +22,7 @@ import logging
 def main():
     """Main CLI entry point"""
     parser = argparse.ArgumentParser(
-        description='Extract UNI2-h features from H&E image tiles'
+        description='Extract UNI features from H&E image tiles'
     )
     
     parser.add_argument(
@@ -40,7 +40,7 @@ def main():
     parser.add_argument(
         '--model-path',
         type=Path,
-        help='Path to uni2_h.pth weights (default: auto-detect)'
+        help='Path to uni.pth weights (default: auto-detect)'
     )
     
     parser.add_argument(
@@ -102,7 +102,7 @@ def main():
     
     # Print configuration
     logger.info("=" * 60)
-    logger.info("UNI2 Feature Extraction")
+    logger.info("UNI Feature Extraction")
     logger.info("=" * 60)
     logger.info(f"Input directory: {args.input_dir}")
     logger.info(f"Output file: {args.output}")
@@ -114,7 +114,7 @@ def main():
     
     # Initialize extractor
     try:
-        extractor = UNI2Extractor(
+        extractor = UNIExtractor(
             model_path=args.model_path,
             device=device,
             batch_size=args.batch_size,

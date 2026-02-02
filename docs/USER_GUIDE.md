@@ -101,10 +101,10 @@ preprocessing:
     format: "jpg"
     quality: 90
 
-# Feature Extraction (UNI2)
+# Feature Extraction (UNI)
 features:
   enabled: true
-  model: "uni2"
+  model: "uni"
   batch_size: 128       # Adjust based on GPU memory
   device: "cuda"        # or "cpu"
   num_workers: 4
@@ -350,16 +350,16 @@ tiles/
 
 ---
 
-### 2. Feature Extraction with UNI2
+### 2. Feature Extraction with UNI
 
 #### Basic Feature Extraction
 
 ```python
-from c3pro_mil.pipeline.features import UNI2Extractor
+from c3pro_mil.pipeline.features import UNIExtractor
 
 # Initialize extractor
-extractor = UNI2Extractor(
-    model_name="uni2",
+extractor = UNIExtractor(
+    model_name="uni",
     device="cuda",
     batch_size=128
 )
@@ -798,7 +798,7 @@ pipeline.run_full_pipeline()
 # Pipeline will:
 # - Run cell detection in QuPath
 # - Export cell tiles
-# - Extract UNI2 features
+# - Extract UNI features
 # - Run KNN-Leiden clustering
 # - Generate diagnostic statistics
 # - Create spatial heatmaps
@@ -903,7 +903,7 @@ for k in [20, 30, 40, 50]:
 **Solutions**:
 ```python
 # 1. Reduce batch size
-extractor = UNI2Extractor(batch_size=64)  # Instead of 128
+extractor = UNIExtractor(batch_size=64)  # Instead of 128
 
 # 2. Clear GPU cache between operations
 from c3pro_mil.utils import GPUManager
@@ -915,7 +915,7 @@ for batch in slide_batches:
     GPUManager.cleanup_gpu()
 
 # 4. Use CPU
-extractor = UNI2Extractor(device="cpu", batch_size=32)
+extractor = UNIExtractor(device="cpu", batch_size=32)
 ```
 
 #### Issue: QuPath Script Fails
@@ -1014,7 +1014,7 @@ clustering.fit_predict(sampled_features, "output/sampled")
 
 ### Performance Benchmarks
 
-**Feature Extraction** (UNI2, batch_size=128, RTX 3090):
+**Feature Extraction** (UNI, batch_size=128, RTX 3090):
 - 10K cells: ~2 minutes
 - 100K cells: ~15 minutes
 - 1M cells: ~2.5 hours
@@ -1041,7 +1041,7 @@ from concurrent.futures import ProcessPoolExecutor
 slide_dirs = glob("/path/to/tiles/*/")
 
 def process_slide(slide_dir):
-    extractor = UNI2Extractor(device="cuda", batch_size=128)
+    extractor = UNIExtractor(device="cuda", batch_size=128)
     features = extractor.extract_from_directory(slide_dir, ...)
     return features
 
@@ -1062,7 +1062,7 @@ if os.path.exists(feature_file):
     features = np.load(feature_file)['features']
 else:
     print("Extracting features")
-    extractor = UNI2Extractor()
+    extractor = UNIExtractor()
     features = extractor.extract_from_directory(...)
 ```
 
@@ -1142,7 +1142,7 @@ Document your analysis:
 
 ## Configuration
 - Clustering: KNN-Leiden (k=30, resolution=1.0)
-- Features: UNI2 (1536-dim)
+- Features: UNI (1024-dim)
 - Analysis: Survival analysis with Cox regression
 """
 

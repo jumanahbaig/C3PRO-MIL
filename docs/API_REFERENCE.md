@@ -91,7 +91,7 @@ preprocessing:
 
 features:
   enabled: true
-  model: "uni2"
+  model: "uni"
   batch_size: 128
   device: "cuda"
 ```
@@ -298,14 +298,14 @@ print(scripts)
 
 ### Feature Extraction
 
-#### `c3pro_mil.pipeline.features.UNI2Extractor`
+#### `c3pro_mil.pipeline.features.UNIExtractor`
 
-UNI2 Vision Transformer feature extraction for cell tiles.
+UNI Vision Transformer feature extraction for cell tiles.
 
 **Constructor**:
 ```python
-UNI2Extractor(
-    model_name: str = "uni2",
+UNIExtractor(
+    model_name: str = "uni",
     device: str = "cuda",
     batch_size: int = 128,
     num_workers: int = 4
@@ -313,7 +313,7 @@ UNI2Extractor(
 ```
 
 **Parameters**:
-- `model_name` (str, optional): Model identifier (default: "uni2")
+- `model_name` (str, optional): Model identifier (default: "uni")
 - `device` (str, optional): Compute device ("cuda" or "cpu")
 - `batch_size` (int, optional): Batch size for inference
 - `num_workers` (int, optional): DataLoader workers
@@ -325,7 +325,7 @@ UNI2Extractor(
 Extract features from all images in a directory.
 
 ```python
-extractor = UNI2Extractor(device="cuda", batch_size=256)
+extractor = UNIExtractor(device="cuda", batch_size=256)
 
 features = extractor.extract_from_directory(
     tile_dir="/path/to/tiles",
@@ -987,7 +987,7 @@ pipeline.run_full_pipeline()
 
 **Execution Order**:
 1. Preprocessing (QuPath scripts)
-2. Feature extraction (UNI2)
+2. Feature extraction (UNI)
 3. Clustering (KNN-Leiden/K-means/HDBSCAN)
 4. Analysis (Diagnostics, Spatial, Survival)
 5. Visualization (Heatmaps, Sampling, SHAP)
@@ -1098,12 +1098,12 @@ pipeline.run_full_pipeline()
 ### Custom Clustering Pipeline
 
 ```python
-from c3pro_mil.pipeline.features import UNI2Extractor
+from c3pro_mil.pipeline.features import UNIExtractor
 from c3pro_mil.pipeline.clustering import KMeansClustering
 from c3pro_mil.pipeline.visualization import HeatmapGenerator
 
 # Extract features
-extractor = UNI2Extractor(device="cuda")
+extractor = UNIExtractor(device="cuda")
 features = extractor.extract_from_directory(
     tile_dir="/path/to/tiles",
     output_path="/path/to/features.npz"

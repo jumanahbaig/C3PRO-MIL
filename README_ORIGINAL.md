@@ -7,7 +7,7 @@ A computational pipeline for automated analysis of pancreatic cancer (PDAC) whol
 This pipeline processes H&E-stained whole slide images through:
 1. Tissue segmentation (TRIDENT)
 2. Cell detection (StarDist)
-3. Feature extraction (UNI2)
+3. Feature extraction (UNI)
 4. Clustering analysis (KNN-Leiden)
 5. Statistical analysis and spatial heatmaps
 
@@ -90,7 +90,7 @@ Extract 224×224 tiles centered on detected cells (automatically done by StarDis
 
 ### Step 4: Feature Extraction
 
-Extract UNI2 features from cell tiles:
+Extract UNI features from cell tiles:
 
 ```bash
 export HF_TOKEN="your_huggingface_token"
@@ -295,7 +295,7 @@ output/
 │   └── trident_output/
 │       └── contours_geojson/           # Tissue segmentation GeoJSON files
 ├── tiles_[Project]/                    # Extracted cell tiles (224×224)
-├── features/                           # UNI2 feature vectors (1536-dim per tile)
+├── features/                           # UNI feature vectors (1024-dim per tile)
 ├── KNN_Leiden_perslide_K25_R06/       # Per-slide clustering results
 ├── KNN_Leiden_global_K25_R065/        # Global clustering results with UMAP
 ├── projected_results/

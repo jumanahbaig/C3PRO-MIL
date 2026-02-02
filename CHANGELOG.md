@@ -26,7 +26,7 @@ Complete refactoring of C3PRO-MIL from a collection of scripts to a production-r
   - `c3pro-mil --version`, `c3pro-mil --help`
 - **setup.py** with dependency groups:
   - `core`: Basic functionality
-  - `features`: UNI2 feature extraction
+  - `features`: UNI feature extraction
   - `clustering`: Leiden, K-means, HDBSCAN
   - `analysis`: Diagnostics, spatial, survival
   - `visualization`: Heatmaps, UMAP, SHAP
@@ -62,7 +62,7 @@ Complete refactoring of C3PRO-MIL from a collection of scripts to a production-r
 - Unified pipeline scripts with proper error handling
 
 **Feature Extraction (Phase 5)**
-- `UNI2Extractor`: Foundation model feature extraction
+- `UNIExtractor`: Foundation model feature extraction
   - Hugging Face UNI v2 integration
   - Batch processing with GPU acceleration
   - Automatic normalization and preprocessing
@@ -318,7 +318,7 @@ Users can continue using the original workflow while migrating to the new packag
 **Before:**
 ```bash
 # Manual execution
-python 03_uni2_feature_extraction.py
+python 03_uni_feature_extraction.py
 python 04_05_umap_3d_kmeans30.py
 python 08_diagnosis_stats.py
 ```
